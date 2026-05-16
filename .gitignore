@@ -1,0 +1,19 @@
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Go
+*.exe
+*.test
+*.out
+vendor/
+
+# Docker
+.env
+
+# Temp files
+.superpowers/
+*.log
+tmp/

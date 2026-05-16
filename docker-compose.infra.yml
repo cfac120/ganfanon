@@ -1,0 +1,130 @@
+services:
+  # ============================================================
+  # MySQL 8.4 LTS — 每服务独立 Database（8.0 EOL 2026.04）
+  # ============================================================
+  mysql:
+    image: mysql:8.4
+    container_name: ceramic-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root-dev
+      MYSQL_USER: ceramic
+      MYSQL_PASSWORD: ceramic-dev
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ============================================================
+  # Redis 8.4 — 缓存 + 幂等键
+  # ============================================================
+  redis:
+    image: redis:8.4-alpine
+    container_name: ceramic-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ============================================================
+  # Kafka 4.2 — 事件驱动 (KRaft 模式，官方镜像)
+  # ============================================================
+  kafka:
+    image: apache/kafka:4.2.0
+    container_name: ceramic-kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  # ============================================================
+  # Elasticsearch 9.3 — 日志存储
+  # ============================================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.4
+    container_name: ceramic-es
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE 'green|yellow'"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  # ============================================================
+  # Jaeger 2.17 — 链路追踪（v2 单镜像，v1 all-in-one 已于 2025.12 EOL）
+  # ============================================================
+  jaeger:
+    image: jaegertracing/jaeger:2.17.0
+    container_name: ceramic-jaeger
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+
+  # ============================================================
+  # Prometheus 3.9 — 指标采集
+  # ============================================================
+  prometheus:
+    image: prom/prometheus:v3.9.0
+    container_name: ceramic-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+
+  # ============================================================
+  # Grafana 13.0 — 监控面板（13.0.0 已撤回，勿用）
+  # ============================================================
+  grafana:
+    image: grafana/grafana:13.0.1
+    container_name: ceramic-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+
+volumes:
+  mysql_data:
+  redis_data:
+  kafka_data:
+  es_data:
+  grafana_data:
