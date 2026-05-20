@@ -1,0 +1,28 @@
+# Filebeat — zap 结构化日志 → Elasticsearch
+# 开发环境：ES 无认证，HTTP 明文传输
+
+filebeat.inputs:
+  - type: filestream
+    id: ceramic-logs
+    enabled: true
+    paths:
+      - /var/log/ceramic/*.json
+    parsers:
+      - ndjson:
+          keys_under_root: true
+          overwrite_keys: true
+          add_error_key: true
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "ceramic-%{+yyyy.MM.dd}"
+
+setup.ilm.enabled: false
+setup.template.name: "ceramic"
+setup.template.pattern: "ceramic-*"
+
+# 开发环境不启用监控
+monitoring.enabled: false
+
+logging.level: info
+logging.to_stderr: true

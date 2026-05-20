@@ -5,10 +5,11 @@ services:
   mysql:
     image: mysql:8.4
     container_name: ceramic-mysql
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: root-dev
-      MYSQL_USER: ceramic
-      MYSQL_PASSWORD: ceramic-dev
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
     ports:
       - "3306:3306"
     volumes:
@@ -26,6 +27,7 @@ services:
   redis:
     image: redis:8.4-alpine
     container_name: ceramic-redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
     volumes:
@@ -42,16 +44,17 @@ services:
   kafka:
     image: apache/kafka:4.2.0
     container_name: ceramic-kafka
+    restart: unless-stopped
     ports:
-      - "9092:9092"
+      - "9094:9094"   # 主机客户端（已迁移服务、本地调试）
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
@@ -59,10 +62,68 @@ services:
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
       interval: 10s
       timeout: 10s
       retries: 15
+
+  # ============================================================
+  # MongoDB 8.0 — notify-svc 专用（聊天记录 / 站内消息 / 消息历史）
+  # ============================================================
+  mongodb:
+    image: mongo:8.0
+    container_name: ceramic-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: ${MONGO_DATABASE}
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./scripts/init-mongo.js:/docker-entrypoint-initdb.d/01-users.js
+    healthcheck:
+      test: ["CMD", "mongosh", "-u", "${MONGO_ROOT_USER}", "-p", "${MONGO_ROOT_PASSWORD}", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ============================================================
+  # MinIO — S3 兼容对象存储（产品图 / 视频 / 评价图片）
+  # ============================================================
+  minio:
+    image: minio/minio:RELEASE.2025-04-08T15-41-24Z
+    container_name: ceramic-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web 控制台
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # MinIO 初始化 — 创建 Bucket（依赖 MinIO healthy 后运行一次）
+  minio-init:
+    image: minio/mc:latest
+    container_name: ceramic-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ./scripts/init-minio.sh:/init-minio.sh:ro
+    entrypoint: ["/bin/sh", "/init-minio.sh"]
 
   # ============================================================
   # Elasticsearch 9.3 — 日志存储
@@ -70,10 +131,11 @@ services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:9.3.4
     container_name: ceramic-es
+    restart: unless-stopped
     environment:
-      discovery.type: single-node
-      xpack.security.enabled: "false"
-      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      discovery.type: single-node  # 单节点模式，跳过集群发现（开发环境用）
+      xpack.security.enabled: "false"  # 禁用 X-Pack 安全认证（开发环境无需 TLS/密码）
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"  # JVM 堆内存（固定 512MB 避免 GC 抖动）
     ports:
       - "9200:9200"
     volumes:
@@ -85,15 +147,42 @@ services:
       retries: 20
 
   # ============================================================
+  # Filebeat 9.3 — 日志采集（zap → ES），与服务共享 ./logs 卷
+  # ============================================================
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:9.3.4
+    container_name: ceramic-filebeat
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    volumes:
+      - ./logs:/var/log/ceramic:ro
+      - ./configs/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - filebeat_data:/usr/share/filebeat/data
+    healthcheck:
+      test: ["CMD-SHELL", "filebeat test output"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ============================================================
   # Jaeger 2.17 — 链路追踪（v2 单镜像，v1 all-in-one 已于 2025.12 EOL）
   # ============================================================
   jaeger:
     image: jaegertracing/jaeger:2.17.0
     container_name: ceramic-jaeger
+    restart: unless-stopped
     ports:
       - "16686:16686"   # UI
       - "4317:4317"     # OTLP gRPC
       - "4318:4318"     # OTLP HTTP
+      - "14269:14269"   # Admin / Health
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:14269/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   # ============================================================
   # Prometheus 3.9 — 指标采集
@@ -101,12 +190,19 @@ services:
   prometheus:
     image: prom/prometheus:v3.9.0
     container_name: ceramic-prometheus
+    restart: unless-stopped
     ports:
       - "9090:9090"
     volumes:
       - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   # ============================================================
   # Grafana 13.0 — 监控面板（13.0.0 已撤回，勿用）
@@ -114,17 +210,27 @@ services:
   grafana:
     image: grafana/grafana:13.0.1
     container_name: ceramic-grafana
+    restart: unless-stopped
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"  # 启用匿名访问，免登录进入 Grafana（开发环境用）
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"  # 匿名用户授予 Admin 角色（开发环境全权限）
     ports:
       - "3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   mysql_data:
   redis_data:
   kafka_data:
+  mongo_data:
+  minio_data:
   es_data:
+  prometheus_data:
   grafana_data:
+  filebeat_data:

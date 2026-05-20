@@ -22,3 +22,4 @@ scrape_configs:
           - "coupon-svc:8087"
           - "review-svc:8088"
           - "notify-svc:8089"
+          - "contract-svc:8090"

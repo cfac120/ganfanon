@@ -1,8 +1,8 @@
 # ADR-001: CeramicTrade 核心架构决策
 
-> 日期：2026-05-15  
+> 日期：2026-05-15（2026-05-19 修订：同步 sourcing/review 通信模式变更，通信图重绘，新增 MinIO/sqlx 决策见 ADR-002）
 > 状态：已接受  
-> 关联方案：`ganfanon.md` v2.2
+> 关联方案：`ganfanon.md` v2.5+（本 ADR 记录决策理由，当前方案可能已更新，以方案正文为准）
 
 ## 背景
 
@@ -12,13 +12,14 @@ CeramicTrade 是一个 11 微服务的练习项目。在方案审查和架构头
 
 ## 决策 1：服务粒度 — 维持 11 个服务，order-svc 不再拆分
 
-**决定**：order-svc 保持当前职责边界（询盘/报价/审批/下单/状态机/提单/进度追踪），通过内部 package 划分控制复杂度。
+**决定**：order-svc 保持当前职责边界（询盘/报价/审批/下单/状态机/提单/进度追踪），通过内部 package 划分控制复杂度。sourcing-svc 拥有独立的竞价生命周期状态机，通过 Kafka 事件与 order-svc 异步通信（非同步 gRPC），各自管理自己的状态完整性。
 
 **替代方案**：
 - 拆出 fulfillment-svc（提单/生产/质检）→ 否决，会导致 12 状态状态机跨两个服务分布，同步复杂
 - 抽取独立 orchestrator-svc → 否决，增加一层 gRPC 调用，编排逻辑与订单领域知识高度重叠
+- 将 sourcing-svc 作为 order-svc 的同步下游（原方案）→ 已否决并修正。寻源流程以小时/天计，同步阻塞无意义。sourcing-svc 改为消费 Kafka 事件启动、发布事件回推 order-svc 推进状态
 
-**影响**：order-svc 仍是最大服务，但状态机完整性得以保持。若未来订单域复杂度进一步增长，优先拆出 fulfillment 域。
+**影响**：order-svc 仍是最大服务，但状态机完整性得以保持。sourcing-svc 在寻源/竞价域内自治，两个服务通过事件衔接而非同步耦合。若未来订单域复杂度进一步增长，优先拆出 fulfillment 域。
 
 ---
 
@@ -47,12 +48,12 @@ CeramicTrade 是一个 11 微服务的练习项目。在方案审查和架构头
 
 ---
 
-## 决策 4：服务间通信 — 接受编排模式
+## 决策 4：服务间通信 — 接受编排与异步混合模式
 
-**决定**：order-svc 作为订单流程编排器，同步调用 5 个下游服务（payment/contract/coupon/sourcing/review），每个调用配置超时（3s）+ 熔断（连续失败 5 次 → 熔断 30s）。
+**决定**：order-svc 作为订单流程编排器，同步调用 4 个下游服务（payment/contract/coupon/product），其中 payment/contract/coupon 各有超时（3s）+ 熔断（连续失败 5 次 → 熔断 30s），product-svc 为只读价格查询仅配置超时。sourcing-svc 通过 Kafka 异步通信（寻源以小时/天计，同步阻塞无意义）。review-svc 消费 order.completed Kafka 事件记录"已购"资格，客户提交评价时本地查表验证，与 order-svc 无同步耦合。
 
 **替代方案**：
-- 事件驱动异步链 → 否决，支付验证和优惠券核销必须同步返回结果给用户
+- 事件驱动异步链 → 部分采纳折中方案。支付验证、优惠券核销、合同签章保持同步（必须实时返回结果给用户）；寻源竞价改为异步事件驱动（sourcing-svc 内部管理完整竞价生命周期，通过 Kafka 事件驱动 order-svc 推进状态）；review-svc 通过 Kafka 事件消费获得已购资格，本地查表验证，与 order-svc 彻底解耦
 - 独立 orchestrator-svc → 否决，与 order-svc 共享状态上下文，两个服务难以划清边界
 
 **影响**：order-svc 是订单流程的关键路径单点，熔断机制是必要的防护。
@@ -73,23 +74,7 @@ CeramicTrade 是一个 11 微服务的练习项目。在方案审查和架构头
 
 ## 架构总览
 
-```
-外部 (Web/Flutter) → Ingress (TLS+域名) → Gateway (JWT+路由+限流+聚合)
-                                              │ REST
-    ┌──────────┬──────────┬──────────┬─────────┼─────────┬──────────┬──────────┐
-    ▼          ▼          ▼          ▼         │         ▼          ▼          ▼
-user-svc  product-svc  order-svc  contract  sourcing  payment  ca-svc  coupon-svc
-                        │ 编排器      -svc      -svc      -svc              │
-                        │ gRPC (超时+熔断)      │                            │
-                        ├──────────┬───────────┤                            │
-                        ▼          ▼           ▼                            │
-                   payment-svc  contract-svc  coupon-svc                    │
-                                                            │               │
-                                                    Kafka ◄──┴───────────────┘
-                                                       │
-                                                    notify-svc
-                                                  (WebSocket+邮件+站内)
-```
+外部（Web/Flutter）→ Ingress（TLS+域名）→ Gateway（JWT+路由+限流+聚合）。完整的服务拓扑和通信边界见 `ganfanon.md` §2.2–2.3。
 
 ---
 
