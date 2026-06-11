@@ -1,3 +1,6 @@
+# docker-compose.infra.yml — 本地开发基础设施栈（MySQL/Redis/Kafka/MongoDB/MinIO/ES/Jaeger/Prometheus/Grafana）
+# 不含业务服务容器；业务服务通过 go run / Air 在宿主机运行，或走 docker-compose.services.yml
+
 services:
   # ============================================================
   # MySQL 8.4 LTS — 每服务独立 Database（8.0 EOL 2026.04）
@@ -16,10 +19,11 @@ services:
       - mysql_data:/var/lib/mysql
       - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql
     healthcheck:
+      # mysqladmin ping 比 TCP check 更可靠，能验证 MySQL 服务层已准备好接受连接
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 10  # 首次启动需执行 init-databases.sql，较慢；留足重试次数
 
   # ============================================================
   # Redis 8.4 — 缓存 + 幂等键
@@ -33,7 +37,7 @@ services:
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "ping"]  # PING 返回 PONG 即确认 Redis 可用
       interval: 5s
       timeout: 3s
       retries: 5
@@ -49,23 +53,42 @@ services:
       - "9094:9094"   # 主机客户端（已迁移服务、本地调试）
     environment:
       KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+      KAFKA_PROCESS_ROLES: broker,controller  # KRaft 模式：单节点同时承担 broker 和 controller，无需 ZooKeeper
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"  # KRaft 仲裁：单节点即为唯一 voter
       KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      # INTERNAL 用于容器间通信（Docker DNS 解析 kafka）；EXTERNAL 用于宿主机本地调试
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL  # 单节点无所谓，但显式声明避免默认值歧义
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1  # 单节点，副本因子只能为 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1  # 单节点，最小 ISR 只能为 1
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"  # 固定堆大小避免 JVM 动态扩容导致的 STW 暂停
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
+      # kafka-topics.sh --list 比 TCP check 更精确，能确认 broker 已选举 controller 并接受元数据请求
       test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
       interval: 10s
       timeout: 10s
-      retries: 15
+      retries: 15  # KRaft 首次启动需选举 controller + 创建内部 topic，可能较慢
+
+  # Kafka topic 预创建 — 8 个 topic（需求 GC19）
+  # ============================================================
+  kafka-init:
+    image: apache/kafka:4.2.0
+    container_name: ceramic-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC_PARTITIONS: "3"
+      KAFKA_TOPIC_REPLICATION: "1"
+      KAFKA_TOPIC_RETENTION_MS: "604800000"  # 7 天；开发环境保留足够历史便于排查，生产环境按 SLA 调整
+    volumes:
+      - ./scripts/init-kafka-topics.sh:/init-kafka-topics.sh:ro
+    entrypoint: ["/bin/sh", "/init-kafka-topics.sh"]
 
   # ============================================================
   # MongoDB 8.0 — notify-svc 专用（聊天记录 / 站内消息 / 消息历史）
@@ -84,6 +107,7 @@ services:
       - mongo_data:/data/db
       - ./scripts/init-mongo.js:/docker-entrypoint-initdb.d/01-users.js
     healthcheck:
+      # db.adminCommand('ping') 验证认证成功且 replica set 可用（社区版 8.0 默认运行在 replica set 模式）
       test: ["CMD", "mongosh", "-u", "${MONGO_ROOT_USER}", "-p", "${MONGO_ROOT_PASSWORD}", "--eval", "db.adminCommand('ping')"]
       interval: 5s
       timeout: 5s
@@ -96,7 +120,7 @@ services:
     image: minio/minio:RELEASE.2025-04-08T15-41-24Z
     container_name: ceramic-minio
     restart: unless-stopped
-    command: server /data --console-address ":9001"
+    command: server /data --console-address ":9001"  # Web 控制台在 9001 端口，S3 API 在 9000
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
@@ -106,12 +130,13 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
+      # /minio/health/live 检查 S3 API 存活；仅当 API 可接受请求时 minio-init 才运行
       test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  # MinIO 初始化 — 创建 Bucket（依赖 MinIO healthy 后运行一次）
+  # MinIO 初始化 — 创建 Bucket（依赖 MinIO healthy 后运行一次，幂等：--ignore-existing）
   minio-init:
     image: minio/mc:latest
     container_name: ceramic-minio-init
@@ -133,18 +158,19 @@ services:
     container_name: ceramic-es
     restart: unless-stopped
     environment:
-      discovery.type: single-node  # 单节点模式，跳过集群发现（开发环境用）
-      xpack.security.enabled: "false"  # 禁用 X-Pack 安全认证（开发环境无需 TLS/密码）
-      ES_JAVA_OPTS: "-Xms512m -Xmx512m"  # JVM 堆内存（固定 512MB 避免 GC 抖动）
+      discovery.type: single-node  # 单节点模式，跳过集群发现和仲裁（开发环境只有一个 ES 实例）
+      xpack.security.enabled: "false"  # 禁用 TLS 和认证（容器内通信，无需额外的证书管理）
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"  # 固定堆避免 GC 抖动；开发环境日志量小，512MB 足够
     ports:
       - "9200:9200"
     volumes:
       - es_data:/usr/share/elasticsearch/data
     healthcheck:
+      # _cluster/health 检查集群状态；单节点模式只能是 yellow（无副本）或 green，两者都接受
       test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE 'green|yellow'"]
       interval: 10s
       timeout: 10s
-      retries: 20
+      retries: 20  # ES 首次启动较慢（JVM + 索引恢复），需更多重试
 
   # ============================================================
   # Filebeat 9.3 — 日志采集（zap → ES），与服务共享 ./logs 卷
@@ -161,8 +187,9 @@ services:
       - ./configs/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
       - filebeat_data:/usr/share/filebeat/data
     healthcheck:
+      # filebeat test output 验证到 ES 的连通性；不检查采集进度（服务未启时日志为空是正常的）
       test: ["CMD-SHELL", "filebeat test output"]
-      interval: 30s
+      interval: 30s  # ES 重启时 filebeat 需要重连，间隔不宜过短
       timeout: 10s
       retries: 5
 
@@ -174,10 +201,10 @@ services:
     container_name: ceramic-jaeger
     restart: unless-stopped
     ports:
-      - "16686:16686"   # UI
-      - "4317:4317"     # OTLP gRPC
+      - "16686:16686"   # Query UI
+      - "4317:4317"     # OTLP gRPC（Go 服务用 OTLP exporter 上报）
       - "4318:4318"     # OTLP HTTP
-      - "14269:14269"   # Admin / Health
+      - "14269:14269"   # Admin / Health（健康检查端点）
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:14269/health || exit 1"]
       interval: 5s
@@ -212,8 +239,8 @@ services:
     container_name: ceramic-grafana
     restart: unless-stopped
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"  # 启用匿名访问，免登录进入 Grafana（开发环境用）
-      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"  # 匿名用户授予 Admin 角色（开发环境全权限）
+      GF_AUTH_ANONYMOUS_ENABLED: "true"  # 开发环境免登录；生产环境须关闭并配置 OAuth/LDAP
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"  # 匿名用户拥有全部面板/数据源权限，便于本地调试
     ports:
       - "3000:3000"
     volumes:

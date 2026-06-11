@@ -1,4 +1,5 @@
-# Filebeat — zap 结构化日志 → Elasticsearch
+# filebeat.yml — Filebeat 采集配置：zap 结构化 JSON 日志 → Elasticsearch
+# 用于 docker-compose.infra.yml 开发环境；生产环境 ES 须带 TLS + 认证
 # 开发环境：ES 无认证，HTTP 明文传输
 
 filebeat.inputs:
@@ -9,19 +10,19 @@ filebeat.inputs:
       - /var/log/ceramic/*.json
     parsers:
       - ndjson:
-          keys_under_root: true
-          overwrite_keys: true
-          add_error_key: true
+          keys_under_root: true    # 将 JSON 字段提升为 ES 文档顶级字段，避免嵌套在 message 内
+          overwrite_keys: true     # 用日志字段覆盖 Filebeat 元数据（如 level 字段以日志为准）
+          add_error_key: true      # 解析失败时标记 error.message 字段，便于排查损坏行
 
 output.elasticsearch:
-  hosts: ["http://elasticsearch:9200"]
-  index: "ceramic-%{+yyyy.MM.dd}"
+  hosts: ["http://elasticsearch:9200"]  # 开发环境 HTTP 明文；生产环境须 https
+  index: "ceramic-%{+yyyy.MM.dd}"        # 按天滚动索引，便于保留策略和查询性能
 
-setup.ilm.enabled: false
+setup.ilm.enabled: false          # 禁用 ILM（Index Lifecycle Management），手动管理索引
 setup.template.name: "ceramic"
 setup.template.pattern: "ceramic-*"
 
-# 开发环境不启用监控
+# 开发环境不启用 Filebeat 自身监控指标
 monitoring.enabled: false
 
 logging.level: info

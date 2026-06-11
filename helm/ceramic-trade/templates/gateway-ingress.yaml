@@ -1,0 +1,32 @@
+# gateway-ingress.yaml — 外部流量入口，仅路由到 gateway 服务
+# TLS 终止在 Ingress（nginx），gateway 不处理证书（见 ADR-002）
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+  annotations:
+    # 仅当 TLS 启用时强制 HTTPS 重定向
+    nginx.ingress.kubernetes.io/ssl-redirect: "{{ .Values.ingress.tls.enabled }}"
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-gateway
+                port:
+                  number: 8080
+{{- end }}

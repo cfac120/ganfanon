@@ -1,0 +1,67 @@
+# values-prod.yaml — 生产环境覆盖：镜像标签 stable，全部外部托管服务，多副本高可用，大容量存储
+global:
+  image:
+    tag: stable
+    pullPolicy: IfNotPresent
+
+# 生产不使用集群内基础设施
+infra:
+  mysql:
+    enabled: false
+  redis:
+    enabled: false
+  kafka:
+    enabled: false
+  mongodb:
+    enabled: false
+  minio:
+    enabled: false
+  elasticsearch:
+    enabled: true
+    storage: 50Gi
+  jaeger:
+    enabled: true
+  prometheus:
+    enabled: true
+    storage: 50Gi
+  grafana:
+    enabled: true
+  filebeat:
+    enabled: true
+
+ingress:
+  enabled: true
+  host: ceramic-trade.example.com
+  tls:
+    enabled: true
+    secretName: ceramic-trade-prod-tls
+
+services:
+  gateway:
+    replicaCount: 3
+    resources:
+      requests: { cpu: 200m, memory: 256Mi }
+      limits: { cpu: 1000m, memory: 512Mi }
+  user-svc:
+    replicaCount: 3
+  product-svc:
+    replicaCount: 3
+  order-svc:
+    replicaCount: 3
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits: { cpu: 2000m, memory: 1Gi }
+  sourcing-svc:
+    replicaCount: 2
+  payment-svc:
+    replicaCount: 3
+  ca-svc:
+    replicaCount: 2
+  coupon-svc:
+    replicaCount: 2
+  review-svc:
+    replicaCount: 2
+  notify-svc:
+    replicaCount: 3
+  contract-svc:
+    replicaCount: 2

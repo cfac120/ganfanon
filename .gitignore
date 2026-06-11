@@ -13,6 +13,9 @@ vendor/
 # Docker
 .env
 
+# Proto generated
+proto/gen/go/
+
 # Temp files
 .superpowers/
 *.log

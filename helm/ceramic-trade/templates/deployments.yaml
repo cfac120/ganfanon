@@ -1,0 +1,68 @@
+# deployments.yaml — 为每个服务生成 Deployment（遍历 .Values.services）
+# 环境变量注入分三层：ConfigMap（非敏感连接信息）+ Secret（凭证）+ 逐服务 env（端口/DB 名/DSN）
+# 探针选择：grpc:true 用 grpc_health_probe，否则用 HTTP /health + /ready
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ceramic.serviceName" (dict "Release" $.Release "name" $name) }}
+  labels:
+    {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 4 }}
+spec:
+  replicas: {{ $svc.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 8 }}
+    spec:
+      containers:
+        - name: {{ $name }}
+          image: "{{ $.Values.global.image.registry }}/{{ $name }}:{{ $.Values.global.image.tag }}"
+          imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
+          ports:
+            - containerPort: {{ $svc.port }}
+              protocol: TCP
+          # 三层注入：ConfigMap（host/port）→ Secret（password）→ 逐服务变量（DSN/DB_NAME）
+          envFrom:
+            - configMapRef:
+                name: {{ $.Release.Name }}-config
+            - secretRef:
+                name: {{ $.Release.Name }}-secrets
+          env:
+            - name: SERVICE_PORT
+              value: "{{ $svc.port }}"
+            {{- if $svc.db }}
+            - name: DB_NAME
+              value: "{{ $svc.db }}"
+            - name: MYSQL_DSN
+              value: "{{ include "ceramic.mysqlDSN" (dict "Values" $.Values "db" $svc.db) }}"
+            {{- end }}
+            {{- if eq $name "notify-svc" }}
+            - name: MONGO_URI
+              value: "{{ include "ceramic.mongoURI" . }}"
+            {{- end }}
+          # 探针选择：纯 gRPC 服务用 grpc_health_probe exec 探针，REST 服务用 HTTP GET
+          {{- if $svc.grpc }}
+          {{- include "ceramic.grpcProbe" (dict "port" $svc.port) | nindent 10 }}
+          {{- else }}
+          {{- include "ceramic.restProbe" (dict "port" $svc.port) | nindent 10 }}
+          {{- end }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+      {{- with $.Values.global.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.global.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.global.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

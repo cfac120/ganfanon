@@ -1,0 +1,242 @@
+# ============================================================
+# CeramicTrade Helm Chart — 默认值（开发环境基值）
+# 环境差异见 values-dev.yaml / values-staging.yaml / values-prod.yaml
+# ============================================================
+
+# 全局配置 — 所有服务共享
+global:
+  image:
+    registry: ghcr.io/ceramic-trade
+    tag: latest
+    pullPolicy: IfNotPresent
+
+  mysql:
+    user: ceramic
+    password: ceramic-dev
+    host: mysql
+    port: 3306
+
+  redis:
+    host: redis
+    port: 6379
+
+  kafka:
+    brokers: kafka:9092
+
+  mongodb:
+    user: notify
+    password: notify-dev
+    database: notify_db
+    host: mongodb
+    port: 27017
+
+  minio:
+    endpoint: minio:9000
+    accessKey: minioadmin
+    secretKey: minioadmin
+    bucketPrefix: ceramic
+
+  jwt:
+    secret: change-me-in-production
+
+  otel:
+    endpoint: jaeger:4317
+
+  # Pod 放置策略
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# 11 微服务定义
+services:
+  gateway:
+    port: 8080
+    db: false
+    redis: false
+    kafka: false
+    grpc: false
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  user-svc:
+    port: 8081
+    db: user_db
+    redis: true
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  product-svc:
+    port: 8082
+    db: product_db
+    redis: false
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  order-svc:
+    port: 8083
+    db: order_db
+    redis: true
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 1000m, memory: 512Mi }
+
+  sourcing-svc:
+    port: 8084
+    db: sourcing_db
+    redis: false
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  payment-svc:
+    port: 8085
+    db: payment_db
+    redis: true       # 支付幂等去重（idempotency_key 基于 Redis）
+    kafka: true
+    grpc: true        # 纯 gRPC 服务，无 REST 端点（gRPC Health Checking Protocol）
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  ca-svc:
+    port: 8086
+    db: ca_db
+    redis: true       # 证书缓存与吊销列表
+    kafka: false      # CA 是同步证书签发服务，不消费也不生产领域事件
+    grpc: true        # 纯 gRPC 服务，无 REST 端点（gRPC Health Checking Protocol）
+    replicaCount: 1
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  coupon-svc:
+    port: 8087
+    db: coupon_db
+    redis: true
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  review-svc:
+    port: 8088
+    db: review_db
+    redis: false
+    kafka: true
+    grpc: false       # REST-only 服务，无 gRPC 端点（前端直接调用）
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  notify-svc:
+    port: 8089
+    db: false         # 不使用 MySQL；消息存储使用 MongoDB
+    redis: true       # WebSocket 会话追踪与频道订阅
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  contract-svc:
+    port: 8090
+    db: contract_db
+    redis: false
+    kafka: true
+    grpc: true
+    replicaCount: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+# 数据库迁移 Job（Helm hook）
+migration:
+  enabled: true
+  image: migrate/migrate:v4
+  # batch 1: 无跨服务 schema 依赖，并行迁移（权重 0，Helm 不保证执行顺序即并行语义）
+  batch1:
+    - user-svc
+    - product-svc
+    - coupon-svc
+    - payment-svc
+    - ca-svc
+  # batch 2: 依赖 batch1 服务就绪（order 依赖 user+product，sourcing 依赖 order 等），
+  # 通过递增 hook-weight + init containers 轮询上游 /ready 实现串行化
+  batch2:
+    - order-svc
+    - sourcing-svc
+    - contract-svc
+    - review-svc
+    - notify-svc
+
+# Gateway Ingress（开发/预发可选，生产必开）
+ingress:
+  enabled: false
+  className: nginx
+  host: ceramic-trade.local
+  tls:
+    enabled: false
+    secretName: ceramic-trade-tls
+
+# ============================================================
+# 基础设施 — 开发/预发环境可启用；生产建议使用外部托管服务
+# ============================================================
+infra:
+  mysql:
+    enabled: false
+    image: mysql:8.4
+    storage: 20Gi
+  redis:
+    enabled: false
+    image: redis:8.4-alpine
+    storage: 5Gi
+  kafka:
+    enabled: false
+    image: apache/kafka:4.2.0
+    storage: 20Gi
+  mongodb:
+    enabled: false
+    image: mongo:8.0
+    storage: 10Gi
+  minio:
+    enabled: false
+    image: minio/minio:RELEASE.2025-04-08T15-41-24Z
+    storage: 20Gi
+  elasticsearch:
+    enabled: false
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.4
+    storage: 20Gi
+  jaeger:
+    enabled: false
+    image: jaegertracing/jaeger:2.17.0
+  prometheus:
+    enabled: false
+    image: prom/prometheus:v3.9.0
+    storage: 10Gi
+  grafana:
+    enabled: false
+    image: grafana/grafana:13.0.1
+  filebeat:
+    enabled: false
+    image: docker.elastic.co/beats/filebeat:9.3.4

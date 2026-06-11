@@ -1,0 +1,669 @@
+# CeramicTrade 需求分解
+
+> **定位：** 方案文档（ganfanon.md）的任务分解。按业务模块组织，编制实施计划时的唯一参考源。
+> **更新规则：** 方案变更 → 先更新本文件 → 再修订计划。
+> **方案版本：** ganfanon.md v3.0（2026-06-10）
+> **基准来源：** 基于 requirements-extraction.md 重构，差异处已回查方案文档补充。
+
+---
+
+## 目录
+
+- [一、全局约束](#一全局约束)
+- [二、共享包 pkg/](#二共享包-pkg)
+- [三、业务服务](#三业务服务)
+- [四、Gateway 网关](#四gateway-网关)
+- [五、前端](#五前端)
+- [六、部署与基础设施](#六部署与基础设施)
+
+---
+
+## 一、全局约束
+
+所有模块实现时须遵守以下约束。
+
+| # | 约束 | 适用范围 |
+|---|------|---------|
+| GC1 | 健康检查：REST 服务暴露 `GET /health`（200=`{"status":"ok"}`）+ `GET /ready`（检查 DB/Redis/Kafka 连通性）；纯 gRPC 服务（payment-svc、ca-svc）使用 gRPC Health Checking Protocol，K8s 通过 `exec` + `grpc_health_probe` | 全部 11 服务 |
+| GC5 | 废弃接口设 `Deprecation: true` + `Sunset: <date>` 响应头，旧版本保留 30 天 | 9 个 REST 服务 |
+| GC6 | 所有 REST 输入通过 Gin binding 校验 | 9 个 REST 服务 |
+| GC7 | 禁止拼接 SQL，统一参数化查询 | 10 个有 DB 的服务 |
+| GC8 | 敏感操作（支付/签章/审批）必须校验权限 + 资源归属 | order-svc、user-svc、sourcing-svc 等 |
+| GC14 | TDD：先写测试再写实现，每通过一个功能点就 commit | 全部 |
+| GC15 | Outbox 表含 `trace_context`（TEXT, W3C JSON）+ `delivery_attempts`（默认 0，上限 10） | 4 个 Outbox 服务 |
+| GC16 | **Kafka 消费端通用模式：** `processed_events` 表 event_id 幂等去重 + 应用层重试（指数退避 1s/2s/4s…上限 30s，最多 5 次）+ 重试耗尽 WARN + `kafka_dlq_total` + 处理成功后手动 commit offset | 5 个 Kafka 消费服务 |
+| GC17 | **Redis key 命名前缀：** `ca:cert:{id}` / `ca:crl` / `user:refresh:{id}` / `pay:idem:{key}` / `ratelimit:{type}:{id}` / `lock:{name}` / `coupon:idem:{key}`。所有 key 必须带 TTL（CA 证书除外），禁止裸 key | 5 个 Redis 使用服务 |
+| GC18 | **Kafka 事件 Payload `target_user_ids`：** 发布方在发布前完成用户解析，notify-svc 仅据此路由推送。服务间事件消息体由发布方携带最新字段值，消费方直接更新冗余字段不回查 | 6 个 Kafka 发布服务 |
+| GC19 | **Kafka Topic 按服务聚合：** 8 个 topic（`order-events` / `sourcing-events` / `product-events` / `user-events` / `payment-events` / `contract-events` / `coupon-events` / `review-events`），分区按业务实体 ID hash，保留 7 天。Consumer Group 命名 `{service}-{purpose}` | 8 个 Kafka 参与服务 |
+| GC20 | 每服务独立 Database，禁止跨库 JOIN。跨服务数据通过冗余字段 + Kafka 同步，实时数据 gRPC 单次调用 | 9 个 MySQL 服务 |
+| GC23 | REST 分页：默认 `page_size=20`，最大 100，超限返回 400。响应含 `total`/`page`/`page_size`。SQL 必须 `LIMIT OFFSET` | 6 个含列表接口的服务 |
+| GC24 | 迁移工具统一 `golang-migrate/migrate`，文件命名 `000001_xxx.up.sql` / `.down.sql`。本地 `make migrate-up` 逐服务执行，K8s 通过 Helm hook Job 单实例执行 | 9 个 MySQL + MongoDB 服务 |
+
+### 审计日志汇总
+
+各服务审计操作汇总，每条已在对应模块需求中定义，此处不引入新需求。格式由 pkg/logger 审计方法统一保证。
+
+| 服务 | 审计操作 |
+|------|---------|
+| gateway | 鉴权失败(401/403)、限流触发(429)、路由转发异常(502/504)，stdout 输出 |
+| user-svc | 登录、注册、角色变更、权限变更、销售分配、账号管理（创建/编辑/禁用） |
+| product-svc | 产品创建/修改/删除、区域定价变更 |
+| order-svc | 调价、状态推进、审批、提单录入、AND 门补偿操作、取消操作 |
+| contract-svc | 合同生成、签章验证、签章叠加 |
+| sourcing-svc | 寻源发布、报价排序、竞价选定、竞价审批 |
+| payment-svc | 支付成功/失败、退款 |
+| ca-svc | 证书签发、验证、吊销 |
+| coupon-svc | 创建/发放/核销 |
+| review-svc | 评价提交、回答提交、评价审核（通过/驳回） |
+| notify-svc | WebSocket 连接/断开、消息投递成功/失败、邮件发送 |
+
+### gRPC 弹性策略汇总
+
+各 gRPC 调用路径的弹性配置汇总，已在对应模块中定义。
+
+| 下游 | 调用方 | 熔断 | 重试 | 超时 |
+|------|--------|------|------|------|
+| payment-svc | order-svc | 独立实例 | 永不（非幂等） | 3s/5s |
+| contract-svc | order-svc | 独立实例 | RenderContract 可重试 / CoordinateSignature+VoidContract 永不 | 3s |
+| coupon-svc | order-svc | 独立实例 | ValidateCoupon 可重试 / RedeemCoupon+RollbackCoupon 永不 | 3s |
+| product-svc | order-svc | 无（仅超时） | 可重试（只读） | 3s |
+| ca-svc | contract-svc | 独立实例 | VerifySignature 可重试（只读） | propagated deadline |
+| ca-svc | user-svc | 独立实例 | IssueCertificate+RevokeCertificate 永不（非幂等） | 3s |
+| user-svc | notify-svc | 独立实例 | GetUser/GetSalesList 可重试（只读） | 3s |
+
+计入熔断的 gRPC 状态码：`Unavailable` / `DeadlineExceeded` / `ResourceExhausted` / `Aborted`
+
+---
+
+## 二、共享包 pkg/
+
+### 2.1 pkg/logger — 统一日志
+
+| # | 需求 |
+|---|------|
+| L1 | `New(opts ...WithOption) (func(), error)` functional options 模式初始化 |
+| L2 | `WithMode("development"\|"production")` — dev=console(彩色)+JSON 文件，prod=仅 JSON 文件 |
+| L3 | `WithServiceName(string)` — 注入 `"service"` 字段到每条日志 |
+| L4 | `WithLogDir(string)` — 日志文件目录，默认 `./logs` |
+| L5 | `WithLevel("debug"\|"info"\|"warn"\|"error")` — 独立于 mode |
+| L6 | `WithRotation(maxSizeMB, maxBackups, maxAgeDays)` — lumberjack 轮转，默认(100,10,30) |
+| L7 | 双输出（dev）：stderr console + 文件 JSON（ndjson）；prod 仅文件 |
+| L8 | `L()` / `S()` 全局单例访问 |
+| L9 | `MustNew(opts ...WithOption) func()` — panic-on-error 便捷包装 |
+| L10 | `NewFromEnv()` 从环境变量读取配置，委托给 `New()` |
+| L11 | cleanup 函数用 `sync.Once` 包装 `Sync()`，多次调用不 panic |
+| L12 | `FromContext(ctx) *zap.Logger` — 自动提取 W3C trace_id/span_id 注入 logger |
+| L13 | `FromContext(nil)` 优雅降级不 panic |
+| L14 | `Audit(ctx, userID, action, resource, result)` — Info 级别 |
+| L15 | `AuditFailure(ctx, userID, action, resource, result)` — Warn 级别 |
+| L16 | `AuditWithFields(ctx, userID, action, resource, result, fields ...zap.Field)` |
+| L17 | 审计字段名强制一致：`user_id`/`action`/`resource`/`result` |
+
+零内部依赖，最先实现。日志每行合法 JSON（ndjson 供 Filebeat）。不用 `zap.NewDevelopment()`/`NewProduction()`，手动构建 core。无效 mode/level 返回 error。options 结构体不导出。
+
+### 2.2 pkg/config — 统一配置
+
+| # | 需求 |
+|---|------|
+| C1 | `Load(".env")` 加载 .env 文件 |
+| C2 | `AutomaticEnv()` 自动绑定环境变量 |
+| C3 | 环境变量覆盖 .env 文件值（支持 K8s Secret/ConfigMap 注入） |
+| C4 | `Validate(keys []string)` 缺失关键配置项时启动失败（fail-fast） |
+| C5 | `BaseConfig` 结构体含 DB/Redis/Kafka/JWT 等共享基础配置 |
+| C6 | `UnmarshalBaseConfig()` 将 viper 解析为结构体 |
+| C7 | S3/MinIO 配置项：`S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_BUCKET_PREFIX` |
+
+### 2.3 pkg/errors — 统一错误码
+
+| # | 需求 |
+|---|------|
+| E1 | `AppError` 结构体：`Code int` / `Message string` / `HTTPStatus int` |
+| E2 | 客户端错误码段 40000-40999：`ErrInvalidParam=40001` 等 |
+| E3 | 服务端错误码段 50000-50999：`ErrInternal=50000` |
+| E4 | `HTTPStatus(code) int` 错误码 → HTTP 状态映射 |
+| E5 | `ErrorResponse`：`Code`/`Message`/`TraceID`，`ToJSON()` 序列化 |
+| E6 | `TraceIDFromCtx(ctx) string` 从 OTel span context 提取 trace_id |
+| E7 | gRPC 错误码映射：InvalidArgument→400, Unauthenticated→401, PermissionDenied→403, NotFound→404, AlreadyExists→409, Internal→500 |
+| E8 | `IsTransient(err) bool` — Unavailable/DeadlineExceeded/ResourceExhausted/Aborted |
+
+### 2.4 pkg/health — 健康检查端点
+
+| # | 需求 |
+|---|------|
+| H1 | `HealthHandler()` — `GET /health` 返回 `{"status":"ok"}` + 200，不做依赖检查 |
+| H2 | `ReadyHandler(deps ...Checker)` — 全部通过返回 `{"status":"ready"}` + 200 |
+| H3 | 任一 Checker 失败返回 `{"status":"not ready","errors":[...]}` + 503 |
+| H4 | `Checker` 接口：`Check(ctx context.Context) error`，每 Checker 超时 2s |
+| H5 | 内置 Checker：MySQLChecker / RedisChecker / KafkaChecker |
+| H6 | `RegisterGRPCHealth(server *grpc.Server)` — 为纯 gRPC 服务注册 gRPC Health Checking Protocol |
+
+### 2.5 pkg/jwtx — JWT 工具
+
+| # | 需求 |
+|---|------|
+| J1 | `GenerateAccessToken(userID, role, secret)` — HS256，15 分钟 |
+| J2 | `ValidateAccessToken(tokenString, secret)` — 返回 Claims 或区分过期/签名无效/格式错误 |
+| J3 | `GenerateRefreshToken(userID, role, secret)` — HS256，7 天 |
+| J4 | `ValidateRefreshToken(tokenString, secret)` |
+| J5 | `UserIDFromToken()` / `RoleFromToken()` 便捷提取 |
+| J6 | `JWTAuthMiddleware(secret) gin.HandlerFunc` — Bearer token 验证，失败返回 401 |
+| J7 | 验证通过后设 `user_id` 和 `role` 到 Gin context |
+| J8 | Refresh token rotation：旧 token 立即失效 |
+| J9 | 复用检测：旧 token 被使用 → WARN + `refresh_token_reuse_total` 递增 |
+| J10 | 异常阈值：同一用户 5min 内 >3 次过期 token 尝试 → 吊销全部 refresh token + 告警 |
+| J11 | WebSocket 认证共享：notify-svc 使用同一对称密钥验签 |
+
+### 2.6 pkg/grpcx — gRPC 拦截器
+
+| # | 需求 |
+|---|------|
+| G1 | `TimeoutInterceptor(defaultTimeout)` — 默认 3s，关键操作（支付/签章）5s |
+| G2 | 嵌套 deadline 传播：已有 deadline 取 `min(existing, configured)` |
+| G3 | `NewCircuitBreaker(failThreshold, openDuration)` — 连续 5 次失败 → 熔断 30s |
+| G4 | 熔断状态机：Closed → Open → HalfOpen → Closed/Open |
+| G5 | 每个下游独立熔断器实例 |
+| G6 | 熔断仅计入瞬态错误（Unavailable/DeadlineExceeded/ResourceExhausted/Aborted） |
+| G7 | 不计入：InvalidArgument/NotFound/PermissionDenied |
+| G8 | `RetryInterceptor(maxRetries)` — 最多 2 次重试，仅幂等操作 |
+| G9 | 支付/核销不重试；超时后通过幂等键查询结果 |
+| G10 | 重试间隔 100ms 固定，每次前检查 ctx |
+| G11 | `ChainUnaryClient(...)` 洋葱模型：**Timeout(外) → Retry(中) → CircuitBreaker(内)**，连续计数 |
+| G12 | `WithRetryable(ctx)` 标记可重试；未标记的调用不被重试 |
+
+### 2.7 pkg/db — 数据库轻量封装
+
+| # | 需求 |
+|---|------|
+| D1 | `NewMySQL(dsn) (*sql.DB, error)` — 连接池：MaxOpen(25)/MaxIdle(5)/ConnMaxLifetime(5min)/ConnMaxIdleTime(1min) + ping |
+| D2 | `ScanRows(rows, dest)` — 列名→结构体字段映射，dest 为 `*[]*Struct` |
+| D3 | `ScanRow(row, dest)` — 单行版本，传播 `sql.ErrNoRows` |
+| D4 | 无匹配列的 tag 跳过不报错；无对应列保持零值 |
+| D5 | 仅平铺列→平铺 struct，不支持嵌套/关联。不引入 ORM |
+
+### 2.8 pkg/middleware — HTTP 中间件
+
+| # | 需求 |
+|---|------|
+| M1 | 令牌桶 IP 限流：每 IP 速率可配置（默认 10 req/s，`RATELIMIT_IP_RPS`），超限 429 |
+| M2 | 令牌桶角色限流：按 JWT role 不同速率（`RATELIMIT_ROLE_RPS_<ROLE>`） |
+| M3 | `RateLimitMiddleware()` Gin handler |
+
+### 2.9 proto/ — Proto 定义 + buf 配置
+
+| # | 需求 |
+|---|------|
+| P1 | `proto/buf.yaml` — lint + breaking change 检测 |
+| P2 | `proto/buf.gen.yaml` — Go 代码生成到 `proto/gen/go/`（.gitignore） |
+| P3 | `proto/common/v1/` — 共享消息：Pagination / Money / Address |
+| P4 | 各服务 proto 目录：`user/v1/`, `product/v1/`, `order/v1/`, `payment/v1/`, `ca/v1/` 等 |
+| P5 | gRPC package 命名：`ceramic_trade.<service>.v1` |
+| P6 | `make proto` 一键生成 |
+| P7 | gRPC 文档：`protoc-gen-doc` 生成 Markdown/HTML，CI 自动产出 |
+| P8 | REST API 文档：swaggo/swag 注解（OpenAPI 3.0），Swagger UI 挂载 gateway `/api/docs` |
+| P9 | 废弃接口 `Deprecation: true` + `Sunset: <date>`，旧版本保留 30 天 |
+
+### 2.10 pkg/outbox — Outbox Worker 框架
+
+| # | 需求 |
+|---|------|
+| OB1 | 通用 Worker 框架封装在 `pkg/outbox`，**4 个服务**（order/product/user/sourcing）共用，各服务仅实现事件序列化接口和表名配置 |
+| OB2 | Outbox 表：`id`/`aggregate_id`/`event_type`(PascalCase)/`payload`(JSON)/`delivery_attempts`(默认 0, 上限 10)/`trace_context`(TEXT, W3C JSON)/`created_at`/`published_at`(nullable) |
+| OB3 | 轮询：Worker 周期读取未发布记录（`published_at IS NULL`），间隔和批量大小通过配置注入 |
+| OB4 | Kafka 投递：发布到对应 topic，注入 W3C `traceparent`/`tracestate` 消息头 |
+| OB5 | 失败重试：`delivery_attempts` 递增 + 指数退避，耗尽（10 次）移入 `outbox_dead_letter` 表 |
+| OB6 | 死信：移入后 `outbox_dead_letter_total` 递增，Grafana 告警 |
+| OB7 | 消费端通用模式（pkg/outbox 提供）：`processed_events` 表幂等去重 + 应用层重试（指数退避 1s/2s/4s…上限 30s，最多 5 次）+ 重试耗尽 WARN + `kafka_dlq_total` + 处理成功手动 commit |
+| OB8 | 不使用 Outbox 的服务（payment/contract/coupon/review）：Kafka 事件仅用于通知，直接发布 |
+
+`event_type` 命名双轨制：表内 PascalCase（`ProductNameChanged`），Kafka dot.case（`product.name.changed`），Worker 内映射。ca-svc 有 MySQL 但不参与 Kafka，不涉及 Outbox。
+
+### 2.11 Makefile + CI 骨架
+
+| # | 需求 |
+|---|------|
+| CI1 | `make migrate-up`/`migrate-down`/`docker-build`/`docker-push`/`dev-up`。本地迁移分批：batch 1（user/product/coupon/payment/ca 并行）→ batch 2（order→sourcing→contract→review→notify 串行），notify-svc 为 MongoDB 索引初始化 |
+| CI2 | `.github/workflows/ci.yml`：checkout → lint(golangci-lint+proto lint) → test(`go test -race -cover`) → docker build → push GHCR |
+| CI3 | 测试分层：单元测试(每次 commit)、集成测试(testcontainers-go, PR)、契约测试(proto lint, PR)、E2E(合并 main 前) |
+| CI4 | 镜像仓库：`ghcr.io/ceramic-trade/<service>`，后缀与服务目录名一致 |
+
+### 2.12 docker-compose.infra.yml — 基础设施（已完成）
+
+---
+
+## 三、业务服务
+
+### 3.1 user-svc — 用户与权限（:8081）
+
+| # | 需求 |
+|---|------|
+| U1 | 数据库迁移：users / roles / user_roles / supplier_tags / regions / outbox 表 |
+| U2 | 注册：邮箱 OTP 验证码，选择区域（区域列表引用 product-svc PR13 定义的固定区域划分，存入 `region_id`），bcrypt 密码哈希，默认角色分配 |
+| U3 | 注册时可选填销售工号：填了→直接绑定，没填→自动分配引擎 |
+| U4 | 注册时调用 ca-svc gRPC 签发证书（`IssueCertificate`，传入 user_id/email/public_key），签发成功返回 cert_id+证书，写 user 记录（仅存 cert_id）；user 写入失败须 Saga 补偿：调 ca-svc `RevokeCertificate` 吊销 |
+| U5 | 登录：邮箱+密码验证，返回 access token(15min) + refresh token(7d) |
+| U6 | Token 刷新 `POST /api/v1/auth/refresh`，rotation + 复用检测 + 异常吊销 |
+| U7 | RBAC：**7 角色**（客户/销售/跟单员/驻场监造/管理/高级管理/供应商），权限中间件 |
+| U8 | 销售自动分配算法：负载因子(当前绑定客户数，权重最高) + 语言因子 + 业绩因子(微调) |
+| U9 | 供应商能力标签 CRUD（品类+质量标准），user-svc 为权威数据源 |
+| U10 | gRPC：`GetUser`/`ListUsers`（支持按角色/国家/状态过滤）/`GetSalesList`/`GetUserStats` |
+| U11 | 审计日志：登录/注册/角色变更/权限变更/销售分配/账号管理 |
+| U12 | Kafka（Outbox）：`user.name.changed {user_id, new_name}` → order-svc 同步冗余字段 |
+| U13 | 管理后台证书管理（补发/吊销/调试验签）通过 user-svc REST 间接完成，内部持有 ca-svc gRPC client |
+| U14 | gRPC `GetUserStats` — Dashboard 聚合（用户数/角色分布） |
+| U15 | Kafka（Outbox）：`user.supplier_tag.changed` → sourcing-svc 同步标签副本。变更仅对新寻源生效，进行中竞价使用快照 |
+| U16 | 客户管理 REST：列表（搜索/筛选/分页）+ 详情（基础信息+订单统计） |
+| U17 | 客户销售绑定/变更 REST：销售/管理员可分配或更换绑定销售 |
+| U18 | 员工管理 REST：列表+详情+创建+编辑+禁用/启用 |
+| U19 | 供应商管理 REST：列表（搜索/筛选，含能力标签）+ 详情 |
+| U20 | 供应商账号创建 REST：管理员创建（邮箱+密码+supplier 角色），供应商端仅登录/改密 |
+
+> **进程崩溃边界：** 若 user-svc 在 ca-svc 签发成功后、写 user 记录前崩溃，Saga 补偿无法执行，ca-svc MySQL 中留下孤儿证书。可通过定时扫描清理（二期考虑）。
+
+### 3.2 product-svc — 产品（:8082）
+
+| # | 需求 |
+|---|------|
+| PR1 | 数据库迁移：products / categories / region_prices / media / outbox 表 |
+| PR2 | 产品 CRUD：状态（草稿/在售/下架） |
+| PR3 | 多级分类树 |
+| PR4 | 区域定价：同一产品按区域不同价格，客户端按区域自动展示 |
+| PR5 | 媒体管理：MinIO 预签名上传 URL（PUT, 5min 过期），浏览器直传；预签名下载 URL（GET, 1h 过期） |
+| PR6 | 文件限制：图片 ≤10MB，视频 ≤100MB；MIME 白名单 jpeg/png/webp/mp4 |
+| PR7 | 异步缩略图生成（image→WebP 多尺寸） |
+| PR8 | 产品搜索：名称+描述搜索，分类筛选，分页 |
+| PR9 | gRPC：`GetProduct`/`ListProducts`/`GetProductPrice`/`GetProductStats` |
+| PR10 | Kafka（Outbox）：`product.name.changed {product_id, new_name}` → order-svc 同步 |
+| PR11 | 审计日志：产品创建/修改/删除/区域定价变更 |
+| PR13 | 区域种子数据：全球按地理区域划分为固定区域（东亚/东南亚/中东/欧洲/北美/南美/非洲/大洋洲），每区域含价格系数（`coefficient DECIMAL(5,2)`）。随 migration 初始化写入 `regions` 表，product-svc 为区域定义和价格系数的权威数据源 |
+
+### 3.3 ca-svc — 模拟 CA 证书（:8086，纯 gRPC）
+
+不直接面对客户端。注册/吊销由 user-svc 编排，验签由 contract-svc 编排。
+
+| # | 需求 |
+|---|------|
+| CA1 | 启动时自签 CA 根证书（RSA 2048），存 Redis（缓存）+ MySQL（持久化） |
+| CA2 | gRPC `IssueCertificate` — 签发 X.509，接收 PEM 公钥，写 MySQL + Redis，返回 cert_id+证书 |
+| CA3 | gRPC `VerifySignature` — 接收 cert_id+document_hash+signature，实时检查 CRL（Redis+MySQL fallback），已吊销直接拒绝 |
+| CA4 | gRPC `RevokeCertificate` — 更新 MySQL status=revoked + 同步 Redis CRL（Set），仅对未来生效 |
+| CA5 | CRL 不可用时 `VerifySignature` 拒绝并返回临时不可用错误（fail-closed） |
+| CA6 | 审计日志：证书签发/验证/吊销 |
+| CA7 | MySQL 持久化：cert_id/user_id/public_key/status/issued_at/revoked_at/reason，Redis 为热缓存（Cache-Aside）。验签时 Redis miss → 查本地 MySQL |
+
+存储 MySQL+Redis（MySQL 权威源）。不参与 Kafka。gRPC Health Checking Protocol。读操作（VerifySignature）可重试 2 次，写操作永不重试。
+
+### 3.4 payment-svc — 模拟支付（:8085，纯 gRPC）
+
+| # | 需求 |
+|---|------|
+| PAY1 | 数据库迁移：transactions 表（含 idempotency_key 唯一索引） |
+| PAY2 | gRPC `Pay` — `idempotency_key`/`order_id`/`amount`/`payment_type`/`payment_method`。幂等键由 order-svc 按 `{order_id}-{payment_type}` 生成 |
+| PAY3 | `payment_type` = DEPOSIT（定金）/ BALANCE（尾款） |
+| PAY4 | `payment_method` = PAYPAL / ALIPAY / T_T |
+| PAY5 | Redis 幂等去重：`idempotency_key` 为键，命中返回原结果（TTL 24h） |
+| PAY6 | 支付模拟：90% 成功 / 10% 失败 |
+| PAY7 | gRPC `Refund` — `idempotency_key`/`order_id`/`payment_type` |
+| PAY8 | Refund 实现：查原支付记录 → 创建 REFUND 交易 → 更新原支付 status=REFUNDED。幂等键 `{order_id}-{payment_type}-REFUND` |
+| PAY9 | Saga 补偿：订单取消时由 order-svc 调 Refund 退定金/尾款 |
+| PAY10 | gRPC 接口仅供 order-svc 调用，客户端不直接访问 |
+| PAY11 | gRPC `QueryPayment` — 超时后查询支付结果（区分"超时但成功"和"超时但失败"） |
+| PAY12 | gRPC `QueryRefund` — 超时后查询退款结果 |
+| PAY13 | Kafka（直接发布）：定金支付成功(#4) / 尾款支付成功(#18) / 退款成功 → notify-svc |
+| PAY14 | 审计日志：支付成功/失败/退款 |
+| PAY15 | gRPC `GetPaymentStats` — Dashboard（支付金额/成功率） |
+
+gRPC Health Checking Protocol。超时 3s/5s。独立熔断器（5 次→30s）。永不重试（非幂等）。
+
+### 3.5 coupon-svc — 优惠券（:8087）
+
+| # | 需求 |
+|---|------|
+| CO1 | 数据库迁移：coupon_templates / coupon_instances / coupon_usages / processed_events 表 |
+| CO2 | 优惠券模板 CRUD |
+| CO3 | 三种发放模式：定时（goroutine cron，Redis SETNX 领导选举，锁 TTL 30s + leader 每 10s 续约）/ 行为触发（消费 Kafka `order.completed`）/ 手动（后台） |
+| CO4 | gRPC `ValidateCoupon`（只读可重试）：有效期/最低消费/区域限制 |
+| CO5 | gRPC `RedeemCoupon`（不重试）：Redis SETNX 原子加锁防并发核销竞态（TTL 5s），行锁 `UPDATE status='used'` |
+| CO6 | gRPC `RollbackCoupon`（不重试）：订单取消时恢复未使用 |
+| CO7 | Redis 核销幂等去重 |
+| CO8 | 核销超时后通过 `QueryCouponOperation` 幂等查询结果 |
+| CO9 | gRPC `QueryCouponOperation` — 超时后查询核销/核验结果 |
+| CO10 | Kafka（直接发布）：到期提醒(#25) / 新券发放(#26) / 核销(#27) → notify-svc |
+| CO11 | 审计日志：创建/发放/核销 |
+
+不使用 Outbox，但需 processed_events 表用于消费端幂等。
+
+### 3.6 contract-svc — 合同与签章（:8090）
+
+| # | 需求 |
+|---|------|
+| CT1 | 数据库迁移：contracts / signatures 表 |
+| CT2 | gRPC `RenderContract` — 无状态合同 HTML 渲染（非 PDF）。order-svc 传入全部数据（客户名/地址/销售名/产品名/规格/单价/数量/总金额/支付条款），contract-svc 直接渲染不回查其他服务 |
+| CT3 | gRPC `CoordinateSignature` — 接收 `{cert_id, document_hash, signature}` → 调 ca-svc `VerifySignature` 验签 |
+| CT4 | 签名数据存储：时间戳 + IP |
+| CT5 | 合同状态机：`draft → generated → signed → voided` |
+| CT6 | gRPC `VoidContract`（不重试）：订单取消时标记作废 |
+| CT7 | 审计日志：合同生成、签章验证、签章叠加 |
+| CT8 | 签章重试幂等：以 `order_id` 去重，同一订单重复签章返回已有签名数据 |
+| CT9 | Kafka（直接发布）：合同已生成(#5, 含合同链接) / 合同已签章(#6) → notify-svc |
+
+PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3s → contract 取 `time.Until(deadline)` 调 ca-svc。
+
+### 3.7 sourcing-svc — 采购寻源竞价（:8084）
+
+| # | 需求 |
+|---|------|
+| S1 | 数据库迁移：sourcing_requests / bids / supplier_tags / outbox / processed_events 表 |
+| S2 | 消费 Kafka `order.confirmed` → 自动生成采购需求单 |
+| S3 | 生成采购需求单后发布 Kafka 通知 #7（采购需求已发布）→ notify-svc → 目标供应商 WebSocket |
+| S4 | 供应商匹配：品类+质量标准，基于本地供应商标签副本；标签变更仅对新寻源生效，进行中竞价使用快照 |
+| S5 | 消费 Kafka `user.supplier_tag.changed` → 同步本地供应商标签副本 |
+| S6 | 供应商报价 REST：价格+交货期，校验报价截止时间 |
+| S7 | 报价截止：超时自动截止 → 触发评分排序（S8）。截止前发布 Kafka 通知 #8（报价即将截止）→ notify-svc |
+| S8 | 加权评分排序：**价格 60% + 交货期 30% + 历史质量 10%** |
+| S9 | MVP 历史质量 DEFAULT NULL → 回退为仅价格+交货期评分 |
+| S10 | Schema 预置：`on_time_rate DECIMAL(3,2) DEFAULT NULL` / `quality_pass_rate DECIMAL(3,2) DEFAULT NULL` |
+| S11 | 跟单员审阅 Top 3 → 管理层审批 → 选定供应商。审阅提交后发布通知 #22（竞价审批请求），审批后 #23（竞价审批结果）→ notify-svc |
+| S12 | 异常路径 1：管理层可不从 Top 3 选定，直接指定（`selection_source=management_directed`） |
+| S13 | 异常路径 2：无有效报价 → 跟单员手动选取（`selection_source=manual`）→ 管理层审批 |
+| S14 | 竞价生命周期状态机（独立于 order-svc，通过 Kafka 事件同步） |
+| S15 | 发布 Kafka `sourcing.review.started`（Outbox）→ order-svc 推进至 SOURCING_REVIEW；notify-svc 以不同 consumer group 消费推送 #9（报价已截止）通知 |
+| S16 | 发布 Kafka `sourcing.supplier.selected`（Outbox，含 supplier_id）→ order-svc 推进至 SUPPLIER_SELECTED；notify-svc 推送 #10 通知 |
+| S17 | 补偿：SUPPLIER_SELECTED 之后、IN_PRODUCTION 之前取消 → 释放供应商并通知中标方。IN_PRODUCTION 起不释放；SHIPPED 后不可取消 |
+| S18 | 与 order-svc 纯 Kafka 异步通信（无同步 gRPC）。里程碑事件一次 publish + 两个 consumer group。Dashboard 用 gRPC `GetSourcingStats` |
+| S19 | 审计日志：寻源发布/报价排序/竞价选定/竞价审批 |
+| S20 | gRPC `GetSourcingStats` — Dashboard（竞价数/供应商参与度） |
+| S21 | 消费 Kafka `order.cancelled` → 中止进行中竞价，通知已报价供应商 |
+
+### 3.8 review-svc — 评价（:8088）
+
+| # | 需求 |
+|---|------|
+| RV1 | 数据库迁移：reviews / questions / answers / purchases / processed_events 表。评价/提问/回答分表存储 |
+| RV2 | 消费 Kafka `order.completed` → 按 product_id 粒度写 purchases 表（`{user_id, product_id, order_id, purchased_at}`） |
+| RV3 | 提交评价查 purchases 验证购买资格，`UNIQUE(user_id, product_id)` 确保一用户一产品最多一条评价 |
+| RV4 | 后台审核：通过/驳回（审核后评价/回答才公开可见） |
+| RV5 | 问答：客户提问（无需审核直接公开）+ 已购客户回答（查 purchases 验证资格）+ 后台审核回答 |
+| RV6 | 评价图片通过 MinIO `review-media` bucket 上传；审核通过后才可公开读 |
+| RV7 | 纯 Kafka 通信（无同步 gRPC 入站） |
+| RV8 | 审计日志：评价提交/回答提交/评价审核/回答审核 |
+| RV9 | Kafka（直接发布）：评价待审核(#24) / 审核通过(#28) / 审核驳回(#29) → notify-svc |
+
+`order.completed` 事件须携带 `product_ids` 列表，供拆分为逐行购买记录。
+
+### 3.9 order-svc — 订单编排核心（:8083）
+
+#### 数据库
+
+| # | 需求 |
+|---|------|
+| O1 | 迁移：orders / order_items / price_adjustments / fulfillment_progress / qc_reports / shipping / outbox / processed_events 表。orders 含 `version INT NOT NULL DEFAULT 0` 乐观锁列，所有状态推进和关键更新通过 `WHERE version = ?` 控制并发，版本冲突返回 409 |
+
+#### 询盘与报价（inquiry）
+
+| # | 需求 |
+|---|------|
+| INQ1 | 询价车管理：加/删/改数量。Alpine.js 客户端存储选品列表（product_id/quantity/snapshot_price），MVP 不持久化到服务端 |
+| INQ2 | 客户"生成询盘单" → 提交选品列表 → 创建 DRAFT 订单（orders+order_items，含快照价格），关联绑定销售 |
+| INQ3 | DRAFT 创建后发布通知 #1（新询盘）→ notify-svc → 绑定销售 |
+| INQ4 | 路径 A（直接确认）：客户已通过在线客服和销售确认 → DRAFT → PENDING |
+| INQ5 | 路径 B（销售改价）：销售在 DRAFT 上修改价格/条款 → price_adjustments 表（original_price 永不变） |
+| INQ6 | 调价累计控制：`(current - original) / original × 100%`。≤10% 直接通知客户；>10% 提交主管审批 |
+| INQ7 | 改价后发布通知 #3（询盘单价格已更新）→ 客户 |
+| INQ8 | 调价 >10% 发布通知 #20（调价审批请求）→ 高级管理 |
+| INQ9 | 审批完成发布通知 #21（调价审批结果）→ 销售 |
+| INQ10 | 客户确认 DRAFT 价格 → DRAFT → PENDING |
+| INQ11 | REST API：客户管理询价车/查看 DRAFT/确认价格、销售查看 DRAFT 列表/改价/提交审批、主管审批/驳回 |
+| INQ12 | 审计日志：询盘单创建、价格修改、调价审批 |
+
+#### 下单与取消（order）
+
+| # | 需求 |
+|---|------|
+| OR1 | 状态机：`map[Status][]Status` 硬编码。12 状态含 CANCELLED。所有模块引用此定义作为单一事实来源 |
+| OR2 | 支付状态独立维度：DRAFT 未支付 / PENDING 等待定金 / CONFIRMED~SHIPPED 定金已付 / COMPLETED 全款已付。与订单状态解耦 |
+| OR3 | 客户视角状态映射：SOURCING/SOURCING_REVIEW/SUPPLIER_SELECTED → 统一"寻源排产中"。映射仅在 handler 层 |
+| OR4 | **PENDING → CONFIRMED AND 门编排（同步 gRPC，顺序：coupon→contract→payment）：** 调 coupon-svc 核验/核销 + 调 contract-svc 签章 + 调 payment-svc 付定金。三者均成功才推进，任一失败触发已完成步骤的逆向补偿（OR13），补偿后状态保持 PENDING 客户可重试 |
+| OR5 | 签章幂等：contract-svc 以 `order_id` 去重 |
+| OR6 | CONFIRMED → SOURCING：写入 outbox 发布 `order.confirmed`，自身同步推进至 SOURCING |
+| OR7 | 取消编排（Saga）：CONFIRMED~SUPPLIER_SELECTED → coupon 回滚 + payment 退款（幂等键 `{order_id}-{payment_type}-REFUND`）+ contract 作废 + 发布 `order.cancelled` → sourcing-svc 中止竞价。IN_PRODUCTION~QC_PASSED → 仅 contract 作废，不退定金不发 cancelled |
+| OR8 | 取消规则：DRAFT~PENDING 无条件全额退款 / CONFIRMED~SUPPLIER_SELECTED 退定金+合同作废+中止竞价 / IN_PRODUCTION~QC_PASSED 不退定金+合同作废 / SHIPPED 后不可取消 |
+| OR9 | 发布通知 #30（订单已取消）→ 客户+销售+跟单员+相关供应商 |
+| OR10 | gRPC `GetOrderStats` — Dashboard（订单数/销售额） |
+| OR11 | REST API：客户确认价格/查看订单列表详情（含状态时间线+支付状态）、销售/跟单员订单管理 |
+| OR12 | 审计日志：状态推进、编排各步骤、AND 门补偿、取消操作 |
+| OR13 | **AND 门部分失败补偿链（逆序补偿）：** coupon 成功但 contract 失败 → `RollbackCoupon`；coupon + contract 成功但 payment 失败 → `VoidContract` + `RollbackCoupon`。补偿失败 ERROR + `and_gate_compensation_failure_total` 递增 + 告警人工介入 |
+| OR14 | 乐观并发控制：所有状态推进和关键更新携带当前 version，版本不匹配返回 409 |
+
+#### 履约（fulfillment）
+
+SUPPLIER_SELECTED 之后的物理流程：生产跟踪、质检、出货、尾款。sourcing-svc 选定后生命周期结束，后续全由 order-svc fulfillment 管理。
+
+| # | 需求 |
+|---|------|
+| FF1 | 驻场监造确认生产开始 → SUPPLIER_SELECTED → IN_PRODUCTION。发布通知 #11（生产单已下发）→ 供应商+驻场 |
+| FF2 | 驻场监造定期更新生产进度（工序/百分比），写入 fulfillment_progress。发布通知 #12（生产进度更新）→ 跟单员+销售 |
+| FF3 | 生产完成 → 驻场质检 → IN_PRODUCTION → QC_CHECK |
+| FF4 | 质检结果录入：通过/不通过 + 质检报告上传（MinIO `order-media` 预签名上传） |
+| FF5 | 质检通过 → QC_CHECK → QC_PASSED。发布通知 #13（质检通过可安排出货）→ 跟单员。QC_PASSED 即货物备齐可出运 |
+| FF6 | 质检不通过 → QC_CHECK → IN_PRODUCTION（返工）。发布通知 #14（质检不通过）→ 跟单员 |
+| FF7 | 跟单员订舱确认 → 录入船名/航次/柜号/ETD → shipping 表。发布通知 #15（订舱已确认）→ 供应商+驻场 |
+| FF8 | 跟单员"生成提单" → 根据 shipping+订单明细组装 → 浏览器端渲染 PDF（jsPDF/window.print()）→ 确认 → QC_PASSED → SHIPPED。发布通知 #16（邮件含提单）→ 客户；#17（订单已出运）→ 全部 |
+| FF9 | 客户验收 → 调 payment-svc `Pay`（BALANCE）→ SHIPPED → COMPLETED。发布通知 #19（订单完成）→ 全部。写入 outbox `order.completed` → review-svc 记录已购资格 + coupon-svc 触发行为发券 |
+| FF10 | REST API：驻场监造进度更新/质检录入、跟单员订舱确认/生成提单、客户确认验收 |
+| FF11 | 审计日志：生产开始、质检结果、订舱确认、提单生成、尾款支付 |
+
+#### 事件消费（event）
+
+| # | 需求 |
+|---|------|
+| EV1 | 消费 `sourcing.review.started` → SOURCING → SOURCING_REVIEW |
+| EV2 | 消费 `sourcing.supplier.selected` → SOURCING_REVIEW → SUPPLIER_SELECTED |
+| EV3 | 消费 `product.name.changed` → 更新本地冗余 product_name |
+| EV4 | 消费 `user.name.changed` → 更新本地冗余 customer_name |
+| EV5 | `processed_events` 表幂等去重，处理成功手动 commit。重试耗尽 WARN + `kafka_dlq_total` |
+| EV6 | Outbox Worker：轮询 outbox 表，PascalCase→dot.case 映射，注入 W3C trace header。使用 pkg/outbox 框架 |
+| EV7 | 死信：delivery_attempts 达 10 → outbox_dead_letter + `outbox_dead_letter_total` 递增 |
+| EV8 | 定时扫描：SOURCING 超 24h 未推进 → `order_stuck_total` 递增 + 告警 |
+| EV9 | 审计日志：事件消费成功/失败、死信产生、卡单检测 |
+
+### 3.10 notify-svc — 通知与实时通信（:8089）
+
+#### WebSocket
+
+| # | 需求 |
+|---|------|
+| N1 | WebSocket 端点 `GET /ws/chat?token=<JWT>`，握手阶段 JWT 验证 |
+| N2 | 使用 pkg/jwtx 对称密钥验签，提取 user_id+role，拒绝无效 token |
+| N3 | 客户-销售一对一聊天：基于 sales_id 路由 |
+| N4 | Redis Pub/Sub 多副本路由底板：全局频道 + 本地连接表检查 |
+| N5 | 用户-销售映射：WebSocket 连接建立时 gRPC 调 user-svc 查询 sales_id，缓存到连接上下文。仅连接时查询一次 |
+| N6 | 供应商 WebSocket 使用相同 JWT 认证，按 `role=supplier` 区分路由 |
+
+#### WebSocket 生命周期
+
+| # | 需求 |
+|---|------|
+| N7 | 心跳：服务端每 30s ping，客户端 pong |
+| N8 | 超时断开：60s 无 pong |
+| N9 | 断线重连：客户端指数退避（1s/2s/4s/8s…上限 30s） |
+| N10 | 连接上限：单实例最大连接数可配置，超限 503 |
+| N11 | 多设备登录：同一用户允许多连接，所有活跃连接均收推送 |
+
+#### 事件消费与通知路由
+
+| # | 需求 |
+|---|------|
+| N12 | 消费 30 个通知事件（#1-#30，其中 #2 为 WebSocket 直传不经 Kafka），按 `target_user_ids` 路由推送 |
+| N13 | 路由规则 — WebSocket+站内消息：#1, #4, #6, #8, #9, #10, #11, #12, #13, #14, #15, #17, #18, #19, #20, #21, #22, #23, #24, #27, #28, #29, #30 |
+| N14 | 路由规则 — WebSocket+站内消息+邮件：#3(询盘单价格更新), #5(合同生成,含合同链接), #7(采购需求发布) |
+| N15 | 路由规则 — 仅邮件：#16(提单录入,含电子提单附件), #25(优惠券到期), #26(新券发放) |
+| N16 | MongoDB 存聊天记录/消息历史/站内消息（含 CRUD）；Redis 仅用于 Pub/Sub 路由 |
+| N17 | MongoDB 索引初始化脚本（在 migrations/ 目录） |
+| N18 | 不反向查询其他服务——所有事件 `target_user_ids` 由发布方解析完成 |
+| N19 | SMTP 邮件发送：N15 三类纯邮件事件通过 SMTP 投递，支持附件 |
+| N20 | 邮件发送失败处理：重试 + 死信 + 审计日志记录（不阻塞主流程） |
+
+MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂等去重）。
+
+---
+
+## 四、Gateway 网关
+
+### 4.1 路由与安全（:8080）
+
+| # | 需求 |
+|---|------|
+| GW1 | JWT 鉴权（pkg/jwtx）保护所有受保护路由。验证后从 claims 提取 `user_id` 和 `role`，转发时注入 HTTP header `X-User-ID` 和 `X-User-Role`，后端从 header 读取，不依赖前端传入 |
+| GW2 | HTTP 路由转发：`httputil.ReverseProxy`，服务地址通过环境变量注入，路由表代码中集中定义。不做服务发现 |
+| GW3 | 令牌桶限流（pkg/middleware）：按 IP + 按角色 |
+| GW4 | 暴露 `/health` + `/ready` + `/metrics` |
+| GW5 | 审计日志查询代理：代理 Elasticsearch 查询，供管理后台使用 |
+
+### 4.2 Dashboard 聚合
+
+| # | 需求 |
+|---|------|
+| GW6 | 管理后台 Dashboard：errgroup 并行 gRPC 调用各服务统计接口。order-svc GetOrderStats、user-svc GetUserStats、product-svc GetProductStats、payment-svc GetPaymentStats、sourcing-svc GetSourcingStats。各服务统计按卡片独立渲染 |
+| GW7 | 供应商 Portal Dashboard：Gateway SSR 渲染时 errgroup 并行调 sourcing-svc REST（按 supplier_id 过滤）+ order-svc REST。不经过管理后台 gRPC 路径 |
+| GW8 | 部分降级：单服务失败独立报错（卡片显示"—"），不拖垮整页 |
+
+### 4.3 SSR 模板渲染
+
+| # | 需求 |
+|---|------|
+| GW9 | SSR 数据获取：模板渲染前通过 REST 调用后端服务获取数据（复用已有 REST API）。获取失败渲染错误页面（区分 502 与业务错误） |
+| GW10 | 模板嵌入：`web/` 目录通过 `go:embed` 编译嵌入二进制 |
+| GW11 | 布局系统：base 模板定义公共骨架，各页面模板继承。三端各一套 base |
+| GW12 | HTMX partial 响应：检测 `HX-Request` 头，true 时仅渲染目标片段，false 时渲染完整页面 |
+| GW13 | 三端模板组织：`web/client/`（客户）/ `web/admin/`（管理后台）/ `web/supplier/`（供应商） |
+| GW14 | webrender 包内部隔离（仅暴露 `RenderPage`/`RenderPartial`），不依赖其他 gateway 包。后期可整体迁移为 web-svc |
+
+WebSocket 不处理（notify-svc 独立管理）。TLS 不配置（K8s Ingress 终止）。无数据库。
+
+---
+
+## 五、前端
+
+> 前端详细需求见 [requirements-frontend.md](requirements-frontend.md)，本章仅列页面总览与全局约束。
+
+### 5.1 全局前端约束
+
+适用于全部三端（客户/管理后台/供应商）。
+
+**技术栈边界**
+
+| # | 约束 |
+|---|------|
+| FW1 | CDN 引入，零构建，无 npm/webpack。JS/CSS 库通过 `<script>`/`<link>` 引入（HTMX/Alpine.js/Tailwind CSS/jsPDF） |
+| FW2 | HTMX 处理服务器交互（表单/分页/筛选/状态更新），Alpine.js 处理纯客户端 UI 状态（弹窗/下拉/Tab）。不互相侵入 |
+| FW3 | 手写原生 JS 仅限 WebSocket 客户端和 Web Crypto API 签章 |
+| FW4 | 所有前端通过 gateway 统一访问 REST API。当前 SSR 同源不触发 CORS，Gateway CORS 为后续 web-svc 拆分预留；MinIO 直传依赖 MinIO CORS |
+| FW5 | SSR 规则：首次加载走 SSR（完整 HTML），HTMX 局部刷新返回 partial。页面间 `hx-boost` 无刷新跳转 |
+
+**认证与 Token**
+
+| # | 约束 |
+|---|------|
+| FW6 | access token 存内存，refresh token 存 localStorage。过期自动续期，失败清存储跳登录 |
+| FW7 | HTMX 请求自动携带 JWT（`hx-headers` 全局配置） |
+| FW8 | 401 全局拦截：HTMX 请求 401 → refresh → 失败跳登录。WebSocket 401 → 断连 |
+| FW9 | 前端不构造 `X-User-ID`/`X-User-Role`，由 Gateway 鉴权后注入 |
+
+**错误处理与上传**
+
+| # | 约束 |
+|---|------|
+| FW10 | 统一错误展示：解析 `message` 展示提示，`trace_id` 展示在详情中 |
+| FW11 | 网络异常降级：超时/502 显示"服务不可用" + 重试按钮 |
+| FW12 | 表单校验：客户端优先（Alpine.js/HTML5），服务端为最终防线 |
+| FW13 | 文件校验：图片 ≤10MB，视频 ≤100MB，前端选择时即拦截 |
+| FW14 | MinIO 直传：请求预签名 PUT URL（5min）→ 浏览器直传 → 成功后提交 object_key |
+| FW15 | 图片预览：文件选择后 FileReader 本地缩略图，上传成功替换为 MinIO URL |
+
+**WebSocket 与跨端**
+
+| # | 约束 |
+|---|------|
+| FW16 | WebSocket URL：`wss://<host>/ws/chat?token=<JWT>`，notify-svc 握手验签 |
+| FW17 | 心跳：客户端响应 30s ping 发送 pong。客户端侧 60s 无消息视为断线 |
+| FW18 | 断线重连：指数退避 1s/2s/4s/8s…上限 30s，UI 显示连接状态 |
+| FW19 | 多 Tab 共享连接：MVP 允许多连接，后期 SharedWorker |
+| FW20 | 富文本渲染前 XSS 过滤（服务端为主） |
+| FW21 | 三端共用同一套 REST API（`/api/v1/`），后期 Flutter 零后端改动 |
+| FW22 | 日期 ISO 8601，前端按用户时区本地化 |
+| FW23 | 金额统一最小单位（分/cent）传输，前端÷100 加货币符号 |
+
+### 5.2 客户 Web — 完整产品形态
+
+| 页面 | 核心功能 | 关联后端需求 |
+|------|---------|-------------|
+| 注册 | 邮箱+密码+区域+销售工号(可选)+OTP。Web Crypto API 生成 RSA 密钥对，私钥存 IndexedDB，公钥随注册提交。cert_id 存 localStorage | U1-U5, CA1-CA4 |
+| 登录 | 邮箱+密码 → JWT。自动续期 | U5-U6, J1-J11 |
+| 首页 | SSR 产品推荐(新品/热销) + 优惠券展示 + 公告 + 客服悬浮按钮 | PR1, CO2 |
+| 产品列表 | 分类筛选+搜索+分页(HTMX)，区域价格自动展示 | PR2, PR4, PR8 |
+| 产品详情 | 图文+视频+评价(已审核)+问答+"加入询价车"按钮 | PR6-PR8, RV1-RV5, INQ1 |
+| 在线客服 | WebSocket 聊天组件(各页面嵌入)，sales_id 路由，MongoDB 历史消息 | N1-N5, N16 |
+| 询价车 | Alpine.js 全局 store 存储选品+优惠券选择+生成询盘单。切换页面不丢失，刷新丢失（MVP 不持久化） | INQ1-INQ2, CO4 |
+| 询盘单 | DRAFT 详情+路径A直接确认+路径B调价状态展示+通知自动刷新 | INQ4-INQ10 |
+| 下单/支付 | 订单确认页+支付方式选择+AND门结果展示+尾款入口 | OR4, PAY2-PAY4, FF9 |
+| 合同签章 | 查看合同HTML+Web Crypto签名+提交+浏览器端 PDF+签章状态 | CT2-CT5, CT8 |
+| 我的订单 | 订单列表(HTMX分页)+客户视角状态映射+详情(时间线+支付+产品)+取消+进度+质检+物流+确认验收 | OR1-OR3, OR8, OR11, FF1-FF10 |
+| 评价 | 已购产品评价入口+评分+文字+图片(MinIO直传)+状态+问答 | RV2-RV6 |
+| 消息中心 | 站内消息列表(HTMX)+详情+WebSocket实时推送+已读标记 | N12-N16 |
+
+**安全约束：** Web Crypto API RSA 密钥对，私钥永不出浏览器（IndexedDB）；cert_id 存 localStorage；私钥读取需用户确认（MVP 点击确认即可）。
+
+### 5.3 管理后台 Web — 功能优先
+
+7 角色 RBAC 控制页面可见性和操作权限。
+
+| 页面 | 使用角色 | 核心功能 | 关联后端 |
+|------|----------|---------|----------|
+| Dashboard | 全部(按权限) | 5服务统计卡片(errgroup并行，单服务降级)+按角色过滤数据 | OR10, PAY15, U14, PR9, S20 |
+| 询盘管理 | 销售 | DRAFT列表+详情+在线客服+改价+调价累计+审批跟踪 | INQ1-INQ12 |
+| 订单管理 | 销售/跟单/驻场/管理 | 多角色视图+详情+状态推进+取消+调价+角色过滤 | OR1-OR12, FF1-FF10, INQ5-INQ9 |
+| 进度更新 | 驻场监造 | 生产开始确认+进度表单+历史时间线 | FF1-FF2 |
+| 质检录入 | 驻场监造 | 质检表单+报告上传(MinIO)+通过/不通过 | FF3-FF6 |
+| 采购寻源 | 跟单员 | 采购需求列表+报价收集+截止倒计时+评分结果+Top3审阅+异常路径2条+状态跟踪 | S2-S14, S17, S21 |
+| 审批中心 | 高级管理 | 调价审批+竞价审批分Tab+通过/驳回+历史归档 | INQ8-INQ9, S11-S13 |
+| 产品管理 | 管理 | CRUD+区域定价+媒体上传+搜索 | PR1-PR9 |
+| 客户管理 | 销售/管理 | 列表+详情+订单历史+销售绑定变更 | U16-U17 |
+| 供应商管理 | 管理 | 列表+能力标签编辑+账号创建 | U9, U15, U19-U20 |
+| 优惠券管理 | 管理 | 模板CRUD+手动发放+统计 | CO1-CO11 |
+| 评价审核 | 管理 | 待审评价/回答列表+通过/驳回 | RV4-RV5 |
+| 用户管理 | 高级管理 | 员工账号CRUD+角色分配 | U7-U8, U18 |
+| 审计日志 | 高级管理 | gateway代理ES查询+只读展示+HTMX分页 | §13.12 |
+| 证书管理 | 管理/高级管理 | 证书列表+补发+吊销+调试验签 | U13, CA2-CA5 |
+| 通知中心 | 全部 | Header角标+通知列表+WebSocket实时。销售收 #1/#3/#4/#18/#21/#30；跟单员收 #4/#9/#10/#13/#14/#15/#18；驻场监造收 #11/#15；高级管理收 #18/#20/#22/#23；管理收 #18/#24/#28/#29 | N12-N15 |
+
+### 5.4 供应商 Web Portal — 功能优先
+
+供应商不自行注册，管理员创建账号。仅查看与自己相关的数据（supplier_id 过滤）。
+
+| 页面 | 核心功能 | 关联后端 |
+|------|---------|----------|
+| 登录/改密 | 管理员创建账号登录+首次强制改密 | U6, U20 |
+| Dashboard | 待报价数+中标数+进行中订单数（Gateway SSR errgroup 并行调 REST，单服务降级） | S6, S16, FF1-FF9, GW7 |
+| 竞价单 | 待报价列表+详情+报价表单(价格+交期)+截止前可修改+截止通知 | S3, S6-S7 |
+| 竞价记录 | 历史报价列表+中标记录+链接 | S6, S15-S16 |
+| 采购单 | 已中标列表+详情+生产进度(只读)+订舱信息+出货通知 | FF1-FF2, FF7-FF8 |
+| 消息 | WebSocket连接(role=supplier)+接收5类通知(#7/#11/#15/#17/#30)+消息列表(只读) | N6, N12-N15 |
+
+---
+
+## 六、部署与基础设施
+
+| # | 需求 |
+|---|------|
+| DP1 | K8s：11服务 Deployment + 6基础设施 StatefulSet（MySQL/Redis/Kafka/MongoDB/MinIO/ES）+ 3 Deployment（Jaeger/Prometheus/Grafana）+ 1 DaemonSet（Filebeat） |
+| DP2 | Helm Chart：单 chart，环境区分 values（dev/staging/prod），每服务子模板 |
+| DP3 | 迁移编排：Helm hook pre-install/upgrade Job 按序执行；分批：batch 1（user/product/coupon/payment/ca 并行）→ batch 2（order→sourcing→contract→review→notify 串行）；notify-svc 为 MongoDB 索引初始化；Init container 轮询上游 `/ready` |
+| DP4 | CD：`.github/workflows/cd.yml` 触发 ArgoCD 同步，ArgoCD 监控 helm/ 自动同步 k3s |
+| DP5 | CI 流水线见 2.11 节 CI2 |
+| DP6 | 可观测性：Prometheus /metrics + Grafana / OpenTelemetry→Jaeger / Filebeat→ES |
+| DP7 | 备份：Velero PVC 快照 + MySQL CronJob mysqldump |
+| DP8 | 本地开发：docker-compose.infra.yml + .env → viper；.env 中 localhost，容器内通过 compose environment 覆盖为容器名 |
+
+---
+
+*文档结束。*

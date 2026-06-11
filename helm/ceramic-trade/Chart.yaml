@@ -1,0 +1,7 @@
+# Chart.yaml — Helm chart metadata for the CeramicTrade microservice suite
+apiVersion: v2
+name: ceramic-trade
+description: CeramicTrade — 陶瓷餐具外贸管理系统
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

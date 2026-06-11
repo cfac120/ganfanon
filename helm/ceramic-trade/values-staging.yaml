@@ -1,0 +1,43 @@
+# values-staging.yaml — 预发环境覆盖：镜像标签 staging，DB/Kafka/Redis 使用外部托管服务，可观测性组件集群内运行
+global:
+  image:
+    tag: staging
+    pullPolicy: Always
+
+# 预发不使用集群内基础设施
+infra:
+  mysql:
+    enabled: false
+  redis:
+    enabled: false
+  kafka:
+    enabled: false
+  mongodb:
+    enabled: false
+  minio:
+    enabled: false
+  elasticsearch:
+    enabled: true
+    storage: 10Gi
+  jaeger:
+    enabled: true
+  prometheus:
+    enabled: true
+    storage: 10Gi
+  grafana:
+    enabled: true
+  filebeat:
+    enabled: true
+
+ingress:
+  enabled: true
+  host: ceramic-trade-staging.example.com
+  tls:
+    enabled: true
+    secretName: ceramic-trade-staging-tls
+
+services:
+  gateway:
+    replicaCount: 2
+  order-svc:
+    replicaCount: 2

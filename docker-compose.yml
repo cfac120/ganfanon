@@ -1,0 +1,181 @@
+# docker-compose.yml — 本地全栈联调（11 微服务 + 基础设施）
+# 用法：docker compose up -d
+# 说明：各服务镜像在 Phase 2+ 逐步补充，当前为骨架占位。
+# 基础设施请使用：docker compose -f docker-compose.infra.yml up -d
+
+include:
+  - docker-compose.infra.yml
+
+services:
+  # ============================================================
+  # API Gateway — 入口（Phase 2）
+  # ============================================================
+  gateway:
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+    container_name: ceramic-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      GIN_MODE: release
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+
+  # ============================================================
+  # user-svc — 用户与权限（Phase 2）
+  # ============================================================
+  user-svc:
+    build:
+      context: .
+      dockerfile: services/user-svc/Dockerfile
+    container_name: ceramic-user-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # product-svc — 产品服务（Phase 2）
+  # ============================================================
+  product-svc:
+    build:
+      context: .
+      dockerfile: services/product-svc/Dockerfile
+    container_name: ceramic-product-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # order-svc — 订单编排（Phase 3）
+  # ============================================================
+  order-svc:
+    build:
+      context: .
+      dockerfile: services/order-svc/Dockerfile
+    container_name: ceramic-order-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # contract-svc — 合同与签章（Phase 3）
+  # ============================================================
+  contract-svc:
+    build:
+      context: .
+      dockerfile: services/contract-svc/Dockerfile
+    container_name: ceramic-contract-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # sourcing-svc — 采购寻源竞价（Phase 3）
+  # ============================================================
+  sourcing-svc:
+    build:
+      context: .
+      dockerfile: services/sourcing-svc/Dockerfile
+    container_name: ceramic-sourcing-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # payment-svc — 模拟支付（Phase 3）
+  # ============================================================
+  payment-svc:
+    build:
+      context: .
+      dockerfile: services/payment-svc/Dockerfile
+    container_name: ceramic-payment-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # ca-svc — CA 证书（Phase 3）
+  # ============================================================
+  ca-svc:
+    build:
+      context: .
+      dockerfile: services/ca-svc/Dockerfile
+    container_name: ceramic-ca-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ============================================================
+  # coupon-svc — 优惠券（Phase 4）
+  # ============================================================
+  coupon-svc:
+    build:
+      context: .
+      dockerfile: services/coupon-svc/Dockerfile
+    container_name: ceramic-coupon-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # review-svc — 评价（Phase 4）
+  # ============================================================
+  review-svc:
+    build:
+      context: .
+      dockerfile: services/review-svc/Dockerfile
+    container_name: ceramic-review-svc
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ============================================================
+  # notify-svc — 通知与实时通信（Phase 4）
+  # ============================================================
+  notify-svc:
+    build:
+      context: .
+      dockerfile: services/notify-svc/Dockerfile
+    container_name: ceramic-notify-svc
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy

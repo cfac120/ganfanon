@@ -1,0 +1,19 @@
+# configmap.yaml — 非敏感共享配置（连接地址、端口、端点）
+# 所有服务通过 envFrom 注入；敏感凭证分离到 Secret
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  MYSQL_HOST: "{{ .Release.Name }}-mysql"
+  MYSQL_PORT: "{{ .Values.global.mysql.port }}"
+  REDIS_HOST: "{{ .Release.Name }}-redis"
+  REDIS_PORT: "{{ .Values.global.redis.port }}"
+  KAFKA_BROKERS: "{{ .Values.global.kafka.brokers }}"
+  MONGO_HOST: "{{ .Release.Name }}-mongodb"
+  MONGO_PORT: "{{ .Values.global.mongodb.port }}"
+  S3_ENDPOINT: "{{ .Values.global.minio.endpoint }}"
+  S3_BUCKET_PREFIX: "{{ .Values.global.minio.bucketPrefix }}"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "{{ .Values.global.otel.endpoint }}"

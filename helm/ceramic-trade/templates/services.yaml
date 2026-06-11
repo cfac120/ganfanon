@@ -1,0 +1,20 @@
+# services.yaml — 为每个服务生成 ClusterIP Service（遍历 .Values.services）
+# 端口命名：gRPC 服务用 "grpc"，REST 服务用 "http"（便于协议感知的监控与服务网格）
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ceramic.serviceName" (dict "Release" $.Release "name" $name) }}
+  labels:
+    {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $svc.port }}
+      targetPort: {{ $svc.port }}
+      protocol: TCP
+      name: {{ if $svc.grpc }}grpc{{ else }}http{{ end }}
+  selector:
+    app.kubernetes.io/component: {{ $name }}
+{{- end }}

@@ -1,8 +1,8 @@
 # ADR-002: 关键技术实现决策
 
-> 日期：2026-05-16（2026-05-19 修订：同步 sourcing/review 通信模式变更，状态机转换示例修正，新增决策 7 sqlx、决策 8 MinIO→OSS）
+> 日期：2026-05-16（2026-05-19 修订：同步 sourcing/review 通信模式变更，状态机转换示例修正，新增决策 7 database/sql、决策 8 MinIO→OSS；2026-06-03 同步方案 v2.19）
 > 状态：已接受  
-> 关联：ADR-001（架构决策）、`ganfanon.md` v2.5+（本 ADR 记录决策理由，当前方案可能已更新，以方案正文为准）
+> 关联：ADR-001（架构决策）、`ganfanon.md` v2.19（本 ADR 记录决策理由，当前方案可能已更新，以方案正文为准）
 
 ## 背景
 
@@ -32,7 +32,13 @@
 |------|------|-----------|
 | 发布端 | MySQL 本地事务（业务 INSERT + outbox INSERT） | 双写原子性 |
 | 传输 | Kafka acks=all + min.insync.replicas=2 | 消息不丢、按 order_id 分区有序 |
-| 消费端 | 消费者幂等（event_id 去重） | at-least-once 语义下的重复消费 |
+| 消费端 | 幂等消费（`processed_events` 表 event_id 去重）+ 应用层重试 + 死信指标 | at-least-once 语义下的重复消费和失败处理 |
+
+> **共享 Outbox Worker 框架：** 需要 Outbox 的 4 个服务（order-svc、product-svc、user-svc、sourcing-svc）共用 `pkg/outbox` 提供的通用 Worker 框架。这 4 个服务发布的 Kafka 事件驱动其他服务的业务逻辑（状态机推进、冗余字段同步、行为触发），需要保证业务写入与事件发布的原子性。框架封装轮询 outbox 表、投递 Kafka、重试、死信处理等通用逻辑，各服务只需实现事件序列化和表名配置。消费端在 `pkg/outbox` 基础上提供应用层重试（指数退避）和 event_id 幂等去重。
+>
+> **不使用 Outbox 的服务：** payment-svc、contract-svc、coupon-svc、review-svc 也发布 Kafka 事件（§2.3 通知事件流），但不需要 Outbox。原因：payment-svc 和 contract-svc 的操作由 order-svc 通过 gRPC 同步编排，业务结果已确定，Kafka 事件仅为通知 notify-svc 推送用户通知；coupon-svc 和 review-svc 发布的事件也仅由 notify-svc 消费用于用户通知。事件丢失影响通知及时性但不损害数据一致性（用户可主动查询订单状态），因此直接发布即可，不引入 Outbox 复杂度。
+>
+> ca-svc 无 MySQL 且不参与 Kafka（纯 gRPC 服务），不涉及 Outbox。
 
 详细的 outbox worker 流程、死信队列设计和 Saga 补偿映射见 `ganfanon.md` §11.2。
 
@@ -61,7 +67,7 @@ Token 配置细节（有效期、存储位置、传输方式、吊销策略、�
 | 类型 | 机制 | 示例 |
 |------|------|------|
 | `[同步]` | 先调外部 gRPC 成功，再推进状态 | PENDING → CONFIRMED：contract-svc 签章 + payment-svc 定金 |
-| `[异步]` | Kafka consumer 在 order-svc 内消费外部事件后推进 | SOURCING → SOURCING_REVIEW：消费 sourcing.review_started |
+| `[异步]` | Kafka consumer 在 order-svc 内消费外部事件后推进 | SOURCING → SOURCING_REVIEW：消费 sourcing.review.started |
 | `[内部]` | order-svc 内操作，不依赖外部服务 | DRAFT → PENDING、IN_PRODUCTION → QC_CHECK 等 |
 
 **替代方案**：数据库 transition 表（否决——状态规则不常变，多一次 DB 查询不必要）；工作流引擎（否决——引入 Temporal/Cadence 等外部依赖偏离练习目标）
@@ -110,7 +116,7 @@ proto/
 
 ## 决策 7：MySQL 访问层 — database/sql 标准库
 
-**决定**：11 个服务统一使用 Go 标准库 `database/sql` 操作 MySQL，不引入 ORM 或第三方封装库。
+**决定**：8 个 MySQL 服务统一使用 Go 标准库 `database/sql` 操作 MySQL，不引入 ORM 或第三方封装库。
 
 **原因**：
 - 标准库无外部依赖，不会因第三方库停维而被迫迁移

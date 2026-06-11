@@ -1,0 +1,35 @@
+# cd.yml — 持续部署：CI 通过后触发 ArgoCD 同步到 K8s 集群（DP4：GitOps 部署策略）
+# CI 成功后自动同步，无需手动干预；依赖 ARGOCD_SERVER 和 ARGOCD_TOKEN secrets
+
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]          # 仅 CI 工作流成功后才触发
+    types: [completed]
+    branches: [main]         # 仅 main 分支合入后自动部署
+
+jobs:
+  # ────────────────────────────────────────────
+  # 触发 ArgoCD 同步
+  # ────────────────────────────────────────────
+  argocd-sync:
+    name: ArgoCD Sync
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ArgoCD CLI
+        run: |
+          curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x argocd
+          sudo mv argocd /usr/local/bin/
+
+      - name: Sync ArgoCD Applications
+        env:
+          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+          ARGOCD_TOKEN: ${{ secrets.ARGOCD_TOKEN }}
+        run: |
+          argocd app sync ceramic-trade --auth-token "$ARGOCD_TOKEN" --server "$ARGOCD_SERVER" --grpc-web

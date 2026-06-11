@@ -1,8 +1,8 @@
 # ADR-001: CeramicTrade 核心架构决策
 
-> 日期：2026-05-15（2026-05-19 修订：同步 sourcing/review 通信模式变更，通信图重绘，新增 MinIO/sqlx 决策见 ADR-002）
+> 日期：2026-05-15（2026-05-19 修订：同步 sourcing/review 通信模式变更，通信图重绘，新增 MinIO/sqlx 决策见 ADR-002；2026-06-03 同步方案 v2.19）
 > 状态：已接受  
-> 关联方案：`ganfanon.md` v2.5+（本 ADR 记录决策理由，当前方案可能已更新，以方案正文为准）
+> 关联方案：`ganfanon.md` v2.19（本 ADR 记录决策理由，当前方案可能已更新，以方案正文为准）
 
 ## 背景
 
@@ -25,7 +25,7 @@ CeramicTrade 是一个 11 微服务的练习项目。在方案审查和架构头
 
 ## 决策 2：API Gateway — 自建 Gin Gateway
 
-**决定**：保持 Gin 自建 gateway（JWT + 路由 + 限流），不引入 Kong/APISIX。
+**决定**：保持 Gin 自建 gateway（JWT + 路由 + 限流），不引入 Kong/APISIX。路由转发使用 `httputil.ReverseProxy`，后端服务地址通过环境变量注入，路由表在代码中集中定义。
 
 **替代方案**：
 - Kong/APISIX → 否决，运维复杂度（Postgres + 插件开发）偏离"练习 Go 微服务"核心目标
@@ -66,7 +66,7 @@ CeramicTrade 是一个 11 微服务的练习项目。在方案审查和架构头
 
 **替代方案**：
 - 独立 BFF（client-bff / admin-bff / supplier-bff / mobile-bff）→ 否决，服务数从 11 膨胀到 15，MVP 严重过度设计
-- 纯透传（前端多次请求）→ 否决，Dashboard 需要聚合 4+ 个服务数据，前端多次请求体验差
+- 纯透传（前端多次请求）→ 否决，Dashboard 需要聚合 5 个服务数据，前端多次请求体验差
 
 **影响**：gateway 职责从纯透传扩展为"透传 + 轻量聚合"。聚合逻辑限定在 Dashboard 等高频场景，不泛化为通用 BFF。
 

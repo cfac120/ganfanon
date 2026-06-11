@@ -1,0 +1,11 @@
+# buf.gen.yaml — Buf 代码生成配置：protobuf Go 类型 + gRPC 服务桩代码
+# 输出到 gen/go/，使用 source_relative 路径以兼容 Go module 导入
+
+version: v2
+plugins:
+  - remote: buf.build/protocolbuffers/go
+    out: gen/go
+    opt: paths=source_relative
+  - remote: buf.build/grpc/go
+    out: gen/go
+    opt: paths=source_relative

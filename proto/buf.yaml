@@ -1,0 +1,15 @@
+# buf.yaml — Buf 配置：lint 规则 + 不兼容变更检测
+# STANDARD lint 覆盖命名/字段类型/API 设计最佳实践；FILE 粒度的 breaking change 检测
+
+version: v2
+modules:
+  - path: .
+    name: buf.build/ceramic-trade/proto
+lint:
+  use:
+    - STANDARD
+  except:
+    - ENUM_VALUE_PREFIX
+breaking:
+  use:
+    - FILE

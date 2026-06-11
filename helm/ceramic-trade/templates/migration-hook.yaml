@@ -1,0 +1,133 @@
+# migration-hook.yaml — 数据库迁移 Helm Hook（pre-install/pre-upgrade）
+# 策略：batch1 并行（无 schema 依赖），batch2 串行（init containers 轮询上游 /ready）
+# 迁移完成后 Job 自动清理（ttlSecondsAfterFinished: 300），避免遗留 Pod 堆积
+{{- if .Values.migration.enabled }}
+# ============================================================
+# Batch 1: 无依赖服务，并行迁移（user/product/coupon/payment/ca）
+# 权重均为 0，Helm 不保证执行顺序——这正是所需的并行语义
+# ============================================================
+{{- range .Values.migration.batch1 }}
+{{- $svc := . }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $.Release.Name }}-migrate-{{ $svc }}
+  labels:
+    {{- include "ceramic.labels" $ | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: {{ $.Values.migration.image }}
+          command:
+            - migrate
+            - -path
+            - /migrations
+            - -database
+            - "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ index $.Values.services $svc "db" }}"
+            - up
+          envFrom:
+            - secretRef:
+                name: {{ $.Release.Name }}-secrets
+            - configMapRef:
+                name: {{ $.Release.Name }}-config
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+      volumes:
+        - name: migrations
+          configMap:
+            name: {{ $.Release.Name }}-migrations-{{ $svc }}
+{{- end }}
+
+# ============================================================
+# Batch 2: 串行迁移（order → sourcing → contract → review → notify）
+# 通过递增 hook-weight（10, 20, 30...）保证 Helm 按序执行 Job
+# init containers 轮询上游 /ready，避免在依赖服务未就绪时执行迁移
+# ============================================================
+{{- range .Values.migration.batch2 }}
+{{- $svc := . }}
+{{- $svcConfig := index $.Values.services $svc }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $.Release.Name }}-migrate-{{ $svc }}
+  labels:
+    {{- include "ceramic.labels" $ | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "{{ $weight }}"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      restartPolicy: Never
+      {{- if ne $svc "notify-svc" }}
+      initContainers:
+      # init containers 轮询上游 /ready：防止迁移在依赖服务的 DB schema 就绪前执行
+        {{- /* 等待上游服务 Ready */}}
+        {{- if eq $svc "order-svc" }}
+        - name: wait-for-upstream
+          image: busybox:1.36
+          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-user-svc:8081/ready && wget -qO- http://{{ $.Release.Name }}-product-svc:8082/ready; do sleep 2; done']
+        {{- else if eq $svc "sourcing-svc" }}
+        - name: wait-for-upstream
+          image: busybox:1.36
+          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-order-svc:8083/ready; do sleep 2; done']
+        {{- else if eq $svc "contract-svc" }}
+        - name: wait-for-upstream
+          image: busybox:1.36
+          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-order-svc:8083/ready; do sleep 2; done']
+        {{- else if eq $svc "review-svc" }}
+        - name: wait-for-upstream
+          image: busybox:1.36
+          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-order-svc:8083/ready; do sleep 2; done']
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ $.Values.migration.image }}
+          {{- if eq $svc "notify-svc" }}
+          command:
+            - sh
+            - -c
+            - |
+              echo "MongoDB indexes initialized via init-mongo.js"
+          {{- else }}
+          command:
+            - migrate
+            - -path
+            - /migrations
+            - -database
+            - "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ $svcConfig.db }}"
+            - up
+          {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ $.Release.Name }}-secrets
+            - configMapRef:
+                name: {{ $.Release.Name }}-config
+          {{- if ne $svc "notify-svc" }}
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+          {{- end }}
+      {{- if ne $svc "notify-svc" }}
+      volumes:
+        - name: migrations
+          configMap:
+            name: {{ $.Release.Name }}-migrations-{{ $svc }}
+      {{- end }}
+{{- $weight = add $weight 10 }}
+{{- end }}
+{{- end }}
