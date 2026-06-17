@@ -9,12 +9,14 @@ metadata:
   labels:
     {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 4 }}
 spec:
+  # ClusterIP：仅集群内部访问；外部流量必须经过 gateway + Ingress
   type: ClusterIP
   ports:
-    - port: {{ $svc.port }}
-      targetPort: {{ $svc.port }}
+    - port: {{ $svc.port }}        # Service 虚拟端口（集群内访问入口）
+      targetPort: {{ $svc.port }}  # 转发到 Pod 的实际端口（与服务配置保持一致）
       protocol: TCP
-      name: {{ if $svc.grpc }}grpc{{ else }}http{{ end }}
+      name: {{ if $svc.grpc }}grpc{{ else }}http{{ end }}  # 端口名；影响 K8s Service 发现和 Istio 路由
   selector:
+    # 匹配 Deployment template 中同名 label 的 Pod；服务网格/监控依赖此 label
     app.kubernetes.io/component: {{ $name }}
 {{- end }}

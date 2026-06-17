@@ -33,6 +33,12 @@ spec:
             - secretRef:
                 name: {{ $.Release.Name }}-secrets
           env:
+            - name: SERVICE_NAME
+              value: "{{ $name }}"
+            {{- if $svc.logLevel }}
+            - name: LOG_LEVEL
+              value: "{{ $svc.logLevel }}"
+            {{- end }}
             - name: SERVICE_PORT
               value: "{{ $svc.port }}"
             {{- if $svc.db }}

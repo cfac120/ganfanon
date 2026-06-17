@@ -42,6 +42,13 @@ global:
   otel:
     endpoint: jaeger:4317
 
+  logging:
+    mode: production               # development=console+file / production=file only
+    dir: /var/log/ceramic          # log file directory
+    maxSizeMB: 100                 # lumberjack max file size
+    maxBackups: 10                 # old log files to keep
+    maxAgeDays: 30                 # retention days
+
   # Pod 放置策略
   nodeSelector: {}
   tolerations: []
@@ -110,6 +117,7 @@ services:
     redis: true       # 支付幂等去重（idempotency_key 基于 Redis）
     kafka: true
     grpc: true        # 纯 gRPC 服务，无 REST 端点（gRPC Health Checking Protocol）
+    logLevel: debug   # 支付服务调试模式，便于排查交易问题
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }

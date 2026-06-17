@@ -1,3 +1,5 @@
+// Package logger provides a zap-based structured logger with rotation, trace context,
+// and audit helpers for CeramicTrade microservices.
 package logger
 
 import (
@@ -16,21 +18,28 @@ import (
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
+// logger is the package-level singleton, initialized by New, MustNew, or NewFromEnv.
 var logger *zap.Logger
 
+// logOptions holds all configurable parameters for the logger.
 type logOptions struct {
 	mode       string
 	service    string
 	logDir     string
 	level      zapcore.Level
-	levelSet   bool
+	// levelSet distinguishes explicit user level from the zero-value default,
+	// since zapcore.InfoLevel is 0 and could be either.
+	levelSet bool
 	maxSizeMB  int
 	maxBackups int
 	maxAgeDays int
 }
 
+// WithOption is a functional option for New, following the Go functional options pattern.
 type WithOption func(options *logOptions) error
 
+// New creates a logger with the given functional options and returns a cleanup function.
+// The caller must defer or call the cleanup function before process exit.
 func New(options ...WithOption) (func(), error) {
 	defaultopt := logOptions{
 		mode:       "development",
@@ -56,6 +65,8 @@ func New(options ...WithOption) (func(), error) {
 	core := buildCore(&defaultopt)
 	logger = zap.New(core, zap.Fields(zap.String("service", defaultopt.service)))
 
+	// sync.Once prevents a double-Sync panic if the cleanup function is
+	// called more than once (e.g., deferred in multiple places).
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -66,6 +77,7 @@ func New(options ...WithOption) (func(), error) {
 	}, nil
 }
 
+// MustNew creates a logger with the given options. It panics on error.
 func MustNew(options ...WithOption) func() {
 	cleanup, err := New(options...)
 	if err != nil {
@@ -74,6 +86,8 @@ func MustNew(options ...WithOption) func() {
 	return cleanup
 }
 
+// NewFromEnv creates a logger configured from environment variables.
+// SERVICE_NAME is required; all other env vars fall back to defaults.
 func NewFromEnv() (func(), error) {
 	service, ok := os.LookupEnv("SERVICE_NAME")
 	if !ok || service == "" {
@@ -104,7 +118,7 @@ func NewFromEnv() (func(), error) {
 	return New(options...)
 }
 
-// Must invoke the L() after New()/MustNew()/NewFromEnv()
+// L returns the global zap.Logger. Must be called after initialization.
 func L() *zap.Logger {
 	if logger == nil {
 		panic("Logger need initial")
@@ -112,6 +126,7 @@ func L() *zap.Logger {
 	return logger
 }
 
+// S returns the global zap.SugaredLogger for printf-style logging.
 func S() *zap.SugaredLogger {
 	if logger == nil {
 		panic("Logger need initial")
@@ -119,7 +134,7 @@ func S() *zap.SugaredLogger {
 	return logger.Sugar()
 }
 
-// Must invoke the L() after New()/MustNew()/NewFromEnv()
+// LFromContext returns a logger with trace_id and span_id from ctx, or the base logger if unavailable.
 func LFromContext(ctx context.Context) *zap.Logger {
 	if logger == nil {
 		panic("Logger need initial")
@@ -127,6 +142,7 @@ func LFromContext(ctx context.Context) *zap.Logger {
 
 	spanCtx := trace.SpanContextFromContext(ctx)
 	if !spanCtx.IsValid() {
+		// Gracefully degrade: return the base logger so callers never get nil.
 		return logger
 	}
 
@@ -136,10 +152,12 @@ func LFromContext(ctx context.Context) *zap.Logger {
 	)
 }
 
+// SFromContext returns a sugared logger with trace context from ctx.
 func SFromContext(ctx context.Context) *zap.SugaredLogger {
 	return LFromContext(ctx).Sugar()
 }
 
+// WithMode sets the logger mode: "development" (console + file) or "production" (file only).
 func WithMode(mode string) WithOption {
 	return func(options *logOptions) error {
 		if mode != "development" && mode != "production" {
@@ -150,6 +168,7 @@ func WithMode(mode string) WithOption {
 	}
 }
 
+// WithLogDir sets the log output directory, creating it if it does not exist.
 func WithLogDir(dir string) WithOption {
 	return func(options *logOptions) error {
 		err := os.MkdirAll(dir, 0755)
@@ -161,6 +180,7 @@ func WithLogDir(dir string) WithOption {
 	}
 }
 
+// WithServiceName sets the service name field in every log entry.
 func WithServiceName(svc string) WithOption {
 	return func(options *logOptions) error {
 		if svc == "" {
@@ -171,6 +191,7 @@ func WithServiceName(svc string) WithOption {
 	}
 }
 
+// WithLevel sets the minimum log level. Overrides the mode-based default.
 func WithLevel(level string) WithOption {
 	return func(options *logOptions) error {
 		level, err := strToLevel(level)
@@ -178,11 +199,13 @@ func WithLevel(level string) WithOption {
 			return err
 		}
 		options.level = level
+		// Mark explicitly set so defaultLevelForMode does not overwrite it.
 		options.levelSet = true
 		return nil
 	}
 }
 
+// WithRotation configures log file rotation: max file size (MB), max retained backups, and max age (days).
 func WithRotation(maxSizeMB, maxBackups, maxAgeDays int) WithOption {
 	return func(options *logOptions) error {
 		if maxSizeMB < 1 || maxSizeMB > 1024 {
@@ -201,6 +224,7 @@ func WithRotation(maxSizeMB, maxBackups, maxAgeDays int) WithOption {
 	}
 }
 
+// buildCore assembles the zapcore.Core: always writes JSON to file; development mode also writes text to stderr.
 func buildCore(option *logOptions) zapcore.Core {
 	jsonEncoderCfg := zap.NewProductionEncoderConfig()
 	jsonEncoder := zapcore.NewJSONEncoder(jsonEncoderCfg)
@@ -228,6 +252,7 @@ func buildCore(option *logOptions) zapcore.Core {
 	return core
 }
 
+// defaultLevelForMode returns InfoLevel for production, DebugLevel otherwise.
 func defaultLevelForMode(mode string) zapcore.Level {
 	if mode == "production" {
 		return zapcore.InfoLevel
@@ -245,7 +270,7 @@ var levelMap = map[string]zapcore.Level{
 	"fatal":  zapcore.FatalLevel,
 }
 
-// 辅助函数:日志级别字符串到zapcore.Level的映射
+// strToLevel converts a case-insensitive level string to a zapcore.Level.
 func strToLevel(levelstr string) (zapcore.Level, error) {
 	level, ok := levelMap[strings.ToLower(levelstr)]
 	if !ok {
@@ -254,9 +279,9 @@ func strToLevel(levelstr string) (zapcore.Level, error) {
 	return level, nil
 }
 
-// rotationFromEnv 从环境变量组装日志分割参数。
-// 全不提供 → 返回空切片，使用 logOptions 默认值。
-// 部分提供 → 提供的用 env 值，未提供的用默认值填充。
+// rotationFromEnv assembles rotation options from environment variables.
+// Returns nil if no rotation env vars are set, so defaults apply.
+// When any are set, missing ones fall back to defaults via getEnvIntOrDefault.
 func rotationFromEnv() ([]WithOption, error) {
 	_, hasSize := os.LookupEnv("LOG_MAX_SIZE_MB")
 	_, hasBackups := os.LookupEnv("LOG_MAX_BACKUPS")
@@ -281,7 +306,7 @@ func rotationFromEnv() ([]WithOption, error) {
 	return []WithOption{WithRotation(maxSizeMB, maxBackups, maxAgeDays)}, nil
 }
 
-// getEnvIntOrDefault 读取环境变量并转为 int。未设置时返回默认值，设置了但非法则返回错误。
+// getEnvIntOrDefault reads an env var as int, returning the default if unset.
 func getEnvIntOrDefault(key string, defaultVal int) (int, error) {
 	s, ok := os.LookupEnv(key)
 	if !ok {
@@ -294,7 +319,7 @@ func getEnvIntOrDefault(key string, defaultVal int) (int, error) {
 	return v, nil
 }
 
-// 辅助函数:仅供测试用
+// Reset clears the global logger. Intended for tests only.
 func Reset() {
 	logger = nil
 }

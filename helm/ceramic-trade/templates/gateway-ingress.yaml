@@ -8,24 +8,27 @@ metadata:
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
   annotations:
-    # 仅当 TLS 启用时强制 HTTPS 重定向
+    # 仅当 TLS 启用时强制 HTTPS 重定向（生产环境通常 true）
     nginx.ingress.kubernetes.io/ssl-redirect: "{{ .Values.ingress.tls.enabled }}"
 spec:
+  # 关联到集群中名为 <className> 的 IngressClass（部署 nginx-ingress-controller 时指定）
   ingressClassName: {{ .Values.ingress.className }}
   {{- if .Values.ingress.tls.enabled }}
   tls:
     - hosts:
         - {{ .Values.ingress.host }}
+      # Secret 类型必须为 kubernetes.io/tls（含 tls.crt + tls.key）
       secretName: {{ .Values.ingress.tls.secretName }}
   {{- end }}
   rules:
-    - host: {{ .Values.ingress.host }}
+    - host: {{ .Values.ingress.host }}  # 路由匹配规则：仅匹配此 Host 头的请求
       http:
         paths:
-          - path: /
-            pathType: Prefix
+          - path: /                       # 匹配所有路径
+            pathType: Prefix              # 前缀匹配（与 ImplementationSpecific 相比语义明确）
             backend:
               service:
+                # gateway 固定 8080（deployments.yaml 中 service.port 虽为 8080，但此处显式指定以解耦）
                 name: {{ .Release.Name }}-gateway
                 port:
                   number: 8080

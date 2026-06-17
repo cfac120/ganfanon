@@ -6,7 +6,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Must invoke the L() after New()/MustNew()/NewFromEnv()
+// Audit logs an audit event at info level with user, action, resource, and result.
 func Audit(ctx context.Context, userID, action, resource, result string) {
 	l := LFromContext(ctx)
 	l.Info("audit",
@@ -17,6 +17,7 @@ func Audit(ctx context.Context, userID, action, resource, result string) {
 	)
 }
 
+// AuditFailure logs a failed audit event at warn level.
 func AuditFailure(ctx context.Context, userID, action, resource, result string) {
 	l := LFromContext(ctx)
 	l.Warn("audit_failure",
@@ -27,6 +28,7 @@ func AuditFailure(ctx context.Context, userID, action, resource, result string) 
 	)
 }
 
+// AuditWithFields logs an audit event with additional structured fields.
 func AuditWithFields(ctx context.Context, userID, action, resource, result string, fields ...zap.Field) {
 	l := LFromContext(ctx)
 	baseFields := []zap.Field{

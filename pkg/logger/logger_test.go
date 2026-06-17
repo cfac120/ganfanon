@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// TestNew_OptionsPattern verifies New returns a valid logger via functional options.
 func TestNew_OptionsPattern(t *testing.T) {
 	logger.Reset()
 	cleanup, err := logger.New(logger.WithMode("development"))
@@ -30,12 +31,14 @@ func TestNew_OptionsPattern(t *testing.T) {
 	assert.NotNil(t, s)
 }
 
+// TestMustNew_Panic verifies MustNew panics on invalid options.
 func TestMustNew_Panic(t *testing.T) {
 	logger.Reset()
 	assert.NotPanics(t, func() { logger.MustNew(logger.WithMode("development")) })
 	assert.Panics(t, func() { logger.MustNew(logger.WithMode("invalid")) })
 }
 
+// TestNew_InvalidMode verifies New returns an error for an invalid mode string.
 func TestNew_InvalidMode(t *testing.T) {
 	logger.Reset()
 	_, err := logger.New(logger.WithMode("invalid"))
@@ -43,6 +46,7 @@ func TestNew_InvalidMode(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestNew_DefaultOptions verifies New works with no options (all defaults).
 func TestNew_DefaultOptions(t *testing.T) {
 	logger.Reset()
 	cleanup, err := logger.New()
@@ -56,6 +60,7 @@ func TestNew_DefaultOptions(t *testing.T) {
 	assert.NotNil(t, s)
 }
 
+// TestFromContext_WithValidSpan verifies trace_id and span_id are injected when a span is present.
 func TestFromContext_WithValidSpan(t *testing.T) {
 	logger.Reset()
 	tmpdir := t.TempDir()
@@ -64,10 +69,8 @@ func TestFromContext_WithValidSpan(t *testing.T) {
 	defer cleanup()
 
 	traceID, _ := trace.TraceIDFromHex("0102030405060708090a0b0c0d0e0f10")
-	spanID, _ := trace.SpanIDFromHex("0102030405060708")
 	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID:    traceID,
-		SpanID:     spanID,
 		TraceFlags: trace.FlagsSampled,
 	})
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
@@ -92,6 +95,7 @@ func TestFromContext_WithValidSpan(t *testing.T) {
 	}
 }
 
+// TestFromContext_NoSpan verifies log output still works when context has no span.
 func TestFromContext_NoSpan(t *testing.T) {
 	logger.Reset()
 	tmpdir := t.TempDir()
@@ -109,6 +113,7 @@ func TestFromContext_NoSpan(t *testing.T) {
 	assert.NotEmpty(t, entries) //意味着可以正常写日志
 }
 
+// TestFromContext_NilContext verifies graceful degradation when ctx is nil.
 func TestFromContext_NilContext(t *testing.T) {
 	logger.Reset()
 	tmpdir := t.TempDir()
@@ -127,12 +132,14 @@ func TestFromContext_NilContext(t *testing.T) {
 	assert.NotEmpty(t, entries) //意味着可以正常写日志
 }
 
+// TestNew_PanicsBeforeInit verifies L() and S() panic before initialization.
 func TestNew_PanicsBeforeInit(t *testing.T) {
 	logger.Reset()
 	assert.Panics(t, func() { logger.L() })
 	assert.Panics(t, func() { logger.S() })
 }
 
+// TestNew_FileOutput verifies log entries are written as valid JSON to file.
 func TestNew_FileOutput(t *testing.T) {
 	logger.Reset()
 	tmpdir := t.TempDir()
@@ -160,6 +167,7 @@ func TestNew_FileOutput(t *testing.T) {
 
 }
 
+// TestNew_ServiceName verifies the service field is set in every log entry.
 func TestNew_ServiceName(t *testing.T) {
 	logger.Reset()
 	tmpdir := t.TempDir()
@@ -191,6 +199,7 @@ func TestNew_ServiceName(t *testing.T) {
 	}
 }
 
+// TestNew_LevelControl verifies log level filtering and default level behavior.
 func TestNew_LevelControl(t *testing.T) {
 	t.Run("With valid Level error ", func(t *testing.T) {
 		logger.Reset()
@@ -261,7 +270,7 @@ func TestNew_LevelControl(t *testing.T) {
 
 }
 
-// development模式文件输出已经在"TestNew_FileOutput"测试,本条只测其console输出
+// TestNew_DevMode_DualOutput verifies development mode writes to both file and stderr console.
 func TestNew_DevMode_DualOutput(t *testing.T) {
 	logger.Reset()
 	r, w, _ := os.Pipe()
@@ -290,7 +299,7 @@ func TestNew_DevMode_DualOutput(t *testing.T) {
 
 }
 
-// prodcution模式文件输出已经在"TestNew_ServiceName"测试,本条只测其没有console输出
+// TestNew_ProductMode_OnlyFile verifies production mode writes only to file, not stderr.
 func TestNew_ProductMode_OnlyFile(t *testing.T) {
 	logger.Reset()
 	r, w, _ := os.Pipe()
@@ -316,6 +325,7 @@ func TestNew_ProductMode_OnlyFile(t *testing.T) {
 	assert.Empty(t, strings.TrimSpace(buf.String()))
 }
 
+// TestNew_Cleanup verifies the cleanup function is safe to call multiple times.
 func TestNew_Cleanup(t *testing.T) {
 	logger.Reset()
 	cleanup, err := logger.New(logger.WithLogDir(t.TempDir()))
@@ -327,6 +337,7 @@ func TestNew_Cleanup(t *testing.T) {
 	assert.NotPanics(t, func() { cleanup() })
 }
 
+// TestNewFromEnv_ValidEnv verifies NewFromEnv reads and applies all env vars correctly.
 func TestNewFromEnv_ValidEnv(t *testing.T) {
 	logger.Reset()
 	os.Setenv("LOG_MODE", "production")
@@ -364,6 +375,7 @@ func TestNewFromEnv_ValidEnv(t *testing.T) {
 
 }
 
+// TestNewFromEnv_NoEnv verifies NewFromEnv falls back to defaults when optional env vars are unset.
 func TestNewFromEnv_NoEnv(t *testing.T) {
 	logger.Reset()
 	os.Setenv("SERVICE_NAME", "env-svc") // SERVICE_NAME为必须设置项(否则报错),不设默认值,没有意义

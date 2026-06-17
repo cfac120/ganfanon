@@ -7,6 +7,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// GRPCCodeToHTTP 将 gRPC status code 映射为对应的 HTTP 状态码，未匹配的 code 默认返回 500。
 func GRPCCodeToHTTP(code codes.Code) int {
 	switch code {
 	case codes.Canceled:

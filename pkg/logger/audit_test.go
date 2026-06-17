@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 )
 
+// TestAudit_WritesAllFields verifies Audit logs all standard audit fields at info level.
 func TestAudit_WritesAllFields(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
@@ -61,6 +62,7 @@ func TestAudit_WritesAllFields(t *testing.T) {
 	}
 }
 
+// TestAuditFailure_UsesWarnLevel verifies AuditFailure logs at warn level with result.
 func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
@@ -101,6 +103,7 @@ func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 	}
 }
 
+// TestAuditWithFields_ExtraFields verifies AuditWithFields includes additional structured fields.
 func TestAuditWithFields_ExtraFields(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()

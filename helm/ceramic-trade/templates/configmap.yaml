@@ -7,13 +7,25 @@ metadata:
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
 data:
-  MYSQL_HOST: "{{ .Release.Name }}-mysql"
-  MYSQL_PORT: "{{ .Values.global.mysql.port }}"
-  REDIS_HOST: "{{ .Release.Name }}-redis"
-  REDIS_PORT: "{{ .Values.global.redis.port }}"
+  # MySQL 连接 — 各服务通过 DB_NAME 选择自己的 Database（见 deployments.yaml）
+  MYSQL_HOST: "{{ .Release.Name }}-mysql"           # StatefulSet Service 名（infra-statefulsets.yaml）
+  MYSQL_PORT: "{{ .Values.global.mysql.port }}"      # 默认 3306
+  # Redis 连接 — 用户服务/支付/限流等共享
+  REDIS_HOST: "{{ .Release.Name }}-redis"           # StatefulSet Service 名
+  REDIS_PORT: "{{ .Values.global.redis.port }}"      # 默认 6379
+  # Kafka broker 列表（生产多 broker 写逗号分隔：kafka-0:9092,kafka-1:9092）
   KAFKA_BROKERS: "{{ .Values.global.kafka.brokers }}"
-  MONGO_HOST: "{{ .Release.Name }}-mongodb"
-  MONGO_PORT: "{{ .Values.global.mongodb.port }}"
-  S3_ENDPOINT: "{{ .Values.global.minio.endpoint }}"
-  S3_BUCKET_PREFIX: "{{ .Values.global.minio.bucketPrefix }}"
+  # MongoDB — 仅 notify-svc 使用；其他服务不连
+  MONGO_HOST: "{{ .Release.Name }}-mongodb"          # StatefulSet Service 名
+  MONGO_PORT: "{{ .Values.global.mongodb.port }}"    # 默认 27017
+  # S3/MinIO 端点 — 媒体上传（产品图/评价图/质检报告/合同）
+  S3_ENDPOINT: "{{ .Values.global.minio.endpoint }}" # host:port 格式
+  S3_BUCKET_PREFIX: "{{ .Values.global.minio.bucketPrefix }}"  # 桶名前缀（实际名：<prefix>-<bucket>）
+  # OpenTelemetry OTLP 端点（Jaeger 4317 gRPC 端口）
   OTEL_EXPORTER_OTLP_ENDPOINT: "{{ .Values.global.otel.endpoint }}"
+  # Logger — 共享基线；SERVICE_NAME 和 LOG_LEVEL 由 deployments.yaml 逐服务注入
+  LOG_MODE: "{{ .Values.global.logging.mode }}"
+  LOG_DIR: "{{ .Values.global.logging.dir }}"
+  LOG_MAX_SIZE_MB: "{{ .Values.global.logging.maxSizeMB }}"
+  LOG_MAX_BACKUPS: "{{ .Values.global.logging.maxBackups }}"
+  LOG_MAX_AGE_DAYS: "{{ .Values.global.logging.maxAgeDays }}"
