@@ -223,6 +223,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 | # | 需求 |
 |---|------|
+| J0 | **JWT_SECRET 注入约定**：所有服务从 `viper.GetString("jwt.secret")` 读取密钥；`pkg/jwtx` 所有函数接收 `secret string` 参数，不持有全局状态、不读环境变量；禁止调用方传入字面量 |
 | J1 | `GenerateAccessToken(userID, role, secret)` — HS256，15 分钟 |
 | J2 | `ValidateAccessToken(tokenString, secret)` — 返回 Claims 或区分过期/签名无效/格式错误 |
 | J3 | `GenerateRefreshToken(userID, role, secret)` — HS256，7 天 |
@@ -234,6 +235,9 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | J9 | 复用检测：旧 token 被使用 → WARN + `refresh_token_reuse_total` 递增 |
 | J10 | 异常阈值：同一用户 5min 内 >3 次过期 token 尝试 → 吊销全部 refresh token + 告警 |
 | J11 | WebSocket 认证共享：notify-svc 使用同一对称密钥验签 |
+
+> **已知限制**：
+> - **J10 `AnomalyDetector` 进程内计数**：K8s 多副本部署下统计可能不准确（每副本独立计数，3 副本每副本 1 次 = 实际 3 次但每副本都 < 4）。MVP 接受此限制；后期可考虑 Redis 共享计数（`pkg/redis` + Lua 脚本原子 INCR + EXPIRE）。此限制在 user-svc 集成时（4.1 U6 实施步骤）需在文档中标注。
 
 ### 3.6 pkg/grpcx — gRPC 拦截器
 
