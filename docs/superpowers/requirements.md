@@ -326,8 +326,8 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | U2 | 注册：邮箱 OTP 验证码，选择区域（区域列表引用 product-svc PR13 定义的固定区域划分，存入 `region_id`），bcrypt 密码哈希，默认角色分配 |
 | U3 | 注册时可选填销售工号：填了→直接绑定，没填→自动分配引擎 |
 | U4 | 注册时调用 ca-svc gRPC 签发证书（`IssueCertificate`，传入 user_id/email/public_key），签发成功返回 cert_id+证书，写 user 记录（仅存 cert_id）；user 写入失败须 Saga 补偿：调 ca-svc `RevokeCertificate` 吊销 |
-| U5 | 登录：邮箱+密码验证，返回 access token(15min) + refresh token(7d) |
-| U6 | Token 刷新 `POST /api/v1/auth/refresh`，rotation + 复用检测 + 异常吊销 |
+| U5 | 登录：邮箱+密码验证，返回 access token(15min) + refresh token(7d)。遵从 **J0**：从 `viper.GetString("jwt.secret")` 读取密钥，禁止字面量 |
+| U6 | Token 刷新 `POST /api/v1/auth/refresh`，rotation + 复用检测 + 异常吊销。遵从 **J0** 密钥注入约定 |
 | U7 | RBAC：**7 角色**（客户/销售/跟单员/驻场监造/管理/高级管理/供应商），权限中间件 |
 | U8 | 销售自动分配算法：负载因子(当前绑定客户数，权重最高) + 语言因子 + 业绩因子(微调) |
 | U9 | 供应商能力标签 CRUD（品类+质量标准），user-svc 为权威数据源 |
@@ -559,7 +559,7 @@ SUPPLIER_SELECTED 之后的物理流程：生产跟踪、质检、出货、尾�
 | # | 需求 |
 |---|------|
 | N1 | WebSocket 端点 `GET /ws/chat?token=<JWT>`，握手阶段 JWT 验证 |
-| N2 | 使用 pkg/jwtx 对称密钥验签，提取 user_id+role，拒绝无效 token |
+| N2 | 使用 pkg/jwtx 对称密钥验签，提取 user_id+role，拒绝无效 token。遵从 **J0**：从 `viper.GetString("jwt.secret")` 读取密钥 |
 | N3 | 客户-销售一对一聊天：基于 sales_id 路由 |
 | N4 | Redis Pub/Sub 多副本路由底板：全局频道 + 本地连接表检查 |
 | N5 | 用户-销售映射：WebSocket 连接建立时 gRPC 调 user-svc 查询 sales_id，缓存到连接上下文。仅连接时查询一次 |
@@ -599,7 +599,7 @@ MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂�
 
 | # | 需求 |
 |---|------|
-| GW1 | JWT 鉴权（pkg/jwtx）保护所有受保护路由。验证后从 claims 提取 `user_id` 和 `role`，转发时注入 HTTP header `X-User-ID` 和 `X-User-Role`，后端从 header 读取，不依赖前端传入 |
+| GW1 | JWT 鉴权（pkg/jwtx）保护所有受保护路由。验证后从 claims 提取 `user_id` 和 `role`，转发时注入 HTTP header `X-User-ID` 和 `X-User-Role`，后端从 header 读取，不依赖前端传入。遵从 **J0**：从 `viper.GetString("jwt.secret")` 读取密钥，禁止字面量 |
 | GW2 | HTTP 路由转发：`httputil.ReverseProxy`，服务地址通过环境变量注入，路由表代码中集中定义。不做服务发现 |
 | GW3 | 令牌桶限流（pkg/middleware）：按 IP + 按角色 |
 | GW4 | 暴露 `/health` + `/ready` + `/metrics` |
