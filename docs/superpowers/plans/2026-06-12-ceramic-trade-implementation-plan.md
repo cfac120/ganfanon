@@ -610,19 +610,20 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 
 > 需求：同一用户 5min 内 >3 次过期 token 尝试 → 吊销全部 refresh token + 告警。
 >
-> **API 职责（关键澄清，避免 J8-J10 测试与实现自相矛盾）**：
-> - `AnomalyDetector.RecordExpiredAttempt(userID)` **只返回 `bool`**——表示是否达到阈值
-> - **不调** `TokenStore.RevokeAll`（解耦——jwtx 不依赖具体 store 实现）
-> - **不调** logger 告警（由调用方按返回值触发）
-> - 调用方（user-svc）的典型流程：`if detector.RecordExpiredAttempt(uid) { store.RevokeAll(uid); logger.Error("anomaly detected, all tokens revoked", ...) }`
+> **API 职责（设计修正，2026-06-23）**：
+> - `RecordExpiredAttempt` 由 `RotateRefreshToken` **内部调用**——复用检测是唯一知道"过期尝试"的地方，拆分出去调用方拿不到 userID，也容易忘记调。
+> - `RotateRefreshToken(store, detector, oldToken, secret)` —— `detector` 为 `nil` 时跳过异常检测（向后兼容）。
+> - 达到阈值时 `RotateRefreshToken` 内部调 `store.RevokeAll(userID)` + `logger.Error(...)`，返回 `ErrAnomalyDetected`。
+> - `RecordExpiredAttempt` 保留为 public 方法，供单元测试直接验证计数逻辑。
+> - 调用方只需检查 `err`：`ErrTokenReused` = 单次复用，`ErrAnomalyDetected` = 阈值突破已自动吊销。
 
 | 步 | 动作 | 内容 |
 |----|------|------|
-| 1 | **RED** | `TestDetectAnomaly_BelowThreshold`：调 3 次 `RecordExpiredAttempt("u1")` → 第 1/2/3 次都返回 `false`，`store.RevokeAll` 调用次数为 0。`TestDetectAnomaly_ThresholdExceeded`：调 4 次 → 第 1/2/3 次返回 `false`，**第 4 次返回 `true`**，**store.RevokeAll 调用次数仍为 0**（detector 不调 store）。`TestDetectAnomaly_WindowSlides`：用注入的假时钟 `nowFn` 构造 detector，第 1 次调 → 推进假时钟 6min → 第 2 次调 → 返回 `false`（窗口外，第 1 次已过期被清理）。`TestDetectAnomaly_PerUser`：u1 第 4 次返回 `true` 时 u2 的 `RecordExpiredAttempt` 仍返回 `false`（独立计数） |
+| 1 | **RED** | `TestDetectAnomaly_BelowThreshold`：带 detector 调 `RotateRefreshToken` 3 次 → 每次返回 `ErrTokenReused`，`store.RevokeAll` 调用 0 次。`TestDetectAnomaly_ThresholdExceeded`：调 4 次 → 前 3 次返回 `ErrTokenReused`，第 4 次返回 `ErrAnomalyDetected`，`store.RevokeAll` 被调 1 次且参数为正确 userID，ERROR 日志存在。`TestDetectAnomaly_WindowSlides`：`WithClock` 注入假时钟，第 1 次调 → 推进 6min → 第 2 次调 → 返回 `ErrTokenReused`（窗口外，旧计数过期），再调 3 次触发 `ErrAnomalyDetected`。`TestDetectAnomaly_PerUser`：u1 第 4 次返回 `ErrAnomalyDetected` 时 u2 仍返回 `ErrTokenReused`（独立计数） |
 | 2 | 确认 FAIL | |
-| 3 | **GREEN** | `NewAnomalyDetector(window time.Duration, threshold int, opts ...DetectorOption) *AnomalyDetector`，支持 `WithClock(func() time.Time)` option 注入假时钟（测试用，默认 `time.Now`）。`RecordExpiredAttempt(userID string) bool`：维护 `map[userID][]time.Time` 时间戳列表；新时间戳加入时清理 `nowFn().Add(-window)` 之前的过期时间戳；若 `len(timestamps) > threshold`（即 > 3），返回 `true`（**注意阈值是 ">"，第 4 次触发**），并清空该 user 的时间戳列表（避免重复告警）。`threshold=3` + ">3" = 第 4 次返回 true |
+| 3 | **GREEN** | `NewAnomalyDetector(window time.Duration, threshold int, opts ...DetectorOption) *AnomalyDetector`，支持 `WithClock(func() time.Time)` option。`RecordExpiredAttempt(userID string) bool`：维护 `map[userID][]time.Time`，清理过期条目后追加当前时间戳，`len > threshold` 时清空列表返回 `true`。`RotateRefreshToken` 新增 `detector *AnomalyDetector` 参数；复用分支内先调 `detector.RecordExpiredAttempt`，达阈值则 `store.RevokeAll` + ERROR 日志 + 返回 `ErrAnomalyDetected`；未达阈值走原有 WARN + 计数器 + `ErrTokenReused` |
 | 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): refresh token 异常阈值检测（仅返回 bool，吊销由调用方执行）` |
+| 5 | commit | `feat(pkg/jwtx): J10 异常阈值检测集成到 RotateRefreshToken 内部` |
 
 **已知限制（实施时标注）**：
 - `AnomalyDetector` 进程内计数，K8s 多副本部署下统计可能不准确（每副本独立计数，3 副本每副本 1 次 = 实际 3 次但每副本都 < 4）
