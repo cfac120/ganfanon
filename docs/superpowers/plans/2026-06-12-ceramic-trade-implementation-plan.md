@@ -18,15 +18,13 @@
     - [工作模式说明](#工作模式说明)
   - [三、共享包 pkg/](#三共享包-pkg)
     - [3.1 pkg/logger — 统一日志 ✅ 已完成](#31-pkglogger--统一日志--已完成)
-    - [3.2 pkg/config — 统一配置](#32-pkgconfig--统一配置)
+    - [3.2 pkg/config — 统一配置 ✅ 已完成](#32-pkgconfig--统一配置--已完成)
+    - [3.3 pkg/apperr — 统一错误码 ✅ 已完成](#33-pkgapperr--统一错误码--已完成)
+    - [3.4 pkg/health — 健康检查 ✅ 已完成](#34-pkghealth--健康检查--已完成)
+    - [3.5 pkg/jwtx — JWT 工具 ✅ 已完成](#35-pkgjwtx--jwt-工具--已完成)
+    - [3.6 pkg/grpcx — gRPC 拦截器](#36-pkggrpcx--grpc-拦截器)
       - [讲解](#讲解)
       - [实施步骤](#实施步骤)
-    - [3.3 pkg/apperr — 统一错误码](#33-pkgapperr--统一错误码)
-      - [讲解](#讲解-1)
-      - [实施步骤](#实施步骤-1)
-    - [3.4 pkg/health — 健康检查](#34-pkghealth--健康检查)
-    - [3.5 pkg/jwtx — JWT 工具](#35-pkgjwtx--jwt-工具)
-    - [3.6 pkg/grpcx — gRPC 拦截器](#36-pkggrpcx--grpc-拦截器)
     - [3.7 pkg/db — 数据库封装](#37-pkgdb--数据库封装)
     - [3.8 pkg/middleware — HTTP 中间件](#38-pkgmiddleware--http-中间件)
     - [3.9 proto/ — Proto 定义](#39-proto--proto-定义)
@@ -116,537 +114,205 @@ Phase 6: 部署与基础设施（贯穿全流程）
 
 ### 3.1 pkg/logger — 统一日志 ✅ 已完成
 
-> 为全部 11 个服务提供统一的 zap logger 封装：Functional Options 初始化、dev/prod 双输出模式、lumberjack 轮转、W3C trace 注入、审计日志辅助方法。零内部依赖，所有后续模块的基础。
+> 统一的 zap logger 封装：Functional Options 初始化、dev/prod 双输出、lumberjack 轮转、W3C trace 注入、审计日志辅助方法。零内部依赖，所有后续模块的基础。
 
-| 需求 | 状态 | 实现要点 |
-|------|------|---------|
-| L1 | ✅ | `New(opts ...WithOption) (func(), error)` — functional options 模式，返回 cleanup + error |
-| L2 | ✅ | `WithMode("development"\|"production")` — dev=console+JSON 双输出，prod=仅 JSON 文件 |
-| L3 | ✅ | `WithServiceName(string)` — 注入 `"service"` 字段到每条日志 |
-| L4 | ✅ | `WithLogDir(string)` — 日志文件目录，默认 `./logs` |
-| L5 | ✅ | `WithLevel("debug"\|"info"\|"warn"\|"error")` — 独立于 mode，未设时 dev→debug/prod→info |
-| L6 | ✅ | `WithRotation(maxSizeMB, maxBackups, maxAgeDays)` — lumberjack 轮转，默认(100,10,30) |
-| L7 | ✅ | 双输出：dev stderr console + 文件 JSON（ndjson）；prod 仅文件 |
-| L8 | ✅ | `L()` / `S()` 全局单例访问，未初始化 panic |
-| L9 | ✅ | `MustNew(opts ...WithOption) func()` — panic-on-error 便捷包装 |
-| L10 | ✅ | `NewFromEnv()` 从环境变量读取配置，委托给 `New()` |
-| L11 | ✅ | cleanup 用 `sync.Once` 包装 `Sync()`，多次调用不 panic |
-| L12 | ✅ | `LFromContext(ctx)` — 自动提取 W3C trace_id/span_id（实现命名为 LFromContext） |
-| L13 | ✅ | nil context 优雅降级不 panic |
-| L14 | ✅ | `Audit(ctx, userID, action, resource, result)` — Info 级别 |
-| L15 | ✅ | `AuditFailure(ctx, userID, action, resource, result)` — Warn 级别 |
-| L16 | ✅ | `AuditWithFields(ctx, userID, action, resource, result, fields ...zap.Field)` |
-| L17 | ✅ | 审计字段名强制一致：`user_id`/`action`/`resource`/`result` |
+| 需求 | 状态 | 要点 |
+|------|------|------|
+| L1-L17 | ✅ | 全部 17 项完成（详见 `2026-06-23-implementation-plan-finished.md`） |
 
-**文件：** `pkg/logger/logger.go` (301 行) + `pkg/logger/audit.go` (40 行) + 测试 2 文件 (545 行)。覆盖率 74.4%（核心路径 80-100%，未覆盖为 `WithRotation`/`rotationFromEnv` 参数校验边界和 `SFromContext` 便捷包装）。
+**文件：** `pkg/logger/` (4 文件)。覆盖率 74.4%。
 
 ---
 
-### 3.2 pkg/config — 统一配置
+### 3.2 pkg/config — 统一配置 ✅ 已完成
 
-#### 讲解
+> 统一的 viper 封装：.env 加载、环境变量覆盖、fail-fast 校验、BaseConfig 结构体（DB/Redis/Kafka/JWT/MinIO）。
 
-**Why — 为什么需要统一配置层**
+| 需求 | 状态 | 要点 |
+|------|------|------|
+| C1-C7 | ✅ | 全部 7 项完成（详见 `2026-06-23-implementation-plan-finished.md`） |
 
-每个服务都需要加载配置（DB/Redis/Kafka/JWT 等）。如果各自写 viper 初始化，会出现重复代码、配置项命名不一致、.env 解析不统一。`pkg/config` 提供统一的 viper 封装，确保 11 个服务的配置加载行为一致。
+**文件：** `pkg/config/`。
 
-它还承担一个关键安全角色：**fail-fast 校验**。服务启动时如果缺少必需配置（如数据库连接串），应立即失败并给出明确错误，而不是运行到一半才 panic。
+### 3.3 pkg/apperr — 统一错误码 ✅ 已完成
 
-依赖 logger（加载配置过程需要打印日志，如加载成功/失败 info 日志），所以在 logger 之后实现。C1 步骤中 `Load()` 成功后通过 logger 输出配置源信息。
+> AppError 结构体、预定义错误码（40000-50999）、HTTP 状态映射、ErrorResponse JSON、gRPC 错误码映射 + IsTransient 瞬态判断。
 
-**What — 产出什么**
+| 需求 | 状态 | 要点 |
+|------|------|------|
+| E1-E8 | ✅ | 全部 8 项完成（详见 `2026-06-23-implementation-plan-finished.md`） |
 
-- `pkg/config/config.go` — viper 封装 + BaseConfig 结构体
-- `pkg/config/config_test.go`
+**文件：** `pkg/errors/`。
 
-**How — 设计原理**
+### 3.4 pkg/health — 健康检查 ✅ 已完成
 
-1. **配置优先级**：环境变量 > .env 文件。利用 viper 的 `AutomaticEnv()` 机制——文件先加载，环境变量后绑定自动覆盖。这对 K8s 部署至关重要：本地开发用 .env，K8s 通过 Secret/ConfigMap 注入环境变量覆盖。
+> HealthHandler + ReadyHandler、Checker/NamedChecker 接口、内置 MySQL/Redis/Kafka Checker、gRPC Health Checking Protocol（动态 SERVING/NOT_SERVING 切换）。
 
-2. **BaseConfig 结构体**：包含所有服务的通用配置（DB/Redis/Kafka/JWT/MinIO），各服务嵌入或引用。不是每个服务都要全部字段，但统一结构体保证命名一致。
+| 需求 | 状态 | 要点 |
+|------|------|------|
+| H1-H6 | ✅ | 全部 6 项完成（详见 `2026-06-23-implementation-plan-finished.md`） |
 
-3. **Validate 函数**：启动时检查关键配置项是否已设置（`viper.IsSet()`），缺失收集到 `[]string` 返回 `error`。由调用方（各服务 main）决定 `os.Exit(1)` 或日志输出后退出——pkg 内不直接 `os.Exit`，保持可测试性。
+**文件：** `pkg/health/`。
 
----
+### 3.5 pkg/jwtx — JWT 工具 ✅ 已完成
 
-#### 实施步骤
+> JWT 签发/验证（HS256，access 15min / refresh 7d）、JWTAuthMiddleware、Refresh Token Rotation + 复用检测（WARN + Prometheus 计数器）+ 异常阈值吊销（5min 内 >3 次 → RevokeAll）。J0 密钥注入约定（统一从 `viper.GetString("jwt.secret")` 读取）。
 
-**C1：加载 .env 文件**
+| 需求 | 状态 | 要点 |
+|------|------|------|
+| J0-J10 | ✅ | 全部 11 项完成（详见 `2026-06-23-implementation-plan-finished.md`） |
 
-> 需求：`Load(".env")` 加载 .env 文件。
+**已知限制：** `AnomalyDetector` 进程内计数，K8s 多副本下统计可能不准确。MVP 接受，后期考虑 Redis 共享计数。
 
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestLoad_ReadsEnvFile`：创建临时 .env 文件写入 `KEY=value`，调用 `Load()` 后验证 `viper.GetString("KEY")` 返回 `"value"`。同时验证加载成功后 logger 输出了配置源信息 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `Load(path)` → `viper.SetConfigFile(path)` → `viper.ReadInConfig()` → 成功时 `logger.L().Info("config loaded", ...)` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/config): .env 文件加载` |
-
-**C2 + C3：自动绑定环境变量 + 覆盖优先级**
-
-> 需求：`AutomaticEnv()` 自动绑定；环境变量覆盖 .env 文件值。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestLoad_EnvVarOverride`：.env 设 `DB_HOST=file_val`，环境变量设 `DB_HOST=env_val`，验证读取结果为 `env_val`。`TestLoad_AutomaticEnv`：仅设环境变量不设 .env，验证能读取 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `Load()` 中 `.env` 先加载，然后 `viper.AutomaticEnv()`。viper 的 AutomaticEnv 优先级高于文件 |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/config): 环境变量绑定 + 覆盖优先级` |
-
-**C4：必需配置校验**
-
-> 需求：`Validate(keys []string)` 缺失关键配置项时启动失败。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestValidate_AllPresent`：全部 key 已设置 → 返回 nil。`TestValidate_MissingKey`：缺失某个 key → 返回 error 且包含缺失 key 名 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `Validate(keys)` 遍历 keys `viper.IsSet(k)`，缺失的收集到 `[]string`，全部缺失返回 `fmt.Errorf("missing config keys: %v", missing)` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/config): fail-fast 配置校验` |
-
-**C5 + C6：BaseConfig 结构体 + Unmarshal**
-
-> 需求：`BaseConfig` 含共享基础配置；`UnmarshalBaseConfig()` 将 viper 解析为结构体。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestUnmarshalBaseConfig`：设置 DB_HOST/DB_PORT/REDIS_ADDR/KAFKA_BROKERS/JWT_SECRET 环境变量，调用 `UnmarshalBaseConfig()`，验证结构体各字段匹配 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | 定义 `BaseConfig`（DB/Redis/Kafka/JWT/MinIO 字段）。`UnmarshalBaseConfig()` → `viper.Unmarshal(&cfg)` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/config): BaseConfig + UnmarshalBaseConfig` |
-
-**C7：S3/MinIO 配置项**
-
-> 需求：`S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_BUCKET_PREFIX` 配置项。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | 扩展 `TestUnmarshalBaseConfig`：设置 MinIO 环境变量，验证 BaseConfig 中 MinIO 字段正确 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | BaseConfig 补充 MinIO 字段：`S3Endpoint`/`S3AccessKey`/`S3SecretKey`/`S3BucketPrefix` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/config): MinIO 配置项` |
-
----
-
-### 3.3 pkg/apperr — 统一错误码
-
-#### 讲解
-
-**Why — 为什么需要统一错误码**
-
-REST API 错误格式在 ganfanon.md §13.2 中定义：`{"code": 40001, "message": "...", "trace_id": "..."}`。如果每个服务各自定义错误码，会出现码值冲突、格式不一致、缺失 trace_id。gRPC 端也需要将业务错误码映射为标准 gRPC status code。
-
-更关键的是，gRPC 弹性策略（pkg/grpcx）需要区分瞬态错误（可重试/可熔断）和调用方错误（不重试/不熔断）。`IsTransient(err)` 是这个判断的统一入口，各服务不能在各自代码里硬编码 gRPC status code 判断。
-
-**What — 产出什么**
-
-- `pkg/errors/errors.go` — AppError 结构体 + 预定义错误码 + 辅助函数（含 `WithMessage` 实例化方法）
-- `pkg/errors/grpc.go` — gRPC 错误码映射 + IsTransient
-- `pkg/errors/errors_test.go` / `pkg/errors/grpc_test.go`
-
-**How — 设计原理**
-
-1. **错误码分段**：
-   - 40000-40999：客户端错误（参数校验、认证、授权、资源不存在等）
-   - 50000-50999：服务端错误（内部错误、DB 故障、上游超时等）
-
-2. **错误码 → HTTP 状态映射**：按千位段映射（40xxx→400，401xx→401，403xx→403，404xx→404，409xx→409，50xxx→500）。
-
-3. **gRPC 错误码映射**（独立文件 `grpc.go`）：`InvalidArgument→400`，`Unauthenticated→401`，`PermissionDenied→403`，`NotFound→404`，`AlreadyExists→409`，`Internal→500`。`IsTransient()` 判断 `Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 为瞬态（用于熔断/重试决策）。
-
-4. **ErrorResponse**：统一的 JSON 响应结构，含 `Code`/`Message`/`TraceID`。`TraceIDFromCtx(ctx)` 从 OTel span context 提取。
-
-5. **WithMessage 实例化方法**：`AppError.WithMessage(msg string) *AppError` 基于预定义错误码生成带自定义消息的实例（如 `ErrInvalidParam.WithMessage("email format invalid")`），避免各服务硬编码错误码。
-
----
-
-#### 实施步骤
-
-**E1：AppError 类型定义**
-
-> 需求：`AppError` 结构体含 `Code int` / `Message string` / `HTTPStatus int`。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestAppError_Error`：创建 `AppError{Code: 40001, Message: "invalid param", HTTPStatus: 400}`，验证 `.Error()` 返回格式化字符串。`TestAppError_ImplementsError`：验证 `*AppError` 实现 `error` 接口。`TestAppError_WithMessage`：验证 `ErrInvalidParam.WithMessage("email bad")` 返回新实例，Code 不变、Message 更新、原实例不受影响 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | 定义 `AppError` 结构体 + `Error()` 方法（返回 `fmt.Sprintf("[%d] %s", e.Code, e.Message)`）+ `WithMessage(msg string) *AppError`（复制结构体、替换 Message、返回新指针） |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): AppError 类型定义 + WithMessage` |
-
-**E2 + E3：预定义错误码常量**
-
-> 需求：客户端错误码段 40000-40999，服务端错误码段 50000-50999。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestPredefinedErrors`：表驱动验证 — `ErrInvalidParam.Code == 40001`，`ErrUnauthorized.Code == 40100`，`ErrForbidden.Code == 40300`，`ErrNotFound.Code == 40400`，`ErrConflict.Code == 40900`，`ErrInternal.Code == 50000`，`ErrServiceUnavailable.Code == 50300` |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | 定义所有预置 `AppError` 变量，按分段组织。至少含：`ErrInvalidParam(40001)`/`ErrUnauthorized(40100)`/`ErrForbidden(40300)`/`ErrNotFound(40400)`/`ErrConflict(40900)`/`ErrInternal(50000)`/`ErrServiceUnavailable(50300)` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): 预定义错误码常量` |
-
-**E4：错误码 → HTTP 状态映射**
-
-> 需求：`HTTPStatus(code int) int` 错误码 → HTTP 状态映射。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestHTTPStatus`：40001→400，40100→401，40300→403，40400→404，40900→409，50000→500，99999→500（未知默认为 500） |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `HTTPStatus(code)` 按千位段取整返回 |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): 错误码 HTTP 状态映射` |
-
-**E5：ErrorResponse 结构体**
-
-> 需求：`ErrorResponse` 含 `Code`/`Message`/`TraceID`，`ToJSON()` 序列化。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestErrorResponse_ToJSON`：创建 `ErrorResponse{Code: 40001, Message: "bad request", TraceID: "abc123"}`，`ToJSON()` 返回合法 JSON 字符串且三个字段正确 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | 定义 `ErrorResponse` + `ToJSON()`（`json.Marshal`）。提供 `NewErrorResponse(appErr *AppError, traceID string)` 构造函数 |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): ErrorResponse JSON 序列化` |
-
-**E6：从 context 提取 trace_id**
-
-> 需求：`TraceIDFromCtx(ctx context.Context) string` 从 OTel span context 提取 trace_id。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestTraceIDFromCtx_Valid`：带 span 的 ctx 返回非空 trace_id。`TestTraceIDFromCtx_NoSpan`：`context.Background()` 返回空字符串不 panic |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `TraceIDFromCtx(ctx)` → `trace.SpanContextFromContext(ctx)` → `spanCtx.TraceID().String()`。Invalid 返回 `""` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): TraceIDFromCtx 提取` |
-
-依赖：无内部 pkg 依赖（E1-E6 使用 OTel SDK 和标准库，不依赖 logger）。gRPC 映射（E7-E8）使用 google.golang.org/grpc/status 和 codes。可与 jwtx 并行实现。
-
-**E7：gRPC 错误码映射**
-
-> 需求：gRPC status code → HTTP 状态码映射。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestGRPCCodeToHTTP`：表驱动验证每种 gRPC Code 映射到正确的 HTTP 状态 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `GRPCCodeToHTTP(code codes.Code) int` 用 switch 映射 |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): gRPC 错误码映射` |
-
-**E8：IsTransient 瞬态错误判断**
-
-> 需求：`IsTransient(err) bool` — Unavailable/DeadlineExceeded/ResourceExhausted/Aborted 为瞬态。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestIsTransient`：`status.Error(codes.Unavailable, "")` → true；`status.Error(codes.InvalidArgument, "")` → false；非 gRPC 错误 → false |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `IsTransient(err)` → 用 `status.Code(err)` 提取 gRPC status code，在瞬态集合中返回 true |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/errors): IsTransient 瞬态错误判断` |
-
----
-
-### 3.4 pkg/health — 健康检查
-
-#### 讲解
-
-**Why — 为什么需要统一健康检查**
-
-K8s 依赖 liveness/readiness 探针决定是否重启 Pod、是否将 Pod 加入 Service 端点。如果每个服务各自实现 `/health` 和 `/ready`，会出现格式不一致（有的返回 HTML 有的返回 JSON）、检查逻辑不完整（有的只 ping 了 DB 忘了 Redis）。`pkg/health` 提供统一的探针 handler 和 Checker 抽象，11 个服务只需注册依赖即可。
-
-此外，payment-svc 和 ca-svc 是纯 gRPC 服务，不启动 HTTP server，需要用 gRPC Health Checking Protocol 暴露健康状态。`pkg/health` 同时提供 gRPC 健康服务注册。
-
-**What — 产出什么**
-
-- `pkg/health/health.go` — HealthHandler + ReadyHandler + Checker 接口
-- `pkg/health/checkers.go` — MySQLChecker / RedisChecker / KafkaChecker 内置实现
-- `pkg/health/grpc_health.go` — RegisterGRPCHealth
-- `pkg/health/health_test.go` / `pkg/health/checkers_test.go`
-
-**How — 设计原理**
-
-1. **Checker 接口 + 名称**：`type Checker interface { Check(ctx context.Context) error }` + `type NamedChecker interface { Checker; Name() string }`。
-   ReadyHandler 仅接收 `...NamedChecker`（`ReadyHandler(checkers ...NamedChecker)`）。**Checker 必须有名字**——
-   错误响应中 `"mysql: dial timeout"` 的 `"mysql"` 段来自 `NamedChecker.Name()`，没有名字的 Checker 无法被正确归因。
-   `pkg/health` 内置的 `NewMySQLChecker/NewRedisChecker/NewKafkaChecker` 全部返回 `NamedChecker`，
-   名称硬编码为 `"mysql"`/`"redis"`/`"kafka"`。各服务可自定义名称（如 `"mysql:order_db"`），但默认统一为小写服务/依赖名。
-   这样 H3 步骤 3 的 errors 列表拼接才可实现（`fmt.Sprintf("%s: %v", checker.Name(), err)`）。
-
-2. **Checker 超时**：每个 Checker 独立执行，超时 2s（`context.WithTimeout(ctx, 2s)`）。这样 DB 慢查询不会拖死整个 readiness 检查。
-
-3. **ReadyHandler 聚合逻辑**：遍历所有 NamedChecker，任一失败则返回 503 + `{"status":"not ready","errors":["mysql: dial timeout","redis: connection refused"]}`（错误格式 `<name>: <error_msg>`，name 来自 `NamedChecker.Name()`）。全部通过返回 200 + `{"status":"ready"}`。HealthHandler 不检查依赖，始终返回 200 + `{"status":"ok"}`。
-
-4. **内置 Checker**：MySQL 用 `db.PingContext(ctx)`，Redis 用 `client.Ping(ctx)`，Kafka 用 `sarama.Client` 获取 metadata。Checker 在构造时注入连接对象，不持有全局状态。**`sarama.Client` 必须由调用方创建并复用**——同一服务进程内 Kafka producer/consumer/health checker 共享同一 `sarama.Client`（避免重复 broker 连接）。`NewKafkaChecker(client sarama.Client) NamedChecker` 接受调用方传入的 client，不在内部创建。
-
-5. **gRPC 健康检查**：使用 `google.golang.org/grpc/health/grpc_health_v1` 标准实现，`RegisterGRPCHealth(server)` 返回 `*health.Server`（不只注册）。调用方：
-   - 启动时 `hs.SetServingStatus("", SERVING)`
-   - 集成 ReadyHandler 失败时（DB/Redis/Kafka 不可用）`hs.SetServingStatus("", NOT_SERVING)`
-   - 恢复时直接 `hs.SetServingStatus("", SERVING)`（`health.Server` 支持 SERVING/NOT_SERVING 之间反复切换，**不要调 `Shutdown()`**——`Shutdown()` 是不可逆的优雅关闭，调用后 Server 停止服务且无法复用）
-   
-   K8s 探针建议：
-   - liveness 用 HTTP `/health`（pkg/health.HealthHandler，进程活即返回 200）
-   - readiness 用 gRPC `grpc_health_probe` 检查 `service=""`（pkg/health 动态切换 SERVING/NOT_SERVING，依赖就绪才加入 Service 端点）
-
-   `payment-svc`/`ca-svc` 是纯 gRPC 服务（无 HTTP），K8s 探针必须用 `grpc_health_probe` 而非 HTTP。
-   仅启动时一次 `SetServingStatus(SERVING)` 会让 grpc_health_probe 形同虚设（即使 DB 挂了 K8s 也不会移除 Pod 端点），
-   因此**必须实现动态切换**——但 K8s 探针响应有时延（默认 10s），建议 `notReadyThreshold=3` 连续失败才剔除端点。
-
-6. **依赖**：logger（健康检查失败时记录 Warn 日志）、gin（仅用于 handler 注册）、`IBM/sarama`（KafkaChecker 使用，由调用方创建并注入）。可与 jwtx/grpcx/db 并行开发。
-
----
-
-#### 实施步骤
-
-**H1：HealthHandler — 存活探针**
-
-> 需求：`GET /health` 返回 `{"status":"ok"}` + 200。不检查任何依赖，只要进程活着就返回 200。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestHealthHandler_ReturnsOK`：调用 `HealthHandler()` 返回的 `gin.HandlerFunc`，验证响应码 200，body `{"status":"ok"}` |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `HealthHandler() gin.HandlerFunc` → `c.JSON(200, gin.H{"status": "ok"})` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/health): HealthHandler 存活探针` |
-
-**H2：Checker 接口 + NamedChecker**
-
-> 需求：`Check(ctx context.Context) error` 用于统一抽象各依赖的健康检查。
-> `Name() string` 用于在 ReadyHandler 错误响应中标识失败的依赖（"mysql: dial timeout"）。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestNamedChecker_ImplementsChecker`：定义 mock `namedChecker` 同时实现 `Check` 和 `Name`；断言 `var _ NamedChecker = namedChecker{}` 编译期检查（runtime 用 `assert.Implements` 二次验证） |
-| 2 | 确认 FAIL（mock 未实现接口） | |
-| 3 | **GREEN** | `type Checker interface { Check(ctx context.Context) error }` + `type NamedChecker interface { Checker; Name() string }` |
-| 4 | 确认编译通过 + mock 实现 NamedChecker |
-| 5 | commit | `feat(pkg/health): Checker + NamedChecker 接口定义` |
-
-**H3 + H4：ReadyHandler — 就绪探针**
-
-> 需求：接收 `...NamedChecker`，全部通过返回 `{"status":"ready"}` + 200；
-> 任一失败返回 `{"status":"not ready","errors":["<name>: <err>"]}` + 503。
-> 每个 Checker 超时 2s。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestReadyHandler_AllPass`：两个 mock NamedChecker（Name 分别为 "mysql"/"redis"）均返回 nil，验证 200 + `{"status":"ready"}`。`TestReadyHandler_OneFails`：名为 "redis" 的 mock 返回 error，名为 "mysql" 的 mock 返回 nil，验证 503 + `{"status":"not ready","errors":["redis: timeout"]}`（**字符串拼接**：`fmt.Sprintf("%s: %v", checker.Name(), err)`）。`TestReadyHandler_Timeout`：mock Check 阻塞 3s，验证 503 + errors 含 "context deadline exceeded" |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `ReadyHandler(checkers ...NamedChecker) gin.HandlerFunc` → 对每个 checker 创建 `context.WithTimeout(ctx, 2s)` → 调用 `Check(ctx)` → 收集 errors（`fmt.Sprintf("%s: %v", c.Name(), err)`）→ 全部 nil 则 200，否则 503 + errors 列表 |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/health): ReadyHandler 就绪探针` |
-
-**H5：内置 Checker**
-
-> 需求：MySQLChecker 用 `db.PingContext`，RedisChecker 用 `client.Ping`，KafkaChecker 用 sarama Client 获取 metadata。
-> 三个 Checker 全部实现 `NamedChecker`，名称硬编码为 `"mysql"`/`"redis"`/`"kafka"`。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestMySQLChecker_Healthy`：用 `go-sqlmock` 模拟 MySQL，验证 ping 成功返回 nil。`TestMySQLChecker_Name`：断言 `c.Name() == "mysql"`。`TestRedisChecker_Healthy`：用 `miniredis` 模拟 Redis，验证返回 nil。`TestKafkaChecker_Healthy`：mock sarama.Client `Brokers()` 返回非空，验证返回 nil |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `NewMySQLChecker(db *sql.DB) NamedChecker` → `Check` 内 `db.PingContext(ctx)`。`NewRedisChecker(client *redis.Client) NamedChecker` → `Check` 内 `client.Ping(ctx).Err()`。`NewKafkaChecker(client sarama.Client) NamedChecker` → `Check` 内 `client.Brokers()` + `broker.Connected()`（不获取 metadata，避免依赖 zk/KRaft 额外连接）。**sarama.Client 由调用方创建并复用**（同进程内 Kafka producer/consumer/health checker 共享） |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/health): 内置 MySQL/Redis/Kafka NamedChecker` |
-
-**H6：gRPC 健康检查**
-
-> 需求：`RegisterGRPCHealth(server)` 为纯 gRPC 服务注册 gRPC Health Checking Protocol。
-> **必须返回 `*health.Server`** 而非仅注册——调用方需持有引用以便在依赖就绪状态变化时动态切换 SERVING/NOT_SERVING
-> （见 How §4 设计原理，否则 K8s 探针形同虚设）。默认状态设为 `SERVING`。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestRegisterGRPCHealth_DefaultServing`：创建 gRPC server → `hs := RegisterGRPCHealth(s)` → 通过 `grpc_health_v1.NewHealthClient` 调 `Check`，验证返回 `SERVING` 且 `hs != nil`（`hs` 可用于后续 `SetServingStatus` 切换状态）。`TestRegisterGRPCHealth_DynamicNotServing`：`hs.SetServingStatus("", NOT_SERVING)` → 验证 `Check` 返回 `NOT_SERVING` |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `RegisterGRPCHealth(server *grpc.Server) *health.Server` → `hs := health.NewServer()` → `hs.SetServingStatus("", SERVING)` → `grpc_health_v1.RegisterHealthServer(server, hs)` → 返回 `hs` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/health): gRPC Health Checking Protocol 注册（返回 Server 支持动态切换）` |
-
----
-
-### 3.5 pkg/jwtx — JWT 工具
-
-#### 讲解
-
-**Why — 为什么需要统一 JWT 工具**
-
-gateway、user-svc、notify-svc 三处都需要签发或验证 JWT。如果各自直接调 `golang-jwt/jwt`，会出现密钥管理不一致（有的读环境变量有的读文件）、Claims 结构不同（user_id 字段名不统一）、错误处理标准不一致（有的返回 401 有的返回 403）。`pkg/jwtx` 提供统一的签发、验证、中间件，三处只需注入同一把 secret。
-
-Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值吊销）如果散落在 user-svc 的业务代码里极易遗漏。封装在 jwtx 中，调用方只需实现 `TokenStore` 接口即可获得完整的安全防护。
-
-**What — 产出什么**
-
-- `pkg/jwtx/jwt.go` — Claims 定义 + Generate/Validate Access/Refresh Token
-- `pkg/jwtx/middleware.go` — JWTAuthMiddleware + 便捷提取函数
-- `pkg/jwtx/rotation.go` — TokenStore 接口 + Rotation 逻辑 + 复用检测
-- `pkg/jwtx/jwt_test.go` / `pkg/jwtx/middleware_test.go` / `pkg/jwtx/rotation_test.go`
-
-**How — 设计原理**
-
-1. **Claims 结构**：`CustomClaims` 嵌入 `jwt.RegisteredClaims`，扩展 `UserID string` + `Role string` + `TokenID string`（签发时用 UUID 填充，rotation 时用作 `TokenStore.MarkUsed`/`IsTokenUsed` 的 key）。access token 和 refresh token 共用同一结构，通过 `jwt.RegisteredClaims` 的 `ExpiresAt` 区分时效。
-
-2. **错误区分**：`ValidateAccessToken` 不直接返回"无效 token"，而是返回不同的 sentinel error（`ErrTokenExpired`/`ErrTokenInvalidSignature`/`ErrTokenMalformed`），调用方可以据此做不同处理（过期→提示刷新，签名无效→安全告警）。
-
-3. **中间件设计**：`JWTAuthMiddleware(secret)` 从 `Authorization: Bearer <token>` 提取 token → 验证 → 将 `user_id` 和 `role` 注入 `gin.Context`（`c.Set("user_id", ...)`），下游 handler 通过 `UserIDFromToken(c)` / `RoleFromToken(c)` 读取。验证失败直接返回 401 JSON 错误响应。
-
-4. **Refresh Token Rotation**：每次刷新时旧 token 立即失效（通过 `TokenStore.MarkUsed(tokenID)`），新 token 写入存储。若旧 token 被复用（攻击者持有），`IsTokenUsed(tokenID)` 返回 true → 触发 WARN 日志 + `refresh_token_reuse_total++`。同一个 user 在 5 分钟内 >3 次过期 token 尝试 → `TokenStore.RevokeAll(userID)` 吊销全部 refresh token + 告警。TokenStore 由 user-svc 实现（Redis 存储），jwtx 只定义接口和检测逻辑。
-
-依赖：`golang-jwt/jwt`（JWT 签发/验证）、`gin-gonic/gin`（中间件）、`prometheus/client_golang`（J9 复用计数器）、`pkg/logger`（J9 复用检测 WARN）、`pkg/config`（**JWT_SECRET 注入**——见 J0 约定）。无内部 pkg 业务依赖，可与 health/grpcx/db 并行开发。
-
-**J0：JWT_SECRET 注入约定（隐式前置约束）**
-
-需求 J11 要求 notify-svc 复用同一把对称密钥签 WebSocket JWT。如果密钥注入路径不统一，notify-svc 与 user-svc 的密钥可能不一致 → 验签失败。
-
-**约定**：
-- 所有需要 JWT 签发/验证的服务（user-svc/notify-svc/gateway）**必须**从 `viper.GetString("jwt.secret")` 读取密钥
-- `pkg/jwtx` 的所有函数接收 `secret string` 参数，**不持有全局状态、不读环境变量**
-- 密钥本身从 `JWT_SECRET` env var 注入（K8s Secret / `.env` 文件，详见 §3.2 C1-C3）
-- **禁止**调用方传入字面量（如 `pkg/jwtx.GenerateAccessToken(uid, role, "my-secret")`）——必须从 viper 读取
-
-**未明确写测试**，但 J11 在 user-svc 集成时（4.1 实施步骤）会因密钥不一致而失败，故 J0 是**预防性约定**。
-
----
-
-#### 实施步骤
-
-**J1：GenerateAccessToken**
-
-> 需求：`GenerateAccessToken(userID, role, secret string) (string, error)` — HS256，15 分钟有效期。Claims 含 `user_id` + `role`。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestGenerateAccessToken`：生成 token → 用 `jwt.ParseWithClaims` 解析 → 验证 `user_id`/`role` 匹配，`ExpiresAt` 在 ~15 分钟后。同时验证 `jwt.SigningMethodHS256` |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | 定义 `CustomClaims`（嵌入 `jwt.RegisteredClaims` + `UserID`/`Role`/`TokenID`，签发时 `TokenID` 用 UUID 填充）。`GenerateAccessToken` → 构造 claims → `jwt.NewWithClaims(HS256, claims)` → `SignedString([]byte(secret))` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): GenerateAccessToken` |
-
-**J2：ValidateAccessToken**
-
-> 需求：`ValidateAccessToken(tokenString, secret string) (*CustomClaims, error)` — 返回 Claims 或区分过期/签名无效/格式错误的 sentinel error。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | 表驱动：有效 token → 返回正确 claims；过期 token → `ErrTokenExpired`；错误签名 → `ErrTokenInvalidSignature`；格式错误 → `ErrTokenMalformed` |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `ValidateAccessToken` → `jwt.ParseWithClaims(token, &CustomClaims{}, keyFunc)` → 用 `errors.Is` 区分 `jwt.ErrTokenExpired`/`jwt.ErrSignatureInvalid` 等，映射为 sentinel errors |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): ValidateAccessToken` |
-
-**J3 + J4：GenerateRefreshToken + ValidateRefreshToken**
-
-> 需求：Refresh Token 有效期 7 天，签发和验证逻辑同 access token（共用 `CustomClaims` 结构）。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestGenerateRefreshToken`：验证 7 天有效期。`TestValidateRefreshToken`：验证过期/签名无效/格式错误 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `GenerateRefreshToken` → 同 J1 但 `ExpiresAt` 设为 7 天。`ValidateRefreshToken` → 委托 `ValidateAccessToken`（内部逻辑相同） |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): GenerateRefreshToken + ValidateRefreshToken` |
-
-**J5 + J6：JWTAuthMiddleware**
-
-> 需求：`JWTAuthMiddleware(secret string) gin.HandlerFunc` — 从 `Authorization: Bearer <token>` 提取并验证 token，失败返回 401 JSON 错误响应。成功将 `user_id` 和 `role` 注入 Gin context。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestJWTAuthMiddleware_ValidToken`：带有效 Bearer token 的请求 → 200，context 含 `user_id`/`role`。`TestJWTAuthMiddleware_MissingHeader`：无 Authorization header → 401 + JSON body 含错误码。`TestJWTAuthMiddleware_InvalidToken`：错误签名 → 401 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `JWTAuthMiddleware(secret)` → 从 header 提取 token → `ValidateAccessToken` → `c.Set("user_id", claims.UserID)` + `c.Set("role", claims.Role)` → `c.Next()`。失败时 `c.AbortWithStatusJSON(401, ...)` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): JWTAuthMiddleware + 便捷提取` |
-
-**J7：便捷提取函数**
-
-> 需求：`UserIDFromToken(c *gin.Context) string` / `RoleFromToken(c *gin.Context) string` 从 Gin context 读取中间件注入的值。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestUserIDFromToken`：中间件设值后提取正确。`TestUserIDFromToken_NotSet`：未设值时返回空字符串不 panic |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `UserIDFromToken(c)` → `c.GetString("user_id")`。`RoleFromToken(c)` → `c.GetString("role")` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): UserIDFromToken + RoleFromToken` |
-
-**J8：TokenStore 接口 + Rotation 基础逻辑**
-
-> 需求：`TokenStore` 接口（`MarkUsed(tokenID)` / `IsTokenUsed(tokenID)` / `RevokeAll(userID)`）。`RotateRefreshToken` 刷新时旧 token 立即失效，返回新 token pair。
->
-> **J8 不负责复用检测的 WARN 日志和计数器**——这是 J9 的职责。J8 仅返回 `ErrTokenReused` sentinel error。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestRotateRefreshToken_HappyPath`：用 mock TokenStore 验证旧 token 被 `MarkUsed`、新 token pair 返回（claims 解析后 user_id/role 与旧 token 一致）。`TestRotateRefreshToken_TokenAlreadyUsed`：旧 token `IsTokenUsed=true` → 返回 `ErrTokenReused`（不调 MarkUsed，不调 WARN 日志，**不调计数器**——J8 步骤不引入 logger/prometheus 依赖） |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | 定义 `TokenStore` 接口。`RotateRefreshToken(store TokenStore, oldToken, secret string) (access, refresh string, error)` → `ValidateRefreshToken(oldToken)` 获取 `claims` → `tokenID := claims.TokenID` → `store.IsTokenUsed(tokenID)` → true 则返回 `ErrTokenReused` → `store.MarkUsed(tokenID)` → 签发新 token pair（新 token 的 `TokenID` 用新 UUID）。**J8 不输出 logger/prometheus 调用**——这些副作用在 J9 添加 |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): TokenStore 接口 + RotateRefreshToken 基础逻辑` |
-
-**J9：复用检测 + WARN 日志 + Prometheus 计数器**
-
-> 需求 J9 字面：旧 token 被复用时记录 WARN 日志 + `refresh_token_reuse_total` 递增。
-> 步骤 3 之前"不引入 Prometheus 计数器"的描述与需求 J9 字面冲突，必须按需求实现计数器。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestRotateRefreshToken_ReuseIncrementsCounter`：mock TokenStore `IsTokenUsed=true` → 调 `RotateRefreshToken` → 验证 `refreshTokenReuseTotal`（`prometheus.Counter`）递增 1。`TestRotateRefreshToken_ReuseLogsWarn`：使用 `zap/observer` 测试 logger 验证 WARN 级别 + `user_id`/`token_id` 字段 |
-| 2 | 确认 FAIL（counter 字段未声明） | |
-| 3 | **GREEN** | `pkg/jwtx/metrics.go` 定义 `var refreshTokenReuseTotal = prometheus.NewCounter(prometheus.CounterOpts{Name: "refresh_token_reuse_total", Help: "..."})` + `init()` 注册到 `prometheus.DefaultRegisterer`。`RotateRefreshToken` 中检测到复用：`logger.L().Warn("refresh token reused", ...)` + `refreshTokenReuseTotal.Inc()` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): refresh token 复用检测 WARN + Prometheus 计数器` |
-
-**J10：异常阈值检测**
-
-> 需求：同一用户 5min 内 >3 次过期 token 尝试 → 吊销全部 refresh token + 告警。
->
-> **API 职责（设计修正，2026-06-23）**：
-> - `RecordExpiredAttempt` 由 `RotateRefreshToken` **内部调用**——复用检测是唯一知道"过期尝试"的地方，拆分出去调用方拿不到 userID，也容易忘记调。
-> - `RotateRefreshToken(store, detector, oldToken, secret)` —— `detector` 为 `nil` 时跳过异常检测（向后兼容）。
-> - 达到阈值时 `RotateRefreshToken` 内部调 `store.RevokeAll(userID)` + `logger.Error(...)`，返回 `ErrAnomalyDetected`。
-> - `RecordExpiredAttempt` 保留为 public 方法，供单元测试直接验证计数逻辑。
-> - 调用方只需检查 `err`：`ErrTokenReused` = 单次复用，`ErrAnomalyDetected` = 阈值突破已自动吊销。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestDetectAnomaly_BelowThreshold`：带 detector 调 `RotateRefreshToken` 3 次 → 每次返回 `ErrTokenReused`，`store.RevokeAll` 调用 0 次。`TestDetectAnomaly_ThresholdExceeded`：调 4 次 → 前 3 次返回 `ErrTokenReused`，第 4 次返回 `ErrAnomalyDetected`，`store.RevokeAll` 被调 1 次且参数为正确 userID，ERROR 日志存在。`TestDetectAnomaly_WindowSlides`：`WithClock` 注入假时钟，第 1 次调 → 推进 6min → 第 2 次调 → 返回 `ErrTokenReused`（窗口外，旧计数过期），再调 3 次触发 `ErrAnomalyDetected`。`TestDetectAnomaly_PerUser`：u1 第 4 次返回 `ErrAnomalyDetected` 时 u2 仍返回 `ErrTokenReused`（独立计数） |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `NewAnomalyDetector(window time.Duration, threshold int, opts ...DetectorOption) *AnomalyDetector`，支持 `WithClock(func() time.Time)` option。`RecordExpiredAttempt(userID string) bool`：维护 `map[userID][]time.Time`，清理过期条目后追加当前时间戳，`len > threshold` 时清空列表返回 `true`。`RotateRefreshToken` 新增 `detector *AnomalyDetector` 参数；复用分支内先调 `detector.RecordExpiredAttempt`，达阈值则 `store.RevokeAll` + ERROR 日志 + 返回 `ErrAnomalyDetected`；未达阈值走原有 WARN + 计数器 + `ErrTokenReused` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/jwtx): J10 异常阈值检测集成到 RotateRefreshToken 内部` |
-
-**已知限制（实施时标注）**：
-- `AnomalyDetector` 进程内计数，K8s 多副本部署下统计可能不准确（每副本独立计数，3 副本每副本 1 次 = 实际 3 次但每副本都 < 4）
-- MVP 接受此限制；后期可考虑 Redis 共享计数（`pkg/redis` + Lua 脚本原子 INCR + EXPIRE）
-- 此限制在 user-svc 集成时（4.1 U6 实施步骤）需在文档中标注
-
----
+**文件：** `pkg/jwtx/` (jwt.go + middleware.go + rotation.go + anomaly.go + metrics.go + 测试)。
 
 ### 3.6 pkg/grpcx — gRPC 拦截器
 
-> 为 order-svc 等 gRPC 调用方提供洋葱模型弹性拦截器链（Timeout → Retry → CircuitBreaker），确保各服务按 ganfanon.md §11.4 规范统一处理超时/重试/熔断。
+#### 讲解
 
-| 需求 | 实施要点 |
-|------|---------|
-| G1 TimeoutInterceptor | 默认 3s，关键操作 5s。无 deadline 时设置，有则取 `min(existing, configured)` |
-| G2 deadline 传播 | 嵌套调用取 `time.Until(deadline)` |
-| G3-G5 熔断器 | 连续 5 次瞬态失败 → 熔断 30s。Closed→Open→HalfOpen→Closed/Open。每下游独立实例 |
-| G6-G7 熔断计入 | 仅瞬态错误（Unavailable/DeadlineExceeded/ResourceExhausted/Aborted）；不计入 InvalidArgument/NotFound/PermissionDenied |
-| G8-G10 重试 | 最多 2 次，仅幂等操作，间隔 100ms，每次前检查 ctx |
-| G11 ChainUnaryClient | 洋葱模型组合：Timeout(外)→Retry(中)→CircuitBreaker(内) |
-| G12 WithRetryable | ctx 标记可重试 |
+**Why — 为什么需要统一 gRPC 拦截器**
 
-依赖：logger + errors（IsTransient 和 gRPC 错误映射）。
+order-svc 同步调用 4 个下游（payment/contract/coupon/product），contract-svc 调 ca-svc，user-svc 调 ca-svc，notify-svc 调 user-svc。如果每个调用方各自实现超时/重试/熔断，会出现配置分散、熔断器不隔离（一个下游故障拖垮所有调用）、重试策略不一致（非幂等支付被误重试）。
+
+`pkg/grpcx` 将弹性策略封装为可组合的 `UnaryClientInterceptor`，调用方一行 `ChainUnaryClient` 组合。各拦截器独立可测，洋葱模型约束组合顺序，防止配置错乱。
+
+**范围限定**：pkg/grpcx **仅提供 `UnaryClientInterceptor`**（调用方拦截器），不提供 `UnaryServerInterceptor`。被调方（如 order-svc 作为 server 被 gateway 调用）的超时/日志/鉴权由 OTel middleware 和 gRPC health 层处理，不在本模块范围内。
+
+**What — 产出什么**
+
+- `pkg/grpcx/timeout.go` — TimeoutInterceptor（G1-G2）
+- `pkg/grpcx/circuitbreaker.go` — CircuitBreaker 状态机 + 拦截器（G3-G7）
+- `pkg/grpcx/retry.go` — RetryInterceptor + WithRetryable（G8-G10, G12）
+- `pkg/grpcx/chain.go` — ChainUnaryClient 组合入口（G11）
+- `pkg/grpcx/metrics.go` — Prometheus 指标（熔断状态 + 重试计数）
+- 各文件对应测试
+
+**How — 设计原理**
+
+1. **洋葱模型**：`ChainUnaryClient(Timeout, Retry, CB)` → Timeout(外) → Retry(中) → CB(内)。外层超时先触发——单次调用 3s 内无响应即失败，不浪费重试次数；Retry 在中间层，每次重试都经过内层 CB 累计计数；CB 在内层，记录每次实际发出的 gRPC 调用的结果，仅瞬态错误累加失败计数器。
+
+2. **超时策略**：TimeoutInterceptor 在 ctx 无 deadline 时注入默认值（3s）；已有 deadline 时取 `min(remaining, defaultTimeout)`——若上游剩余时间大于默认值，收紧到默认值防止长超时穿透调用链；若上游剩余更短则透传（CLAUDE.md 规则："禁止各服务各自设固定超时"，`min()` 只是给上游 deadline 加安全上限，不是替换）。调用方通过传入更大的 `defaultTimeout`（如 5s）覆盖关键操作（支付/签章）。`context.WithTimeout` 返回的 `cancel` 必须 `defer cancel()` 防止 goroutine 泄漏。
+
+3. **熔断器**：每个下游独立 `CircuitBreaker` 实例（以 `WithService(name)` option 标识）。状态机 Closed → Open（连续 5 次瞬态失败）→ HalfOpen（冷却 30s 后放行 1 次探测，`inProbe atomic.Bool` 保证同一时刻仅 1 个并发请求作为探测，其余请求同 Open 处理直接拒绝）→ Closed（成功）/ Open（失败，重新计时）。连续计数非滑动窗口——与 ganfanon.md §11.4 一致。所有状态变更写 WARN 日志。`sync.Mutex` 保护并发访问（gRPC 客户端多 goroutine 并发调用拦截器）。
+
+**不使用熔断器的场景**：product-svc 按 gRPC 弹性汇总表不设熔断（仅超时），调用方应直接省略 CB 拦截器：`ChainUnaryClient(Timeout(3s), Retry(2))`。ca-svc 调用方（contract-svc/user-svc）使用 `propagated deadline` 而非固定超时，CB 仍适用但 TimeoutInterceptor 在 deadline 传播场景下退化为透传。各服务调用链弹性配置见 requirements.md §一 gRPC 弹性策略汇总表。
+
+4. **瞬态错误分类**：依赖 `pkg/apperr.IsTransient(err)` 统一判定。`Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 计入熔断；`InvalidArgument`/`NotFound`/`PermissionDenied` 不计入。`DeadlineExceeded` 在嵌套场景可能由上游超时传播引起（非本跳问题），但在本层无法区分来源，统一计入——上游超时也说明该路径耗时过长，熔断可减轻下游压力。
+
+   **C-8 修复（防熔断器传染）**：`ErrCircuitOpen` **不**映射到 gRPC `Unavailable`——否则上游服务的 CB 拦截器会把它识别为瞬态错误并计入自己的 failCount，导致下游熔断触发上游熔断（熔断器传染，ca-svc 熔断后 contract-svc/user-svc 自己的 CB 也会被错误打开）。**`ErrCircuitOpen` 保留为 sentinel error**，由调用方在 CB 拦截器内**直接传出不包装**。外层 CB 拦截器收到 `ErrCircuitOpen` 时通过 `errors.Is(err, ErrCircuitOpen)` 识别 → **不调 RecordFailure**（非本服务失败，是上游熔断信号）。同理 Retry 拦截器收到 `ErrCircuitOpen` 也应直接返回不重试（G5 步骤已实现）。
+
+   **`ErrCircuitOpen` 的 GRPCStatus 仍可返回 `Unavailable`**（作为对外暴露给非 grpcx 消费者的 gRPC code），但**对内（拦截器间传递）必须保持 sentinel error 原样**——这是 CB 拦截器"识别的依据"。
+
+5. **重试**：仅 `WithRetryable(ctx)` 标记的调用可重试。最多 2 次，间隔 100ms ± 50ms 随机抖动（防重试波峰），每次前检查 `ctx.Done()`。**重试前过滤错误**：`ErrCircuitOpen`（电路已断开，重试无意义）或非瞬态错误（`InvalidArgument`/`NotFound`/`PermissionDenied`，调用方错误重试同样错误）直接返回不重试。重试耗尽（2 次均失败）记录 WARN 日志含 `service`/`method`/`error` 字段。调用方负责区分幂等/非幂等：只读操作（ValidateCoupon、VerifySignature、GetProduct）标记 retryable；非幂等写操作（支付、核销、证书签发/吊销）不标记——超时后通过幂等键查询结果。
+
+6. **可观测性**：`grpc_circuit_breaker_state` gauge（按 service/state）供 Grafana 告警熔断状态；`grpc_retry_attempts_total` counter（按 service/method）跟踪重试频率。均注册到 `prometheus.DefaultRegisterer`。
+
+---
+
+#### 实施步骤
+
+**G1：TimeoutInterceptor + deadline 传播**（需求 G1+G2）
+
+> 需求 G1：`TimeoutInterceptor(defaultTimeout time.Duration) grpc.UnaryClientInterceptor` — 默认 3s，关键操作 5s。
+> 需求 G2：ctx 已有 deadline 取 `min(remaining, defaultTimeout)`；`context.WithTimeout` 返回的 cancel 必须 defer 调用。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestTimeoutInterceptor_NoDeadline`：`context.Background()` → 拦截器注入 3s deadline。`TestTimeoutInterceptor_ExistingShorterDeadline`：ctx 已有 1s deadline → 保持 1s（min(1s, 3s)=1s）。`TestTimeoutInterceptor_ExistingLongerDeadline`：ctx 已有 10s deadline → 收紧到 3s（min(10s, 3s)=3s）。`TestTimeoutInterceptor_AlreadyExpired`：已过期 ctx → 返回 `DeadlineExceeded` 不 panic。`TestTimeoutInterceptor_CancelCalled`：验证 `context.WithTimeout` 返回的 cancel 被 defer 调用（用 spy context 或检查 goroutine leak）
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | `TimeoutInterceptor(defaultTimeout)` → `d, ok := ctx.Deadline()` → !ok: `ctx, cancel := context.WithTimeout(ctx, defaultTimeout); defer cancel()` → `invoker`；ok: `remaining := time.Until(d)`，`if remaining > defaultTimeout` → `ctx, cancel := context.WithTimeout(ctx, defaultTimeout); defer cancel()` → `invoker`；否则直接透传 `invoker(ctx, ...)`（`remaining <= defaultTimeout`，不做二次包装） |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): TimeoutInterceptor + deadline 传播（min 语义）` |
+
+**G2：CircuitBreaker 状态机**（需求 G3+G4）
+
+> 需求 G3：`NewCircuitBreaker(failThreshold, openDuration)` — 连续 5 次失败 → 熔断 30s。
+> 需求 G4：Closed → (连续 5 次失败) → Open → (30s 冷却) → HalfOpen → (1 次探测成功) → Closed / (探测失败) → Open。HalfOpen 状态通过 `inProbe atomic.Bool` 保证同时仅 1 个请求作为探测，其余请求直接拒绝（同 Open）。提供 `Reset()` 方法手动强制恢复 Closed。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestCircuitBreaker_ClosedToOpen`：`NewCircuitBreaker(3, 100ms)`，记录 3 次失败 → Open。`TestCircuitBreaker_OpenToHalfOpen`：等待冷却后 `Allow()` 返回 true 且状态→HalfOpen。`TestCircuitBreaker_HalfOpenToClosed`：HalfOpen 时 `RecordSuccess()` → Closed。`TestCircuitBreaker_HalfOpenToOpen`：HalfOpen 时 `RecordFailure()` → 立即回 Open。`TestCircuitBreaker_HalfOpenOnlyOneProbe`：HalfOpen 状态下第 1 个 `Allow()` 返回 true，第 2 个并发 `Allow()` 返回 false。`TestCircuitBreaker_Reset`：Open 下调 `Reset()` → Closed + failCount=0 + inProbe=false。`TestErrCircuitOpen_GRPCStatus`：`status.Convert(ErrCircuitOpen).Code()` → `codes.Unavailable`。`TestErrCircuitOpen_IsSentinel`：`errors.Is(someErr, ErrCircuitOpen)` 对包装后的 ErrCircuitOpen 返回 true。`TestCircuitBreaker_Concurrent`：10 goroutine 并发调 `Allow` + `RecordFailure` → 无 data race。**`TestCircuitBreaker_HalfOpenProbeFailure`**：HalfOpen 探测期间 invoker 因 ctx cancel 返回 `context.Canceled` → 拦截器调 `RecordFailure()` → 状态回 Open（探测失败必须被捕获，否则熔断器卡在 HalfOpen） |
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | `CircuitBreaker` 结构体：`state`/`failCount`/`failThreshold`/`openDuration`/`openedAt`/`inProbe atomic.Bool`/`mu sync.Mutex`。`Allow() bool` — Open 且未到冷却 → false；Open 且冷却到 + `inProbe.CompareAndSwap(false, true)` 成功 → HalfOpen + true；Open 且冷却到但 CAS 失败（已有探测进行中）→ false；HalfOpen 且 `inProbe` 已设置（探测中）→ false；Closed / 无竞争 HalfOpen → true。**`Allow()` 只返回 bool，不返回 error**——`ErrCircuitOpen` 由调用方（G3 拦截器或调用方自身的重试逻辑）构造。`RecordSuccess()`：Closed 时重置 `failCount=0`；HalfOpen 时 → Closed + `inProbe.Store(false)` + WARN 日志（"circuit breaker closed"）。`RecordFailure()`：Closed 时递增 failCount，达阈值 → Open + `openedAt=now` + WARN 日志；HalfOpen 时 → Open + `inProbe.Store(false)` + WARN 日志（探测失败回 Open，包括 ctx cancel 场景）。`Reset()`：`mu.Lock()` → `state=Closed; failCount=0; inProbe.Store(false)` → INFO 日志（运维手动恢复）。**`RecordNonTransientFailure()`**：`mu.Lock()` → if `state==HalfOpen` → 视为探测失败 → 同 `RecordFailure()` 的 HalfOpen 分支；否则 noop（Closed 时不增 failCount，Open 时已被拒）。所有方法加锁保护。同文件定义 `var ErrCircuitOpen` sentinel error，实现 `GRPCStatus() *status.Status` 方法返回 `codes.Unavailable`（仅供**对外** gRPC 响应；**拦截器内部传递保持原样**，由 G3 防传染逻辑识别） |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): CircuitBreaker 状态机（HalfOpen 单探测 + Reset）` |
+
+**G3：CircuitBreakerInterceptor + 瞬态错误分类**（需求 G6+G7+C-8 防传染）
+
+> 需求 G6：仅瞬态错误计入熔断计数。
+> 需求 G7：InvalidArgument/NotFound/PermissionDenied 不计入。
+> C-8 修复：ErrCircuitOpen 不触发外层 CB RecordFailure（防熔断器传染）。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestCBInterceptor_RecordsTransient`：表驱动——invoker 返回 `Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 各 1 次 → cb 失败计数递增（验证 `RecordFailure` 被调）。`TestCBInterceptor_IgnoresCallerError`：表驱动——invoker 返回 `InvalidArgument`/`NotFound`/`PermissionDenied` 各 1 次 → cb 失败计数**不变**（验证 `RecordNonTransientFailure` 被调——`failCount` 不增不减，**不重置**避免被持续 4xx 清零）。`TestCBInterceptor_OpenCircuit`：cb 已 Open → invoker **不被调用**，返回 `ErrCircuitOpen`（不包装为 gRPC `Unavailable`，保留 sentinel error 供外层 CB 识别——C-8 防传染）。`TestCBInterceptor_NoCBPropagation`：模拟嵌套 CB（外层 A + 内层 B），B 熔断时返回 `ErrCircuitOpen` → A 拦截器收到该 err → **不调 RecordFailure**（`errors.Is(err, ErrCircuitOpen)` 识别） |
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | `CircuitBreakerInterceptor(cb)` → `cb.Allow()` false → **直接返回 `ErrCircuitOpen`**（不调 `status.Error` 包装）。true → `invoker` → `errors.Is(err, ErrCircuitOpen)` true → 直接返回 err（不 RecordFailure）→ 否则 `pkg/errors.IsTransient(err)` → true 时 `cb.RecordFailure()`，false 时 **`cb.RecordNonTransientFailure()`**（C-3 修复：保持 failCount 不变，不重置，避免攻击者持续 4xx 清零） |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): CircuitBreakerInterceptor + 瞬态错误分类（防 4xx 清零 + 防熔断传染）` |
+
+**G2 步骤 3 增补**：CircuitBreaker 结构体增加 `RecordNonTransientFailure()` 方法，**保持 failCount 不变**（与 `RecordFailure` 区分语义——后者递增，前者仅记录但不触发熔断）。
+
+**G4：每下游独立实例 + 状态日志**（需求 G5）
+
+> 需求 G5：每个下游独立熔断器实例，互不影响。状态变更写 WARN 日志含 service 标识。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestCB_PerServiceIsolation`：两个 CB 实例（payment-svc/coupon-svc），payment 熔断后 coupon 仍放行。`TestCB_StateChangeLogs`：zap/observer 验证 Closed→Open WARN 日志含 `"service":"payment-svc"` |
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | CB 构造函数接收 service name。状态变更处：`logger.L().Warn("circuit breaker opened", zap.String("service", cb.service))`。HalfOpen→Closed 和 HalfOpen→Open 同样 WARN |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): 每下游独立熔断器 + 状态变更日志` |
+
+**G5：WithRetryable + RetryInterceptor**（需求 G8+G9+G10+G12）
+
+> 需求 G8：`RetryInterceptor(maxRetries)` — 最多 2 次重试，仅幂等操作。
+> 需求 G9：支付/核销不重试；超时后通过幂等键查询结果（调用方控制，不标记 WithRetryable 即可）。
+> 需求 G10：重试间隔 100ms ± 50ms 随机抖动（防 thundering herd），每次前检查 ctx。
+> 需求 G12：`WithRetryable(ctx)` 标记可重试；未标记的调用不被重试。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestWithRetryable`：`WithRetryable(ctx)` → `IsRetryable(ctx) == true`。`TestRetryInterceptor_RetriesOnTransient`：标记 retryable + invoker 前 2 次返回 `Unavailable`、第 3 次成功 → invoker 被调 3 次。`TestRetryInterceptor_SkipsCircuitOpen`：标记 retryable + invoker 返回 `ErrCircuitOpen` → 直接返回错误，重试 0 次。`TestRetryInterceptor_SkipsCallerError`：标记 retryable + invoker 返回 `InvalidArgument` → 直接返回错误，重试 0 次。`TestRetryInterceptor_NoRetryWithoutMarker`：未标记 retryable → invoker 失败仅 1 次。`TestRetryInterceptor_CtxCancelled`：标记 retryable 但 ctx 在重试间隔中 cancel → 不再重试。`TestRetryInterceptor_ExhaustionLogs`：标记 retryable + invoker 持续返回 `Unavailable` → 重试 2 次后返回错误 + zap/observer 验证 WARN 日志含 `service`/`method` 字段 |
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | `type retryableKey struct{}` → `WithRetryable`/`IsRetryable`。`RetryInterceptor(maxRetries)` → invoker → 失败时先检查：`errors.Is(err, ErrCircuitOpen)` 或 `!pkg/errors.IsTransient(err)` → 直接返回不重试。`IsRetryable(ctx)` + 未达上限 → `jitter := time.Duration(50+rand.Intn(101)) * time.Millisecond` → `time.Sleep(jitter)` → `ctx.Done()` 检查 → 重试。重试耗尽后 `logger.L().Warn("retry exhausted", zap.String("service", service), zap.String("method", method), zap.Error(lastErr))` |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): WithRetryable + RetryInterceptor（错误过滤 + 抖动 + 耗尽日志）` |
+
+**G6：ChainUnaryClient 洋葱组合**（需求 G11）
+
+> 需求 G11：`ChainUnaryClient(interceptors ...) grpc.UnaryClientInterceptor` — 按传入顺序外→内包裹。典型：`ChainUnaryClient(Timeout(3s), Retry(2), CB(cb))`。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestChainUnaryClient_Order`：spy interceptor 数组，验证外层先于内层执行（Timeout 先于 Retry 先于 CB）。`TestChainUnaryClient_Integration`：组合真实 Timeout+Retry+CB → 模拟失败场景 → 验证重试次数和熔断计数正确递增 |
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | `ChainUnaryClient(interceptors ...)` → 从右向左 reduce：最右包裹 invoker，依次向左包裹，返回最外层拦截器。执行时顺序为 `interceptors[0](interceptors[1](...(invoker)))` |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): ChainUnaryClient 洋葱组合` |
+
+**G7：Prometheus 指标（C-13 补全）**
+
+> 需求：`grpc_circuit_breaker_state` gauge（按 service/state 标签） + `grpc_retry_attempts_total` counter（按 service/method 标签）。What-产出段已声明 `pkg/grpcx/metrics.go`，但 G1-G6 实施步骤遗漏——本步骤补齐。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | `TestMetrics_CBStateGaugeOnTransition`：CB Closed→Open 后 `testutil.ToFloat64(circuitBreakerStateGauge.WithLabelValues("payment-svc","open"))` = 1；`TestMetrics_RetryAttemptsCounter`：RetryInterceptor 第 1 次重试后 `testutil.ToFloat64(retryAttemptsTotal.WithLabelValues("payment-svc","Pay"))` 递增 1 |
+| 2 | 确认 FAIL | |
+| 3 | **GREEN** | `pkg/grpcx/metrics.go` 定义：`circuitBreakerStateGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "grpc_circuit_breaker_state", Help: "..."}, []string{"service","state"})` + `retryAttemptsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "grpc_retry_attempts_total", Help: "..."}, []string{"service","method"})` + `init()` 注册到 `prometheus.DefaultRegisterer`。`CircuitBreaker.Allow()` 状态转换（Closed→Open、HalfOpen→Closed/Open）处调 `circuitBreakerStateGauge.WithLabelValues(service, state.String()).Set(1)` + 旧状态 `.Set(0)`。`RetryInterceptor` 重试循环内每次重试 `retryAttemptsTotal.WithLabelValues(service, method).Inc()` |
+| 4 | 确认 PASS | |
+| 5 | commit | `feat(pkg/grpcx): Prometheus 指标（CB 状态 gauge + 重试 counter）` |
+
+依赖：
+- `pkg/errors`（`IsTransient(err)` — 瞬态错误判定，供 CB 和 Retry 拦截器使用）
+- `pkg/logger`（状态变更 WARN/INFO 日志、重试耗尽 WARN 日志）
+- `github.com/prometheus/client_golang`（Prometheus 指标注册与导出）
+- `google.golang.org/grpc`（拦截器类型定义、`status`/`codes` 包）
+
+与 health/db 可并行开发。G1 和 G2-G4 可并行；G5 建议在 G1 之后（重试需超时上下文）；G6 在所有拦截器完成后组合；G7 可与 G3/G5 并行。
+
+**调用方连接管理约束已分散到各服务需求章节**（4.1 user-svc / 4.6 contract-svc / 4.9 order-svc / 4.10 notify-svc / 五 Gateway），各服务实施时按各自下游服务列表建立独立连接。3.6 章节仅提供 `pkg/grpcx` 拦截器库本身，不再集中描述。
 
 ---
 
@@ -749,6 +415,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 | U1 | 数据库迁移：users / roles / user_roles / supplier_tags / regions / outbox 表 | GC24 |
 | U2 | 注册：邮箱 OTP 验证码，区域选择（引用 product-svc PR13 固定区域种子数据存入 `region_id`），bcrypt 密码哈希，默认角色分配 | GC6, GC7 |
 | U3 | 销售分配：可选填销售工号→直接绑定，未填→自动分配引擎 | GC8 |
+| U0 | gRPC 调用方初始化（pkg/grpcx）：`main` 中为 ca-svc 创建独立长连接 `*grpc.ClientConn`（`defer Close()`），拦截器链 `ChainUnaryClient(Timeout(3s), CB(ca-svc))`——签发/吊销不重试（非幂等） | §3.6 |
 | U4 | 注册调 ca-svc gRPC `IssueCertificate` → 成功存 cert_id → 失败 Saga 补偿 `RevokeCertificate` | GC8, §2.1 gRPC 弹性 |
 | U5 | 登录：邮箱+密码 → access token(15min) + refresh token(7d) | GC6 |
 | U6 | Token 刷新 `POST /api/v1/auth/refresh` + rotation + 复用检测 + 异常吊销 | GC6, J8-J10 |
@@ -767,7 +434,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 | U19 | 供应商管理 REST：列表(搜索/筛选，含能力标签)+详情 | GC23 |
 | U20 | 供应商账号创建 REST：管理员创建(邮箱+密码+supplier 角色) | GC8 |
 
-**实施顺序建议：** U1 → U5/U6（认证基础）→ U2/U4（注册+CA 集成）→ U3/U8（销售分配）→ U7（RBAC）→ U9/U15（供应商标签）→ U10/U14（gRPC）→ U12（Kafka Outbox）→ REST API(U16-U20) → U11（审计日志收尾）。
+**实施顺序建议：** U1 → U5/U6（认证基础）→ U0（gRPC client 初始化）→ U2/U4（注册+CA 集成）→ U3/U8（销售分配）→ U7（RBAC）→ U9/U15（供应商标签）→ U10/U14（gRPC）→ U12（Kafka Outbox）→ REST API(U16-U20) → U11（审计日志收尾）。
 
 ---
 
@@ -868,6 +535,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 |------|------|-------------|
 | CT1 | 数据库迁移：contracts / signatures 表 | GC24 |
 | CT2 | gRPC `RenderContract` — 无状态 HTML 渲染(非 PDF)，接收 order-svc 传入全部数据不回查 | — |
+| CT0 | gRPC 调用方初始化（pkg/grpcx）：`main` 中为 ca-svc 创建独立长连接 `*grpc.ClientConn`（`defer Close()`），拦截器链 `ChainUnaryClient(Timeout(propagated), CB(ca-svc))`——VerifySignature 可重试（只读），IssueCertificate/RevokeCertificate 不重试 | §3.6 |
 | CT3 | gRPC `CoordinateSignature` — 接收 cert_id/document_hash/signature → 调 ca-svc `VerifySignature` 验签 | GC8, §2.1 gRPC 弹性 |
 | CT4 | 签名数据存储：时间戳 + IP | — |
 | CT5 | 合同状态机：draft → generated → signed → voided | — |
@@ -876,7 +544,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 | CT8 | 签章重试幂等：以 `order_id` 去重，同一订单重复签章返回已有数据 | — |
 | CT9 | Kafka(直接)：合同已生成(#5,含合同链接)/合同已签章(#6) → notify-svc | GC18, GC19 |
 
-**实施顺序建议：** CT1 → CT5(状态机) → CT2(RenderContract) → CT3(CoordinateSignature，含 ca-svc 集成) → CT8(幂等) → CT4(签名存储) → CT6(VoidContract) → CT9(Kafka) → CT7(审计)。
+**实施顺序建议：** CT1 → CT0(gRPC client 初始化) → CT5(状态机) → CT2(RenderContract) → CT3(CoordinateSignature，含 ca-svc 集成) → CT8(幂等) → CT4(签名存储) → CT6(VoidContract) → CT9(Kafka) → CT7(审计)。
 
 **关键约束：** 不生成 PDF(浏览器端完成)。超时传播：order 设 3s → contract 取 `time.Until(deadline)` 调 ca-svc。
 
@@ -933,6 +601,12 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 ### 4.9 order-svc — 订单编排
 
 > **最核心服务。** 询盘/报价、12 状态订单状态机、AND 门编排(同步 gRPC 调 payment+coupon+contract+product)、履约流程(生产/质检/出货/尾款)、Kafka Outbox 发布+processed_events 消费。MySQL(order_db)。
+
+**gRPC 调用方初始化（O0）**
+
+| 编号 | 要点 | 关联约束 |
+|------|------|--------|
+| O0 | `main` 中为 4 个下游分别创建独立长连接（payment/contract/coupon/product，各 `defer Close()`）。拦截器链按 §一 弹性汇总表：payment `Timeout(5s)+CB`；contract `Timeout(3s)+CB+Retry(RenderContract only)`；coupon `Timeout(3s)+CB+Retry(ValidateCoupon only)`；product `Timeout(3s)+Retry(2)`（无 CB） | §3.6 |
 
 **数据库迁移（O1）**
 
@@ -997,7 +671,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 | EV8 | 定时扫描 SOURCING 超 24h 未推进→`order_stuck_total`+告警 | — |
 | EV9 | 审计日志：事件消费成功/失败、死信、卡单检测 | L14-L17 |
 
-**实施顺序建议：** O1(迁移+乐观锁) → OR1(状态机) → 询盘 INQ1-INQ12 → 下单 OR2-OR6 → AND 门 OR4/OR13 → 取消 OR7-OR8 → Kafka 事件 OR6/EV6-EV7(Outbox) → 履约 FF1-FF11 → 事件消费 EV1-EV5 → 扫描 EV8 → REST API OR11/INQ11/FF10 → gRPC OR10 → 审计 OR12/EV9。
+**实施顺序建议：** O1(迁移+乐观锁) → OR1(状态机) → 询盘 INQ1-INQ12 → O0(gRPC client 初始化) → 下单 OR2-OR6 → AND 门 OR4/OR13 → 取消 OR7-OR8 → Kafka 事件 OR6/EV6-EV7(Outbox) → 履约 FF1-FF11 → 事件消费 EV1-EV5 → 扫描 EV8 → REST API OR11/INQ11/FF10 → gRPC OR10 → 审计 OR12/EV9。
 
 ---
 
@@ -1012,6 +686,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 | N1-N2 | WebSocket 端点 `GET /ws/chat?token=<JWT>`，握手 JWT 验证(pkg/jwtx 对称密钥) | J11 |
 | N3 | 客户-销售一对一聊天：基于 sales_id 路由 | — |
 | N4 | Redis Pub/Sub 多副本路由底板：全局频道+本地连接表检查 | GC17 |
+| N0 | gRPC 调用方初始化（pkg/grpcx）：`main` 中为 user-svc 创建独立长连接 `*grpc.ClientConn`（`defer Close()`），拦截器链 `ChainUnaryClient(Timeout(3s), CB(user-svc), Retry(GetUser/GetSalesList))` | §3.6 |
 | N5 | 用户-销售映射：连接时 gRPC 调 user-svc 查询 sales_id，缓存到连接上下文(仅连接时查询一次) | §2.1 gRPC 弹性 |
 | N6 | 供应商 WebSocket：同 JWT 认证，按 `role=supplier` 区分路由 | J11 |
 
@@ -1031,7 +706,7 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 | N18 | 不反向查询其他服务——`target_user_ids` 由发布方解析完成 | GC18 |
 | N19-N20 | SMTP 邮件发送：支持附件，失败重试+死信+审计日志(不阻塞主流程) | — |
 
-**实施顺序建议：** N16-N17(MongoDB 初始化) → N1-N6(WebSocket 核心+认证+路由) → N7-N11(生命周期管理) → N12(事件消费框架) → N13-N15(路由规则) → N19-N20(邮件)。
+**实施顺序建议：** N16-N17(MongoDB 初始化) → N0(gRPC client 初始化) → N1-N6(WebSocket 核心+认证+路由) → N7-N11(生命周期管理) → N12(事件消费框架) → N13-N15(路由规则) → N19-N20(邮件)。
 
 **关键约束：** 纯消费方，不发布 Kafka 事件。MongoDB 含 processed_events(event_id 唯一索引，GC16)。Redis 仅 Pub/Sub 路由不存业务数据。
 

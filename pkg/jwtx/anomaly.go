@@ -50,6 +50,9 @@ func NewAnomalyDetector(window time.Duration, threshold int, opts ...DetectorOpt
 //
 // When the threshold is exceeded, the user's timestamp list is cleared to avoid
 // repeated alerts for the same burst.
+//
+// 内存模型：每用户最多保留 threshold 个时间戳；触发阈值或从未再来的用户的 map entry
+// 大小有界（~100B），1M 历史用户约 100MB 上限。属预期内存使用，非泄漏。
 func (d *AnomalyDetector) RecordExpiredAttempt(userID string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

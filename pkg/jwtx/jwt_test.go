@@ -2,6 +2,7 @@
 package jwtx_test
 
 import (
+	"encoding/base64"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestGenerateAccessToken(t *testing.T) {
 		{"valid", "user123", "customer", "test_secret", true},
 		{"emptyUserID", "", "customer", "test_secret", true},
 		{"emptyRole", "user123", "", "test_secret", true},
-		{"emptySecret", "user123", "customer", "", true},
+		{"emptySecret", "user123", "customer", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -42,7 +43,6 @@ func TestGenerateAccessToken(t *testing.T) {
 			assert.Equal(t, tt.userID, claims.UserID)
 			assert.Equal(t, tt.role, claims.Role)
 			assert.Equal(t, "access", claims.TokenType)
-			assert.NotEmpty(t, claims.TokenID)
 			assert.NotEmpty(t, claims.ID)
 			assert.Equal(t, "ceramic-trade", claims.Issuer)
 			assert.WithinDuration(t, time.Now(), claims.IssuedAt.Time, time.Second)
@@ -85,11 +85,29 @@ func TestValidateAccessToken(t *testing.T) {
 	}
 }
 
+// TestValidateAccessToken_RejectsNoneAlgorithm 验证 D-17 修复：
+// 即使攻击者手工构造 alg=none 的 token，validator 必须拒绝（防 algorithm confusion 攻击）。
+func TestValidateAccessToken_RejectsNoneAlgorithm(t *testing.T) {
+	// 手工构造 alg=none 的 token（无签名段，标准 jwt.io 格式）
+	// header: {"alg":"none","typ":"JWT"} → base64url
+	// claims: {"user_id":"attacker","role":"admin","exp":<future>,"token_type":"access"}
+	// signature: 空
+	const noneHeader = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0" // {"alg":"none","typ":"JWT"}
+	// payload 包含未来过期时间和 access type
+	payload := `{"user_id":"attacker","role":"admin","exp":4070908800,"token_type":"access","user_id":"attacker","role":"admin","token_id":"x","iss":"ceramic-trade"}`
+	encodedPayload := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	maliciousToken := noneHeader + "." + encodedPayload + "."
+
+	_, err := jwtx.ValidateAccessToken(maliciousToken, "any_secret")
+	require.Error(t, err, "alg=none token must be rejected")
+	assert.Contains(t, err.Error(), "signing method",
+		"error should mention signing method rejection, got: %v", err)
+}
+
 func GenerateExpiredToken(secret, tokenType string) string {
 	claims := jwtx.CustomClaims{
 		UserID:    "expired_user",
 		Role:      "customer",
-		TokenID:   "expired_token_id",
 		TokenType: tokenType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-1 * time.Second)),
@@ -114,7 +132,7 @@ func TestGenerateRefreshToken(t *testing.T) {
 		{"valid", "user123", "customer", "test_secret", true},
 		{"emptyUserID", "", "customer", "test_secret", true},
 		{"emptyRole", "user123", "", "test_secret", true},
-		{"emptySecret", "user123", "customer", "", true},
+		{"emptySecret", "user123", "customer", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,7 +152,7 @@ func TestGenerateRefreshToken(t *testing.T) {
 			assert.Equal(t, tt.userID, claims.UserID)
 			assert.Equal(t, tt.role, claims.Role)
 			assert.Equal(t, "refresh", claims.TokenType)
-			assert.NotEmpty(t, claims.TokenID)
+			assert.NotEmpty(t, claims.ID)
 			assert.WithinDuration(t, time.Now().Add(7*24*time.Hour), claims.ExpiresAt.Time, time.Second)
 		})
 	}
@@ -173,5 +191,3 @@ func TestValidateRefreshToken(t *testing.T) {
 		})
 	}
 }
-
-

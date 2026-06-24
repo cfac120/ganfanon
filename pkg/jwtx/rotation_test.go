@@ -3,6 +3,7 @@ package jwtx_test
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/logger"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,25 +21,112 @@ type TestTokenStore struct {
 	markedIDs      []string
 	usedIDs        map[string]bool
 	revokedUserIDs []string
+
+	// Optional error injection for testing store error paths.
+	markUsedErr  error
+	isUsedErr    error
+	revokeAllErr error
 }
 
-func (t *TestTokenStore) MarkUsed(tokenID string) {
+func (t *TestTokenStore) MarkUsed(tokenID string) error {
+	if t.markUsedErr != nil {
+		return t.markUsedErr
+	}
 	t.markedIDs = append(t.markedIDs, tokenID)
 	if t.usedIDs == nil {
 		t.usedIDs = map[string]bool{}
 	}
 	t.usedIDs[tokenID] = true
+	return nil
 }
 
-func (t *TestTokenStore) IsTokenUsed(tokenID string) bool {
-	return t.usedIDs[tokenID]
+func (t *TestTokenStore) IsTokenUsed(tokenID string) (bool, error) {
+	if t.isUsedErr != nil {
+		return false, t.isUsedErr
+	}
+	return t.usedIDs[tokenID], nil
 }
 
-func (t *TestTokenStore) RevokeAll(userID string) {
+func (t *TestTokenStore) RevokeAll(userID string) error {
+	if t.revokeAllErr != nil {
+		return t.revokeAllErr
+	}
 	t.revokedUserIDs = append(t.revokedUserIDs, userID)
+	return nil
 }
 
-// --- J8: Happy path & basic reuse tests ---
+// --- Store error path tests (D-5 fix verification) ---
+
+// TestRotateRefreshToken_MarkUsedError 验证 D-5：MarkUsed 失败时 rotation 终止，
+// 不签发新 token（避免安全漏洞：旧 token 仍可继续 rotation）。
+func TestRotateRefreshToken_MarkUsedError(t *testing.T) {
+	logger.Reset()
+	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	defer cleanup()
+
+	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
+	require.NoError(t, err)
+
+	mockStore := &TestTokenStore{
+		markedIDs:   []string{},
+		usedIDs:     map[string]bool{}, // token 未被标记为已用
+		markUsedErr: errors.New("redis connection refused"),
+	}
+
+	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
+	require.Error(t, err, "MarkUsed 失败必须返回 error")
+	assert.Contains(t, err.Error(), "mark token used failed")
+	assert.Empty(t, newAccess, "MarkUsed 失败时不应签发 access token")
+	assert.Empty(t, newRefresh, "MarkUsed 失败时不应签发 refresh token")
+	assert.Empty(t, mockStore.markedIDs, "失败的 MarkUsed 不应修改 store")
+}
+
+// TestRotateRefreshToken_RevokeAllError 验证 D-5：异常处理路径中 RevokeAll 失败时返回 error。
+func TestRotateRefreshToken_RevokeAllError(t *testing.T) {
+	logger.Reset()
+	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	defer cleanup()
+
+	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)
+	store, token, _, err := generateUsedToken(t)
+	require.NoError(t, err)
+	store.revokeAllErr = errors.New("redis revoke failed")
+
+	// 前 3 次：ErrTokenReused
+	for range 3 {
+		_, _, err = jwtx.RotateRefreshToken(store, detector, token, "test_secret")
+		assert.ErrorIs(t, err, jwtx.ErrTokenReused)
+	}
+
+	// 第 4 次：触发阈值 → RevokeAll 失败 → 返回 error（不返回 ErrAnomalyDetected）
+	_, _, err = jwtx.RotateRefreshToken(store, detector, token, "test_secret")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "revoke all failed")
+}
+
+// TestRotateRefreshToken_IsTokenUsedFailClosed 验证 D-5：IsTokenUsed 失败时按"已使用"处理
+// （fail-closed 策略），避免在 store 不可用时签发新 token。
+func TestRotateRefreshToken_IsTokenUsedFailClosed(t *testing.T) {
+	logger.Reset()
+	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	defer cleanup()
+
+	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
+	require.NoError(t, err)
+
+	mockStore := &TestTokenStore{
+		markedIDs: []string{},
+		usedIDs:   map[string]bool{},
+		isUsedErr: errors.New("redis timeout"),
+	}
+
+	// store 不可用时，rotation 走 reuse detection 路径（fail-closed）
+	// 不会签发新 token（因为未传 detector，所以返回 ErrTokenReused 而非 ErrAnomalyDetected）
+	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
+	assert.ErrorIs(t, err, jwtx.ErrTokenReused)
+	assert.Empty(t, newAccess)
+	assert.Empty(t, newRefresh)
+}
 
 func TestRotateRefreshToken_HappyPath(t *testing.T) {
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -49,8 +138,9 @@ func TestRotateRefreshToken_HappyPath(t *testing.T) {
 
 	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
 	require.NoError(t, err)
-	assert.Contains(t, mockStore.markedIDs, oldClaims.TokenID)
-	assert.True(t, mockStore.IsTokenUsed(oldClaims.TokenID))
+	assert.Contains(t, mockStore.markedIDs, oldClaims.ID)
+	used, _ := mockStore.IsTokenUsed(oldClaims.ID)
+	assert.True(t, used)
 
 	_, err = jwtx.ValidateRefreshToken(newRefresh, "test_secret")
 	require.NoError(t, err)
@@ -59,7 +149,7 @@ func TestRotateRefreshToken_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, oldClaims.UserID, newClaims.UserID)
 	assert.Equal(t, oldClaims.Role, newClaims.Role)
-	assert.NotEqual(t, oldClaims.TokenID, newClaims.TokenID)
+	assert.NotEqual(t, oldClaims.ID, newClaims.ID)
 }
 
 func TestRotateRefreshToken_TokenAlreadyUsed(t *testing.T) {
@@ -73,7 +163,7 @@ func TestRotateRefreshToken_TokenAlreadyUsed(t *testing.T) {
 	oldClaims, err := jwtx.ValidateRefreshToken(old, "test_secret")
 	require.NoError(t, err)
 	usedID := make(map[string]bool)
-	usedID[oldClaims.TokenID] = true
+	usedID[oldClaims.ID] = true
 	mockStore := &TestTokenStore{markedIDs: []string{}, usedIDs: usedID}
 
 	// Without detector → ErrTokenReused.
@@ -97,14 +187,14 @@ func TestRotateRefreshToken_ReuseIncrementsCounter(t *testing.T) {
 	oldClaims, err := jwtx.ValidateRefreshToken(old, "test_secret")
 	require.NoError(t, err)
 	usedID := make(map[string]bool)
-	usedID[oldClaims.TokenID] = true
+	usedID[oldClaims.ID] = true
 	mockStore := &TestTokenStore{markedIDs: []string{}, usedIDs: usedID}
 
-	initial := jwtx.RefreshTokenReuseTotal()
+	initial := testutil.ToFloat64(jwtx.RefreshTokenReuseTotal)
 
 	_, _, err = jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
 	assert.ErrorIs(t, err, jwtx.ErrTokenReused)
-	assert.Equal(t, initial+1, jwtx.RefreshTokenReuseTotal())
+	assert.Equal(t, initial+1, testutil.ToFloat64(jwtx.RefreshTokenReuseTotal))
 }
 
 func TestRotateRefreshToken_ReuseLogsWarn(t *testing.T) {
@@ -119,7 +209,7 @@ func TestRotateRefreshToken_ReuseLogsWarn(t *testing.T) {
 	oldClaims, err := jwtx.ValidateRefreshToken(old, "test_secret")
 	require.NoError(t, err)
 	usedID := make(map[string]bool)
-	usedID[oldClaims.TokenID] = true
+	usedID[oldClaims.ID] = true
 	mockStore := &TestTokenStore{markedIDs: []string{}, usedIDs: usedID}
 
 	_, _, err = jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
@@ -142,7 +232,7 @@ func TestRotateRefreshToken_ReuseLogsWarn(t *testing.T) {
 			}
 			if m["level"] == "warn" &&
 				m["user_id"] == "test_user" &&
-				m["token_id"] == oldClaims.TokenID {
+				m["token_id"] == oldClaims.ID {
 				found = true
 			}
 		}
@@ -305,7 +395,7 @@ func generateUsedTokenWithUser(t *testing.T, userID string) (*TestTokenStore, st
 		return nil, "", nil, err
 	}
 	usedID := make(map[string]bool)
-	usedID[oldClaims.TokenID] = true
+	usedID[oldClaims.ID] = true
 	mockStore := &TestTokenStore{markedIDs: []string{}, usedIDs: usedID}
 	return mockStore, old, oldClaims, nil
 }

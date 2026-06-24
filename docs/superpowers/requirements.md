@@ -252,7 +252,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | G7 | 不计入：InvalidArgument/NotFound/PermissionDenied |
 | G8 | `RetryInterceptor(maxRetries)` — 最多 2 次重试，仅幂等操作 |
 | G9 | 支付/核销不重试；超时后通过幂等键查询结果 |
-| G10 | 重试间隔 100ms 固定，每次前检查 ctx |
+| G10 | 重试间隔 100ms ± 50ms 随机抖动（防 thundering herd），每次前检查 ctx |
 | G11 | `ChainUnaryClient(...)` 洋葱模型：**Timeout(外) → Retry(中) → CircuitBreaker(内)**，连续计数 |
 | G12 | `WithRetryable(ctx)` 标记可重试；未标记的调用不被重试 |
 
@@ -345,6 +345,13 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 > **进程崩溃边界：** 若 user-svc 在 ca-svc 签发成功后、写 user 记录前崩溃，Saga 补偿无法执行，ca-svc MySQL 中留下孤儿证书。可通过定时扫描清理（二期考虑）。
 
+> **gRPC 调用方连接管理**：
+> - 下游服务：**ca-svc**（`IssueCertificate` 写操作，非幂等，**永不重试**）
+> - 连接方式：在 `main` 中为 ca-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接（gRPC 连接创建含 TLS 握手 + HTTP/2 协商，必须复用而非每次请求新建）
+> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s))`（**无 Retry 拦截器**——`IssueCertificate`/`RevokeCertificate` 非幂等不重试；**无熔断器**——非幂等写操作熔断无意义）
+> - K8s 部署：ca-svc 配 headless Service + `dns://ca-svc.ceramic-trade.svc.cluster.local:8086` scheme 启用客户端负载均衡
+> - 超时：错误传递——3s 固定超时（ca-svc 内部沿用 propagated deadline）
+
 ### 4.2 product-svc — 产品（:8082）
 
 | # | 需求 |
@@ -433,6 +440,14 @@ gRPC Health Checking Protocol。超时 3s/5s。独立熔断器（5 次→30s）�
 | CT9 | Kafka（直接发布）：合同已生成(#5, 含合同链接) / 合同已签章(#6) → notify-svc |
 
 PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3s → contract 取 `time.Until(deadline)` 调 ca-svc。
+
+> **gRPC 调用方连接管理**：
+> - 下游服务：**ca-svc**（`VerifySignature` 只读可重试，`CoordinateSignature` 内部调用验签）
+> - 连接方式：在 `main` 中为 ca-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接
+> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(0), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（**TimeoutInterceptor 传 0** 触发 propagated deadline 模式——上游 deadline 透传，contract-svc 不固定超时；**Retry**——VerifySignature 只读可重试 2 次；**CB**——每下游独立实例）
+> - 调用前 `ctx = grpcx.WithRetryable(ctx)` 标记只读操作可重试
+> - K8s 部署：ca-svc 配 headless Service + `dns://ca-svc.ceramic-trade.svc.cluster.local:8086` scheme 启用客户端负载均衡
+> - 与自身 gRPC server（`RenderContract`/`CoordinateSignature`/`VoidContract`）共用 `*grpc.Server`，无需额外连接管理
 
 ### 4.7 sourcing-svc — 采购寻源竞价（:8084）
 
@@ -552,6 +567,18 @@ SUPPLIER_SELECTED 之后的物理流程：生产跟踪、质检、出货、尾�
 | EV8 | 定时扫描：SOURCING 超 24h 未推进 → `order_stuck_total` 递增 + 告警 |
 | EV9 | 审计日志：事件消费成功/失败、死信产生、卡单检测 |
 
+> **gRPC 调用方连接管理**（4 个下游，最复杂）：
+> - 下游服务：**payment-svc** / **contract-svc** / **coupon-svc** / **product-svc**
+> - 连接方式：在 `main` 中为**每个下游**各创建**独立长连接** `*grpc.ClientConn`，`defer Close()`，服务生命周期内复用——4 个独立连接（不能共享——熔断器按下游隔离，且 K8s pod 路由可能不同）
+> - **各下游独立熔断器实例**（`grpcx.NewCircuitBreaker(5, 30*time.Second)`，按 service name 标识）
+> - 拦截器链配置（**各下游不同**）：
+>   - `payment-svc`：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s))`（**无 Retry 无 CB**——`Pay`/`Refund` 非幂等，**永不可重试**且熔断器会让前端拿不到 idempotency_key 查询结果；关键路径 `Pay(BALANCE)` 用 5s 覆盖——通过 `ctx, cancel = context.WithTimeout(parent, 5*time.Second)` 在调用前手动覆盖 deadline，`TimeoutInterceptor` 取 `min` 即生效）
+>   - `contract-svc`：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（**`RenderContract` 可重试，`CoordinateSignature` + `VoidContract` 永不**——调用方按方法标记 `WithRetryable(ctx)` 区分）
+>   - `coupon-svc`：同 contract-svc 配置（**`ValidateCoupon` 可重试，`RedeemCoupon` + `RollbackCoupon` 永不**）
+>   - `product-svc`：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2))`（**无 CB**——product-svc 按弹性策略表不设熔断；只读操作全可重试）
+> - K8s 部署：每个下游配 headless Service + `dns://<svc>.ceramic-trade.svc.cluster.local:<port>` scheme 启用客户端负载均衡
+> - 与自身 gRPC server（`GetOrderStats`）共用 `*grpc.Server`，无需额外连接管理
+
 ### 4.10 notify-svc — 通知与实时通信（:8089）
 
 #### WebSocket
@@ -591,6 +618,14 @@ SUPPLIER_SELECTED 之后的物理流程：生产跟踪、质检、出货、尾�
 
 MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂等去重）。
 
+> **gRPC 调用方连接管理**：
+> - 下游服务：**user-svc**（N5 WebSocket 连接时调 `GetUser`/`GetSalesList` 查询 sales_id；只读操作）
+> - 连接方式：在 `main` 中为 user-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接
+> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（只读操作全可重试 2 次；CB 独立实例；3s 固定超时）
+> - 调用前 `ctx = grpcx.WithRetryable(ctx)` 标记可重试
+> - K8s 部署：user-svc 配 headless Service + `dns://user-svc.ceramic-trade.svc.cluster.local:8081` scheme 启用客户端负载均衡
+> - 注：N5 明确"仅连接时查询一次"——gRPC 调用低频（每个 WebSocket 连接 1 次），连接复用与查询频率解耦
+
 ---
 
 ## 五、Gateway 网关
@@ -612,6 +647,15 @@ MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂�
 | GW6 | 管理后台 Dashboard：errgroup 并行 gRPC 调用各服务统计接口。order-svc GetOrderStats、user-svc GetUserStats、product-svc GetProductStats、payment-svc GetPaymentStats、sourcing-svc GetSourcingStats。各服务统计按卡片独立渲染 |
 | GW7 | 供应商 Portal Dashboard：Gateway SSR 渲染时 errgroup 并行调 sourcing-svc REST（按 supplier_id 过滤）+ order-svc REST。不经过管理后台 gRPC 路径 |
 | GW8 | 部分降级：单服务失败独立报错（卡片显示"—"），不拖垮整页 |
+
+> **gRPC 调用方连接管理**（Dashboard 聚合专用）：
+> - 下游服务：**5 个 Dashboard 统计接口**——order-svc `GetOrderStats`、user-svc `GetUserStats`、product-svc `GetProductStats`、payment-svc `GetPaymentStats`、sourcing-svc `GetSourcingStats`（GW6）
+> - 连接方式：在 `main` 中为**每个下游**各创建**独立长连接** `*grpc.ClientConn`，`defer Close()`，服务生命周期内复用——5 个独立连接（Dashboard 聚合并行调用，每服务独立熔断）
+> - 拦截器链配置：5 个下游均为只读统计接口，**统一配置**：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))` + `ctx = grpcx.WithRetryable(ctx)` 标记
+> - 各服务独立熔断器实例（`grpcx.NewCircuitBreaker(5, 30*time.Second)`，按 service name 标识）——GW8 部分降级依赖：单服务熔断不影响其他服务卡片
+> - K8s 部署：每个下游配 headless Service + `dns://<svc>.ceramic-trade.svc.cluster.local:<port>` scheme 启用客户端负载均衡
+> - 注：GW6 errgroup 并行 5 个 gRPC 调用时，**每个调用共享 3s 超时**（总耗时 ≤ 3s 而非 15s）——因 `TimeoutInterceptor` 注入 ctx deadline 后，5 个调用各自独立计时
+> - GW7 供应商 Portal Dashboard 走 REST 路径，不经过本连接管理约束
 
 ### 5.3 SSR 模板渲染
 

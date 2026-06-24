@@ -2,10 +2,11 @@ package jwtx
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-var refreshTokenReuseTotal = prometheus.NewCounter(
+// RefreshTokenReuseTotal counts refresh token reuse detections (possible token theft).
+// 导出供外部 _test.go 通过 testutil.ToFloat64 读取，避免 production 代码 import testutil。
+var RefreshTokenReuseTotal = prometheus.NewCounter(
 	prometheus.CounterOpts{
 		Name: "refresh_token_reuse_total",
 		Help: "Total number of refresh token reuse detections (possible token theft).",
@@ -13,11 +14,5 @@ var refreshTokenReuseTotal = prometheus.NewCounter(
 )
 
 func init() {
-	prometheus.MustRegister(refreshTokenReuseTotal)
-}
-
-// RefreshTokenReuseTotal returns the current value of the refresh_token_reuse_total counter.
-// Intended for testing only.
-func RefreshTokenReuseTotal() float64 {
-	return testutil.ToFloat64(refreshTokenReuseTotal)
+	prometheus.MustRegister(RefreshTokenReuseTotal)
 }
