@@ -8,13 +8,30 @@
 
 ## 目录
 
-- [三、共享包 pkg/](#三共享包-pkg)
-  - [3.1 pkg/logger — 统一日志 ✅ 已完成](#31-pkglogger--统一日志--已完成)
-  - [3.2 pkg/config — 统一配置 ✅ 已完成](#32-pkgconfig--统一配置--已完成)
-  - [3.3 pkg/apperr — 统一错误码 ✅ 已完成](#33-pkgapperr--统一错误码--已完成)
-  - [3.4 pkg/health — 健康检查 ✅ 已完成](#34-pkghealth--健康检查--已完成)
-  - [3.5 pkg/jwtx — JWT 工具 ✅ 已完成](#35-pkgjwtx--jwt-工具--已完成)
-- [七、部署与基础设施](#七部署与基础设施)
+- [CeramicTrade 项目实施计划 — 已完成模块](#ceramictrade-项目实施计划--已完成模块)
+  - [目录](#目录)
+  - [前置说明](#前置说明)
+    - [全局约束速查](#全局约束速查)
+    - [构建顺序](#构建顺序)
+    - [工作模式说明](#工作模式说明)
+  - [三、共享包 pkg/](#三共享包-pkg)
+    - [3.1 pkg/logger — 统一日志 ✅ 已完成](#31-pkglogger--统一日志--已完成)
+    - [3.2 pkg/config — 统一配置  ✅ 已完成](#32-pkgconfig--统一配置---已完成)
+      - [讲解](#讲解)
+      - [实施步骤](#实施步骤)
+    - [3.3 pkg/apperr — 统一错误码  ✅ 已完成](#33-pkgapperr--统一错误码---已完成)
+      - [讲解](#讲解-1)
+      - [实施步骤](#实施步骤-1)
+    - [3.4 pkg/health — 健康检查  ✅ 已完成](#34-pkghealth--健康检查---已完成)
+      - [讲解](#讲解-2)
+      - [实施步骤](#实施步骤-2)
+    - [3.5 pkg/jwtx — JWT 工具  ✅ 已完成](#35-pkgjwtx--jwt-工具---已完成)
+      - [讲解](#讲解-3)
+      - [实施步骤](#实施步骤-3)
+     - [3.6 pkg/grpcx — gRPC 拦截器  ✅ 已完成](#36-pkggrpcx--gRPC-拦截器---已完成)
+      - [讲解](#讲解-3)
+      - [实施步骤](#实施步骤-3)
+  - [七、部署与基础设施](#七部署与基础设施)
 
 ---
 
@@ -590,6 +607,206 @@ Refresh token rotation 的安全逻辑（旧 token 复用检测、异常阈值�
 - `AnomalyDetector` 进程内计数，K8s 多副本部署下统计可能不准确（每副本独立计数，3 副本每副本 1 次 = 实际 3 次但每副本都 < 4）
 - MVP 接受此限制；后期可考虑 Redis 共享计数（`pkg/redis` + Lua 脚本原子 INCR + EXPIRE）
 - 此限制在 user-svc 集成时（4.1 U6 实施步骤）需在文档中标注
+
+---
+
+### 3.6 pkg/grpcx — gRPC 拦截器  ✅ 已完成
+
+#### 讲解
+
+**Why — 为什么需要统一 gRPC 拦截器**
+
+order-svc 同步调用 4 个下游（payment/contract/coupon/product），contract-svc 调 ca-svc，user-svc 调 ca-svc，notify-svc 调 user-svc。如果每个调用方各自实现超时/重试/熔断，会出现配置分散、熔断器不隔离（一个下游故障拖垮所有调用）、重试策略不一致（非幂等支付被误重试）。
+
+`pkg/grpcx` 将弹性策略封装为可组合的 `UnaryClientInterceptor`，调用方一行 `ChainUnaryClient` 组合。各拦截器独立可测，洋葱模型约束组合顺序，防止配置错乱。
+
+**范围限定**：pkg/grpcx **仅提供 `UnaryClientInterceptor`**（调用方拦截器），不提供 `UnaryServerInterceptor`。被调方（如 order-svc 作为 server 被 gateway 调用）的超时/日志/鉴权由 OTel middleware 和 gRPC health 层处理，不在本模块范围内。
+
+**What — 产出什么**
+
+- `pkg/grpcx/timeout.go` — TimeoutInterceptor（G1-G2）
+- `pkg/grpcx/circuitbreaker.go` — CircuitBreaker 状态机 + 拦截器（G3-G7）
+- `pkg/grpcx/retry.go` — RetryInterceptor + WithRetryable（G8-G10, G12）
+- `pkg/grpcx/chain.go` — ChainUnaryClient 组合入口（G11）
+- `pkg/grpcx/metrics.go` — Prometheus 指标（熔断状态 + 重试计数）
+- 各文件对应测试
+
+**How — 设计原理**
+
+1. **洋葱模型**：`ChainUnaryClient(Timeout, Retry, CB)` → Timeout(外) → Retry(中) → CB(内)。外层超时先触发——单次调用 3s 内无响应即失败，不浪费重试次数；Retry 在中间层，每次重试都经过内层 CB 累计计数；CB 在内层，记录每次实际发出的 gRPC 调用的结果，仅瞬态错误累加失败计数器。
+
+2. **超时策略**：TimeoutInterceptor 在 ctx 无 deadline 时注入默认值（3s）；已有 deadline 时取 `min(remaining, defaultTimeout)`——若上游剩余时间大于默认值，收紧到默认值防止长超时穿透调用链；若上游剩余更短则透传（CLAUDE.md 规则："禁止各服务各自设固定超时"，`min()` 只是给上游 deadline 加安全上限，不是替换）。调用方通过传入更大的 `defaultTimeout`（如 5s）覆盖关键操作（支付/签章）。`context.WithTimeout` 返回的 `cancel` 必须 `defer cancel()` 防止 goroutine 泄漏。
+
+3. **熔断器**：每个下游独立 `CircuitBreaker` 实例（以 `WithService(name)` option 标识）。状态机 Closed → Open（连续 5 次瞬态失败）→ HalfOpen（冷却 30s 后放行 1 次探测，`inProbe atomic.Bool` 保证同一时刻仅 1 个并发请求作为探测，其余请求同 Open 处理直接拒绝）→ Closed（成功）/ Open（失败，重新计时）。连续计数非滑动窗口——与 ganfanon.md §11.4 一致。所有状态变更写 WARN 日志。`sync.Mutex` 保护并发访问（gRPC 客户端多 goroutine 并发调用拦截器）。
+
+**不使用熔断器的场景**：product-svc 按 gRPC 弹性汇总表不设熔断（仅超时），调用方应直接省略 CB 拦截器：`ChainUnaryClient(Timeout(3s), Retry(2))`。ca-svc 调用方（contract-svc/user-svc）使用 `propagated deadline` 而非固定超时，CB 仍适用但 TimeoutInterceptor 在 deadline 传播场景下退化为透传。各服务调用链弹性配置见 requirements.md §一 gRPC 弹性策略汇总表。
+
+4. **瞬态错误分类**：依赖 `pkg/apperr.IsTransient(err)` 统一判定。`Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 计入熔断；`InvalidArgument`/`NotFound`/`PermissionDenied` 不计入。`DeadlineExceeded` 在嵌套场景可能由上游超时传播引起（非本跳问题），但在本层无法区分来源，统一计入——上游超时也说明该路径耗时过长，熔断可减轻下游压力。
+
+   **C-8 修复（防熔断器传染）**：`ErrCircuitOpen` **不**映射到 gRPC `Unavailable`——否则上游服务的 CB 拦截器会把它识别为瞬态错误并计入自己的 failCount，导致下游熔断触发上游熔断（熔断器传染，ca-svc 熔断后 contract-svc/user-svc 自己的 CB 也会被错误打开）。**`ErrCircuitOpen` 保留为 sentinel error**，由调用方在 CB 拦截器内**直接传出不包装**。外层 CB 拦截器收到 `ErrCircuitOpen` 时通过 `errors.Is(err, ErrCircuitOpen)` 识别 → **不调 RecordFailure**（非本服务失败，是上游熔断信号）。同理 Retry 拦截器收到 `ErrCircuitOpen` 也应直接返回不重试（G5 步骤已实现）。
+
+   **`ErrCircuitOpen` 的 GRPCStatus 仍可返回 `Unavailable`**（作为对外暴露给非 grpcx 消费者的 gRPC code），但**对内（拦截器间传递）必须保持 sentinel error 原样**——这是 CB 拦截器"识别的依据"。
+
+5. **重试**：仅 `WithRetryable(ctx)` 标记的调用可重试。最多 2 次，间隔 100ms ± 50ms 随机抖动（防重试波峰），每次前检查 `ctx.Done()`。**重试前过滤错误**：`ErrCircuitOpen`（电路已断开，重试无意义）或非瞬态错误（`InvalidArgument`/`NotFound`/`PermissionDenied`，调用方错误重试同样错误）直接返回不重试。重试耗尽（2 次均失败）记录 WARN 日志含 `service`/`method`/`error` 字段。调用方负责区分幂等/非幂等：只读操作（ValidateCoupon、VerifySignature、GetProduct）标记 retryable；非幂等写操作（支付、核销、证书签发/吊销）不标记——超时后通过幂等键查询结果。
+
+6. **可观测性**：`grpc_circuit_breaker_state` gauge（按 service/state）供 Grafana 告警熔断状态；`grpc_retry_attempts_total` counter（按 service/method）跟踪重试频率。均注册到 `prometheus.DefaultRegisterer`。
+
+---
+
+#### 实施步骤
+
+**G1：TimeoutInterceptor + deadline 传播**（需求 G1+G2）
+
+> 需求 G1：`TimeoutInterceptor(defaultTimeout time.Duration) grpc.UnaryClientInterceptor` — 默认 3s，关键操作 5s。
+> 需求 G2：ctx 已有 deadline 取 `min(remaining, defaultTimeout)`；`context.WithTimeout` 返回的 cancel 必须 defer 调用。
+
+**涉及文件：** `pkg/grpcx/timeout.go`（已有 stub，补全实现）、`pkg/grpcx/timeout_test.go`（填充 5 个已有空函数骨架）。
+
+> **知识点 — 什么是 `UnaryClientInterceptor`？** 它是 gRPC 提供的拦截器类型，签名长这样：`func(ctx, method, req, reply, cc, invoker, opts...) error`。你可以把它理解成"每次 gRPC 调用前后自动执行的钩子函数"——在执行真正的 `invoker`（发起网络请求）之前，拦截器可以修改 ctx（比如注入超时）、记录日志、或决定是否跳过本次调用。`TimeoutInterceptor(3s)` 是一个**闭包工厂**——调用它返回一个拦截器函数，这个函数被 gRPC 框架在每次调用时自动执行。
+>
+> **知识点 — 为什么 `defer cancel()` 是必须的？** `context.WithTimeout` 内部启动了一个 timer goroutine。如果你创建了子 context 但不调用它的 `cancel()`，那个 timer goroutine 会一直存活到超时触发才被 GC 回收。在高并发场景下（每秒数千次 gRPC 调用），每个泄漏的 goroutine 占用约 2KB 栈空间，几分钟就能耗尽内存。`defer cancel()` 保证无论函数如何返回（正常/panic），timer 立即被释放。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 5 个测试函数**（骨架已存在于 `timeout_test.go`）：<br><br>① `TestTimeoutInterceptor_NoDeadline`：创建拦截器（3s），传入 `context.Background()`（无 deadline），让 invoker 把收到的 ctx 捕获下来。断言 `capturedCtx.Deadline()` 返回 `ok=true`，且剩余时间 ≈ 3s。**目的：** 验证 ctx 无 deadline 时，拦截器自动注入。这是最常见场景——调用方没有设置超时。<br><br>② `TestTimeoutInterceptor_ExistingShorterDeadline`：先用 `context.WithTimeout` 创建 1s deadline 的 ctx，传入拦截器。断言捕获的 ctx deadline 仍为 1s（而非被覆盖成 3s）。**目的：** 验证 `min()` 语义——上游已设更短超时（1s < 3s），不应被加长。加长上游 deadline 会违反 deadline 传播契约。<br><br>③ `TestTimeoutInterceptor_ExistingLongerDeadline`：创建 10s deadline 的 ctx，传入拦截器。断言被收紧到 3s。**目的：** 验证安全上限——上游设了 10s，但本服务认为"任何下游调用的上限是 3s"，应收紧。防止一个慢下游拖住资源 10s。<br><br>④ `TestTimeoutInterceptor_AlreadyExpired`：创建已过期 ctx（`-1 * time.Second`），传入拦截器。断言不 panic。**目的：** `time.Until(d)` 在 deadline 已过时返回负数，常见的 bug 是对负数做了错误处理导致 panic。`remaining <= 0` 应走透传分支。<br><br>⑤ `TestTimeoutInterceptor_CancelCalled`：正常传入无 deadline ctx，invoker 内验证子 ctx 有 deadline。**目的：** 文档化 `defer cancel()` 约束——实际 goroutine 泄漏检查靠 `go test -race` 辅助验证。 |
+| 2 | 确认 FAIL | `cd pkg && go test -run 'TestTimeoutInterceptor' ./grpcx/` — 预期编译错误（函数未实现），确认 RED。 |
+| 3 | **GREEN** | 实现 `TimeoutInterceptor(defaultTimeout time.Duration) grpc.UnaryClientInterceptor`：<br><br>**Step 1** — 取上游 deadline：`deadline, ok := ctx.Deadline()`。<br>**Step 2** — 无 deadline（`!ok`）：`var cancel context.CancelFunc; ctx, cancel = context.WithTimeout(ctx, defaultTimeout); defer cancel()`，然后 `return invoker(ctx, method, req, reply, cc, opts...)`。注意用 `=` 赋值给外层 ctx 变量（非 `:=` 创建局部变量），保证 `defer cancel()` 生效于子 context。<br>**Step 3** — 有 deadline 且剩余 > defaultTimeout：同上，用 `WithTimeout` 创建更短的子 deadline 包裹。<br>**Step 4** — 有 deadline 且剩余 <= defaultTimeout：直接 `return invoker(ctx, ...)`。不二次包装，省去创建子 context 的开销。<br><br>**为什么需要显式判断 `remaining > defaultTimeout`？** `WithTimeout` 内部其实已经做了 `min(parentDeadline, timeout)`。但显式判断让我们在不需要收紧时跳过子 context 的创建，减少堆分配。 |
+| 4 | 确认 PASS | `go test -race -run 'TestTimeoutInterceptor' ./grpcx/` — 5/5 PASS。`-race` 验证无 data race。 |
+| 5 | commit | `feat(pkg/grpcx): TimeoutInterceptor + deadline 传播（min 语义）` |
+
+**G2：CircuitBreaker 状态机**（需求 G3+G4）
+
+> 需求 G3：`NewCircuitBreaker(failThreshold, openDuration)` — 连续 5 次失败 → 熔断 30s。
+> 需求 G4：Closed → (连续 5 次失败) → Open → (30s 冷却) → HalfOpen → (1 次探测成功) → Closed / (探测失败) → Open。HalfOpen 状态通过 `inProbe atomic.Bool` 保证同时仅 1 个请求作为探测，其余请求直接拒绝（同 Open）。提供 `Reset()` 方法手动强制恢复 Closed。
+
+**涉及文件：** 新建 `pkg/grpcx/circuitbreaker.go` + `pkg/grpcx/circuitbreaker_test.go`。
+
+> **知识点 — 熔断器状态机原理：**
+> ```
+>   Closed ──(连续 N 次失败)──→ Open ──(冷却 30s 后)──→ HalfOpen
+>     ↑                                                    │
+>     └──(探测成功，恢复正常)───────←────────────────────────┘
+>                                                        │
+>                                          (探测失败，重新冷却) → Open
+> ```
+> `inProbe atomic.Bool` 是 HalfOpen 的"单探测闸门"——`Allow()` 中用 `CompareAndSwap(false, true)` 做原子的"抢锁"，只有抢到的 goroutine 成为探测请求。其余并发请求同 Open 处理直接拒绝。这避免了"半开时大量请求涌入，把刚恢复的下游又打垮"。
+>
+> **知识点 — `ErrCircuitOpen` 的 sentinel error 设计：** 实现 `GRPCStatus()` 返回 `codes.Unavailable`（供外部消费者将其视为普通 gRPC 错误），但**内部拦截器间必须用 `errors.Is(err, ErrCircuitOpen)` 识别**——不能通过 `status.Code(err)` 判断，因为后者会将其转换为 `Unavailable`，和真正 downstream 的 `Unavailable` 无法区分。使用**私有 struct**（`sentinelError`）防止外部包伪造 `ErrCircuitOpen` 值。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 10 个测试函数**（新建 `circuitbreaker_test.go`）：<br><br>① `TestCircuitBreaker_ClosedToOpen`：`NewCircuitBreaker("test", 3, 100ms)`，连续调 3 次 `Allow()`→`RecordFailure()`，第 4 次 `Allow()` 返回 false。**目的：** 验证连续失败计数达到阈值后断路器打开。<br><br>② `TestCircuitBreaker_OpenToHalfOpen`：熔断后 `time.Sleep(120ms)` 等待冷却（openDuration=100ms，留 20ms 余量），再调 `Allow()` 返回 true；随即第二个 `Allow()` 返回 false（inProbe 单探测闸门）。**目的：** 验证冷却时间后自动进入 HalfOpen 探测状态，且仅允许 1 个探测请求。<br><br>③ `TestCircuitBreaker_HalfOpenToClosed`：HalfOpen 下 `RecordSuccess()` 后 `Allow()` 恢复返回 true。**目的：** 验证探测成功后断路器关闭，failCount 重置。<br><br>④ `TestCircuitBreaker_HalfOpenToOpen`：HalfOpen 下 `RecordFailure()` 后立即 `Allow()` 返回 false。**目的：** 验证探测失败不回 Closed，而是立即回到 Open 重新计时冷却。<br><br>⑤ `TestCircuitBreaker_HalfOpenOnlyOneProbe`：进入 HalfOpen 后，第 1 个 `Allow()` 返回 true，随即第 2 个并发 `Allow()` 返回 false。**目的：** 验证 `inProbe` CAS 保证同时仅 1 个探测。<br><br>⑥ `TestCircuitBreaker_Reset`：Open 下调 `Reset()` 后 `Allow()` 返回 true。**目的：** 验证手动恢复功能。<br><br>⑦ `TestErrCircuitOpen_IsSentinel`：`status.FromError(ErrCircuitOpen)` 返回 `codes.Unavailable`。**目的：** 验证 sentinel 的 GRPCStatus 实现正确。<br><br>⑧ `TestCircuitBreaker_HalfOpenProbeFailure`：HalfOpen 下调 `RecordFailure()` → Open，再等一次冷却后 `Allow()` 返回 true。**目的：** 验证 `RecordFailure` 在 HalfOpen 分支正确执行 `inProbe.Store(false)`——否则再次冷却后无法进入 HalfOpen（熔断器被永久卡死）。与 ④ 的区别：④ 验证"立即回 Open"，⑧ 验证"可以再次进入 HalfOpen"。<br><br>⑨ `TestCircuitBreaker_Concurrent`：10 goroutine × 20 次并发调 `Allow()` + `RecordFailure()`，使用 `sync.WaitGroup` 确保 goroutine 全部完成。无断言，靠 `go test -race` 检测 data race。**目的：** gRPC 多 goroutine 并发调用场景下 `sync.Mutex` 的正确性验证。<br><br>⑩ `TestCircuitBreaker_RecordNonTransientFailure`：场景 A — Closed 下调 `RecordNonTransientFailure()` 后 `Allow()` 仍返回 true，再 3 次 `RecordFailure()` 后熔断（证明 failCount 未被清零）。场景 B — HalfOpen 下调 `RecordNonTransientFailure()` 后 `Allow()` 返回 false（视为探测失败回 Open）。**目的：** 验证 `RecordNonTransientFailure` 在 Closed 下是 noop（防止攻击者持续 4xx 清零 failCount），在 HalfOpen 下等同于 RecordFailure（探测失败）。 |
+| 2 | 确认 FAIL | `go test -race -run 'TestCircuitBreaker|TestErrCircuitOpen' ./grpcx/` — 预期编译错误（类型/函数未定义）。 |
+| 3 | **GREEN** | **A. 数据结构：** `CircuitBreaker` struct 包含：`service string`（标识下游服务名）、`state State`（Closed/Open/HalfOpen 三态）、`failCount int`（连续失败计数）、`failThreshold int`（阈值，默认 5）、`openDuration time.Duration`（冷却时长，默认 30s）、`openedAt time.Time`（进入 Open 的时间戳）、`inProbe atomic.Bool`（HalfOpen 单探测闸门）、`mu sync.Mutex`（保护以上字段的并发访问）。`State` 定义为 `int` 枚举，实现 `String()` 方法返回 "closed"/"open"/"half_open"。<br><br>**B. `ErrCircuitOpen`：** 私有 struct `sentinelError{msg string}`，实现 `Error()` 和 `GRPCStatus()`（→ `codes.Unavailable`）。导出的 `var ErrCircuitOpen` 是该类型的全局实例。<br><br>**C. 方法实现：**<br>• `Allow() bool`：加锁 → switch state。Closed→true。Open→检查 `time.Since(openedAt) >= openDuration`：是则尝试 `inProbe.CompareAndSwap(false,true)`，CAS 成功 → 转 HalfOpen + WARN 日志 + true；CAS 失败（已有探测）→ false。冷却未到→false。HalfOpen→false（只有 CAS 成功的那个 goroutine 返回了 true，后续都走这里）。<br>• `RecordSuccess()`：加锁 → Closed 时 `failCount=0`；HalfOpen 时 → 转 Closed + `failCount=0` + `inProbe.Store(false)` + WARN 日志（"circuit breaker closed"）。<br>• `RecordFailure()`：加锁 → Closed 时 `failCount++`，达阈值 → 转 Open + `openedAt=now` + WARN 日志。HalfOpen 时 → 转 Open + `inProbe.Store(false)` + WARN 日志。<br>• `RecordNonTransientFailure()`：加锁 → HalfOpen 时同 RecordFailure 的 HalfOpen 分支（探测失败）；Closed/Open 时 **noop**——不增 failCount，不重置。**设计意图：** 防止攻击者持续发 4xx 错误清零 failCount。<br>• `Reset()`：加锁 → `state=Closed; failCount=0; inProbe.Store(false)` + INFO 日志。<br><br>所有方法 `mu.Lock()/defer mu.Unlock()`。`NewCircuitBreaker(service, threshold, duration)` 返回初始化好的实例。 |
+| 4 | 确认 PASS | `go test -race -run 'TestCircuitBreaker|TestErrCircuitOpen' ./grpcx/` — 10/10 PASS。 |
+| 5 | commit | `feat(pkg/grpcx): CircuitBreaker 状态机（HalfOpen 单探测 + Reset）` |
+
+**G3：CircuitBreakerInterceptor + 瞬态错误分类**（需求 G6+G7+C-8 防传染）
+
+> 需求 G6：仅瞬态错误计入熔断计数。
+> 需求 G7：InvalidArgument/NotFound/PermissionDenied 不计入。
+> C-8 修复：ErrCircuitOpen 不触发外层 CB RecordFailure（防熔断器传染）。
+
+**涉及文件：** 编辑 `pkg/grpcx/circuitbreaker.go`（追加 `CircuitBreakerInterceptor` 函数）、`pkg/grpcx/circuitbreaker_test.go`（追加 4 个测试）。
+
+> **知识点 — 熔断器传染问题（C-8 为什么重要）：**
+> ```
+> order-svc → contract-svc → ca-svc
+>    CB(A)        CB(B)        CB(C)
+> ```
+> ca-svc 故障 → CB(C) 熔断 → 返回 ErrCircuitOpen。如果没有 C-8 修复，CB(B) 看到这个 error 的 GRPCStatus 是 `Unavailable`（瞬态），就会调 `RecordFailure()`，累计后 CB(B) 也熔断 → CB(A) 同样被拖垮。一个 ca-svc 故障传染了整条调用链！C-8 的做法是：CB 拦截器在错误分类的**第一步**就检查 `errors.Is(err, ErrCircuitOpen)`——如果是，直接透传，不调 `RecordFailure()`。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **追加 4 个测试到 `circuitbreaker_test.go`：**<br><br>① `TestCBInterceptor_RecordsTransient`：表驱动，invoker 分别返回 `Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted`。通过拦截器调用后，cb 的 failCount 累计 ≥3，`Allow()` 返回 false（熔断打开）。**目的：** 验证 4 种瞬态 gRPC 错误均被 `RecordFailure()` 计入。<br><br>② `TestCBInterceptor_IgnoresCallerError`：表驱动，invoker 分别返回 `InvalidArgument`/`NotFound`/`PermissionDenied`。通过拦截器调用 3 次后，cb 的 `Allow()` 仍返回 true。**目的：** 验证调用方错误不计入 failCount，且 failCount **不被重置**（攻击者不能通过持续 4xx 清零计数器）。<br><br>③ `TestCBInterceptor_OpenCircuit`：先 `cb.RecordFailure()` 打开断路器，然后拦截器调用时断言 invoker **不被调用**（短路），且返回的 error 是 `errors.Is(err, ErrCircuitOpen)` 而非被 `status.Error` 包装。**目的：** 验证 Open 状态短路 + sentinel 身份保留供外层 CB 识别。<br><br>④ `TestCBInterceptor_NoCBPropagation`：模拟嵌套场景——外层 CB(A) 的拦截器调用 invoker，invoker 返回 `ErrCircuitOpen`（模拟内层 CB(B) 已熔断）。断言外层 `outerCB.Allow()` 仍返回 true（failCount 未被累加）。**目的：** 验证 C-8 防传染逻辑。 |
+| 2 | 确认 FAIL | `go test -race -run 'TestCBInterceptor' ./grpcx/` — 预期 `CircuitBreakerInterceptor` 未定义。 |
+| 3 | **GREEN** | 实现 `CircuitBreakerInterceptor(cb *CircuitBreaker) grpc.UnaryClientInterceptor`：<br><br>**Step 1 — 断路器检查：** `if !cb.Allow()` → `return ErrCircuitOpen`（直接返回 sentinel，不调 `status.Error` 包装，保留 sentinel 身份供外层 CB 的 `errors.Is` 识别）。<br><br>**Step 2 — 调用下游：** `err := invoker(ctx, ...)`。如果 `err == nil` → `cb.RecordSuccess()` 然后返回 nil。<br><br>**Step 3 — 错误分类（顺序至关重要！）：** <br>a. 先检查 `errors.Is(err, ErrCircuitOpen)` → 是则直接 `return err`，不调 `RecordFailure`（C-8 防传染）。<br>b. 再检查 `apperr.IsTransient(err)` → 是则调 `cb.RecordFailure()`（计入 failCount）。<br>c. 否则调 `cb.RecordNonTransientFailure()`（Closed 状态下 noop，HalfOpen 下视为探测失败）。<br><br>**为什么顺序不能反：** `ErrCircuitOpen.GRPCStatus()` 返回 `Unavailable`，而 `Unavailable` 属于 transient。如果先判断 `IsTransient`，ErrCircuitOpen 会被错误地走 `RecordFailure()` 分支，导致外层 CB 被内层 CB 的熔断拖垮（熔断器传染）。 |
+| 4 | 确认 PASS | `go test -race -run 'TestCBInterceptor|TestCircuitBreaker' ./grpcx/` — 全部 PASS。 |
+| 5 | commit | `feat(pkg/grpcx): CircuitBreakerInterceptor + 瞬态错误分类（防 4xx 清零 + 防熔断传染）` |
+
+**G4：每下游独立实例 + 状态日志**（需求 G5）
+
+> 需求 G5：每个下游独立熔断器实例，互不影响。状态变更写 WARN 日志含 service 标识。
+
+**涉及文件：** 编辑 `pkg/grpcx/circuitbreaker_test.go`（追加 2 个验证测试）。G2 的实现已包含 `service` 字段和日志调用——本步骤是**验证**它们正确工作。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **追加 2 个测试：**<br><br>① `TestCB_PerServiceIsolation`：创建两个 CB 实例 `NewCircuitBreaker("payment-svc", ...)` 和 `NewCircuitBreaker("coupon-svc", ...)`。将 payment-svc 的 CB 熔断。断言 coupon-svc 的 `Allow()` 仍返回 true。**目的：** 验证不同 service 的 CB 实例完全独立，不共享任何状态（各自的 `failCount`/`state`/`mu`）。<br><br>② `TestCB_StateChangeLogs`：创建 CB，触发 RecordFailure 使其 Closed→Open。断言不 panic。**目的：** 验证状态变更处调用了 `logger.L().Warn(...)` 且传入了 `zap.String("service", cb.service)`。实际日志内容通过人工或集成测试验证。 |
+| 2 | 确认 FAIL | `go test -race -run 'TestCB_PerServiceIsolation|TestCB_StateChangeLogs' ./grpcx/` — 如果 G2 已正确实现 `NewCircuitBreaker(service, ...)` 和日志调用，此步可能直接 PASS（G4 是验证步骤）。 |
+| 3 | **GREEN** | 如果测试失败，检查：① `NewCircuitBreaker` 是否接受 `service string` 参数并存入 struct；② `RecordFailure()` 的 Closed→Open 分支、`RecordSuccess()` 的 HalfOpen→Closed 分支、`Allow()` 的 Open→HalfOpen 分支中是否调用了 `logger.L().Warn(...)` 并传入 `zap.String("service", cb.service)`。状态日志格式：`"circuit breaker opened"` / `"circuit breaker closed (probe succeeded)"` / `"circuit breaker opened (probe failed)"` / `"circuit breaker half-open (probe)"`。 |
+| 4 | 确认 PASS | `go test -race -run 'TestCB_' ./grpcx/` — 全部 PASS。 |
+| 5 | commit | `feat(pkg/grpcx): 每下游独立熔断器 + 状态变更日志` |
+
+**G5：WithRetryable + RetryInterceptor**（需求 G8+G9+G10+G12）
+
+> 需求 G8：`RetryInterceptor(maxRetries)` — 最多 2 次重试，仅幂等操作。
+> 需求 G9：支付/核销不重试；超时后通过幂等键查询结果（调用方控制，不标记 WithRetryable 即可）。
+> 需求 G10：重试间隔 100ms ± 50ms 随机抖动（防 thundering herd），每次前检查 ctx。
+> 需求 G12：`WithRetryable(ctx)` 标记可重试；未标记的调用不被重试。
+
+**涉及文件：** 新建 `pkg/grpcx/retry.go` + `pkg/grpcx/retry_test.go`。
+
+> **知识点 — context key 约定：** `WithRetryable` 使用 `context.WithValue` 存储标记。key 必须用**未导出的空 struct**（`type retryableKey struct{}`），不能是 `string`。因为 `struct{}` 类型的 key 在包外不可访问，杜绝了其他包用同名 string 产生 key 碰撞。如果两个包都用 `"retryable"` 作为 key，后者的 `WithValue` 会覆盖前者的值——用私有 struct 一劳永逸避免此问题。
+>
+> **知识点 — 重试前错误过滤：** 不是所有错误都值得重试。① `ErrCircuitOpen` → 断路器已打开，重试毫无意义；② 非瞬态错误（`InvalidArgument`/`NotFound`/`PermissionDenied`）→ 请求本身就错了，重试同样会失败；③ 仅瞬态错误（`Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted`）→ 可能是临时的，可以重试。调用方通过 `ctx = grpcx.WithRetryable(ctx)` 显式标记哪些调用可重试——支付/核销不标记即可保证永不重试。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **新建 `retry_test.go`，编写 7 个测试：**<br><br>① `TestWithRetryable`：`WithRetryable(ctx)` 后 `IsRetryable(ctx) == true`；不标记时 `IsRetryable == false`。<br><br>② `TestRetryInterceptor_RetriesOnTransient`：创建 `RetryInterceptor("test", 2)`，invoker 前 2 次返回 `Unavailable`、第 3 次成功。断言 invoker 被调 3 次。**目的：** 1 初始 + 2 重试 = 3 次总调用。<br><br>③ `TestRetryInterceptor_SkipsCircuitOpen`：invoker 返回 `ErrCircuitOpen`。断言仅调用 1 次（立即返回，不重试）。**目的：** 断路器已打开，重试无意义。<br><br>④ `TestRetryInterceptor_SkipsCallerError`：invoker 返回 `InvalidArgument`。断言仅调用 1 次。**目的：** 请求本身错误，重试不会改变结果。<br><br>⑤ `TestRetryInterceptor_NoRetryWithoutMarker`：ctx **未标记** retryable，invoker 返回 `Unavailable`。断言仅调用 1 次。**目的：** 非幂等写操作（支付/核销）的保护机制。<br><br>⑥ `TestRetryInterceptor_CtxCancelled`：标记 retryable，但在重试等待期间（50ms 后）cancel ctx。断言调用次数 ≤2。**目的：** ctx 取消后立即停止重试等待。<br><br>⑦ `TestRetryInterceptor_ExhaustionLogs`：invoker 持续返回 `Unavailable`，maxRetries=2。断言最终返回错误。**目的：** 重试耗尽后 WARN 日志含 `service`/`method` 字段。 |
+| 2 | 确认 FAIL | `go test -race -run 'TestRetryInterceptor|TestWithRetryable' ./grpcx/` — 预期 `RetryInterceptor`/`WithRetryable`/`IsRetryable` 未定义。 |
+| 3 | **GREEN** | **A. Context marker：** `type retryableKey struct{}`（私有空 struct，防 key 碰撞）。`WithRetryable(ctx) context.Context` → `context.WithValue(ctx, retryableKey{}, true)`。`IsRetryable(ctx) bool` → `ctx.Value(retryableKey{}).(bool)` 类型断言。<br><br>**B. RetryInterceptor 逻辑：** `RetryInterceptor(service string, maxRetries int) grpc.UnaryClientInterceptor`。<br><br>**Step 1 — 未标记直接放行：** `if !IsRetryable(ctx)` → `return invoker(ctx, ...)`。这是支付/核销等非幂等操作的保护——不调 `WithRetryable` 的调用永不重试。<br><br>**Step 2 — 重试循环：** `for attempt := 0; attempt <= maxRetries; attempt++`。每次循环前检查 `ctx.Done()`，已取消则返回 `lastErr`。调用 `invoker`，成功则返回 nil。<br><br>**Step 3 — 错误过滤：** 失败后先检查 `errors.Is(err, ErrCircuitOpen) || !apperr.IsTransient(err)` → 是则立即 `return err` 不重试（CB 打开重试无意义；非瞬态错误重试同样失败）。<br><br>**Step 4 — 抖动等待：** `jitter := 50ms + rand.Intn(101)ms`（50~150ms 随机）。`select { case <-ctx.Done(): return lastErr; case <-time.After(jitter): }` 等待期间仍响应 ctx 取消。<br><br>**Step 5 — 耗尽告警：** 循环结束仍未成功 → `logger.L().Warn("retry exhausted", ...)` 含 `service`/`method`/`max_retries`/`error` 字段，然后返回 `lastErr`。<br><br>**为什么 `errors.Is(err, ErrCircuitOpen)` 检查要在 `IsTransient` 之前：** `ErrCircuitOpen.GRPCStatus()` 返回 `Unavailable`（属于 transient）。顺序反了会导致 circuit open 时也重试——每次重试都被 CB 拦截器拒绝，白白浪费次数和延迟。 |
+| 4 | 确认 PASS | `go test -race -run 'TestRetryInterceptor|TestWithRetryable' ./grpcx/` — 7/7 PASS。 |
+| 5 | commit | `feat(pkg/grpcx): WithRetryable + RetryInterceptor（错误过滤 + 抖动 + 耗尽日志）` |
+
+**G6：ChainUnaryClient 洋葱组合**（需求 G11）
+
+> 需求 G11：`ChainUnaryClient(interceptors ...) grpc.UnaryClientInterceptor` — 按传入顺序外→内包裹。典型：`ChainUnaryClient(Timeout(3s), Retry(2), CB(cb))`。
+
+**涉及文件：** 新建 `pkg/grpcx/chain.go` + `pkg/grpcx/chain_test.go`。
+
+> **知识点 — 洋葱模型：**
+> ```
+> ChainUnaryClient(Timeout, Retry, CB)
+> 
+> 执行流（请求进入→到达 invoker→返回）：
+>   Timeout:before → Retry:before → CB:before → invoker() → CB:after → Retry:after → Timeout:after
+> ```
+> 外层（Timeout）最先执行、最后返回。内层（CB）最靠近实际网络调用。Retry 在中间——每次重试都会重新经过内层 CB。构建时**从右向左 reduce**：先让最内层包裹 invoker，然后逐层向外包裹。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **新建 `chain_test.go`，编写 2 个测试：**<br><br>① `TestChainUnaryClient_Order`：创建 3 个 spy interceptors（各自记录 "name:before" / "name:after"），组合为 chain。调用 chain，断言记录的顺序为 `["timeout:before", "retry:before", "cb:before", "invoker", "cb:after", "retry:after", "timeout:after"]`。**目的：** 精确验证洋葱执行顺序。<br><br>② `TestChainUnaryClient_Integration`：组合真实 `TimeoutInterceptor(3s)` + `RetryInterceptor("test", 2)` + `CircuitBreakerInterceptor(cb)`。invoker 第 1 次返回 `Unavailable`、第 2 次成功。断言 callCount=2 且 cb 仍 Closed。**目的：** 验证三者正确协作——CB 记录第一次失败，Retry 触发重试，第二次成功 CB 重置计数。 |
+| 2 | 确认 FAIL | `go test -race -run 'TestChainUnaryClient' ./grpcx/` — 预期 `ChainUnaryClient` 未定义。 |
+| 3 | **GREEN** | 实现 `ChainUnaryClient(interceptors ...grpc.UnaryClientInterceptor) grpc.UnaryClientInterceptor`：<br><br>**核心算法 — 从右向左 reduce：** 对于 `[A, B, C]`，构建 `A(B(C(invoker)))`。执行时最外层 A 先进入、最后退出。<br><br>**Step 1 — 边界处理：** `len == 0` → 返回一个直通拦截器（直接调 invoker）；`len == 1` → 直接返回该拦截器。<br><br>**Step 2 — 多拦截器组合：** `wrapped := interceptors[最后一个]`。`for i := len-2; i >= 0; i--` 中，每次取 `outer = interceptors[i]`，`inner = wrapped`，构造新闭包 `wrapped = func(...) { return outer(ctx, ..., func(subCtx, ...) { return inner(subCtx, ..., invoker, ...) }, opts...) }`。outer 调用时，其 invoker 参数就是 inner 的调用。<br><br>**举例：** `Chain(Timeout, Retry, CB)` → 先让 CB 成为 wrapped → 循环中 Retry 包裹 (CB + invoker) → Timeout 包裹 (Retry + CB + invoker)。最终调用 Timeout 时：Timeout → Retry → CB → invoker。 |
+| 4 | 确认 PASS | `go test -race -run 'TestChainUnaryClient' ./grpcx/` — 2/2 PASS。 |
+| 5 | commit | `feat(pkg/grpcx): ChainUnaryClient 洋葱组合` |
+
+**G7：Prometheus 指标（C-13 补全）**
+
+> 需求：`grpc_circuit_breaker_state` gauge（按 service/state 标签） + `grpc_retry_attempts_total` counter（按 service/method 标签）。What-产出段已声明 `pkg/grpcx/metrics.go`，但 G1-G6 实施步骤遗漏——本步骤补齐。
+
+**涉及文件：** 新建 `pkg/grpcx/metrics.go` + `pkg/grpcx/metrics_test.go`；编辑 `pkg/grpcx/circuitbreaker.go`（在状态转换处加 gauge 设置）、`pkg/grpcx/retry.go`（在重试循环内加 counter 递增）。
+
+> **知识点 — Prometheus Gauge 的 1/0 状态模式：** 每个状态标签组合的值为 0 或 1——当前活跃状态设为 1，其余设为 0。好处：`grpc_circuit_breaker_state{state="open"} == 1` 这条 PromQL 就能查出所有熔断中的服务。告警规则：`grpc_circuit_breaker_state{state="open"} == 1` 持续 1m → PagerDuty。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **新建 `metrics_test.go`，编写 2 个测试：**<br><br>① `TestMetrics_CBStateGaugeOnTransition`：创建 CB（payment-svc, threshold=2），连续 2 次 `RecordFailure()` 触发 Closed→Open。用 `testutil.ToFloat64(CircuitBreakerState.WithLabelValues("payment-svc","open"))` 断言 = 1。等待冷却，`Allow()` + `RecordSuccess()` 恢复 → 断言 closed=1, open=0。**目的：** 验证状态转换时 gauge 正确切换——旧状态设为 0，新状态设为 1。<br><br>② `TestMetrics_RetryAttemptsCounter`：创建 `RetryInterceptor("payment-svc", 2)`，invoker 持续返回 `Unavailable`。用 `testutil.ToFloat64(RetryAttemptsTotal.WithLabelValues("payment-svc", "/payment.PaymentService/Pay"))` 断言 = 2。**目的：** 验证每次重试都递增 counter。 |
+| 2 | 确认 FAIL | `go test -race -run 'TestMetrics_' ./grpcx/` — 预期 `CircuitBreakerState`/`RetryAttemptsTotal` 未定义。 |
+| 3 | **GREEN** | **A. 新建 `metrics.go`：** 定义两个**导出**变量（大写开头，遵循项目约定 `pkg/jwtx/metrics.go` 的模式，方便外部测试包访问）：`CircuitBreakerState = prometheus.NewGaugeVec(..., []string{"service","state"})` + `RetryAttemptsTotal = prometheus.NewCounterVec(..., []string{"service","method"})`。在 `init()` 中用 `prometheus.MustRegister(...)` 注册到 DefaultRegisterer。<br><br>**B. 编辑 `circuitbreaker.go`：** 在以下 4 处状态转换追加 gauge 更新（设为 1/0 模式）：<br>• `RecordFailure()` Closed→Open: 设 `closed=0, open=1`<br>• `RecordFailure()` HalfOpen→Open: 设 `half_open=0, open=1`<br>• `RecordSuccess()` HalfOpen→Closed: 设 `half_open=0, closed=1`<br>• `Allow()` Open→HalfOpen: 设 `open=0, half_open=1`<br>• `Reset()`: 清除所有状态标签（`open=0, half_open=0`），设 `closed=1`<br><br>**C. 编辑 `retry.go`：** 在重试循环内、`time.After(jitter)` 之后、下一次循环之前加一行：`RetryAttemptsTotal.WithLabelValues(service, method).Inc()`。注意放在 `select` 的 `case <-time.After(jitter):` 分支内，确保只在实际 sleep 完成并即将重试时计数（而非 ctx 取消分支）。 |
+| 4 | 确认 PASS | `go test -race -run 'TestMetrics_' ./grpcx/` — 2/2 PASS。 |
+| 5 | commit | `feat(pkg/grpcx): Prometheus 指标（CB 状态 gauge + 重试 counter）` |
+
+依赖：
+- `pkg/errors`（`IsTransient(err)` — 瞬态错误判定，供 CB 和 Retry 拦截器使用）
+- `pkg/logger`（状态变更 WARN/INFO 日志、重试耗尽 WARN 日志）
+- `github.com/prometheus/client_golang`（Prometheus 指标注册与导出）
+- `google.golang.org/grpc`（拦截器类型定义、`status`/`codes` 包）
+
+与 health/db 可并行开发。G1 和 G2-G4 可并行；G5 建议在 G1 之后（重试需超时上下文）；G6 在所有拦截器完成后组合；G7 可与 G3/G5 并行。
+
+**调用方连接管理约束已分散到各服务需求章节**（4.1 user-svc / 4.6 contract-svc / 4.9 order-svc / 4.10 notify-svc / 五 Gateway），各服务实施时按各自下游服务列表建立独立连接。3.6 章节仅提供 `pkg/grpcx` 拦截器库本身，不再集中描述。
 
 ---
 

@@ -166,153 +166,23 @@ Phase 6: 部署与基础设施（贯穿全流程）
 
 **文件：** `pkg/jwtx/` (jwt.go + middleware.go + rotation.go + anomaly.go + metrics.go + 测试)。
 
-### 3.6 pkg/grpcx — gRPC 拦截器
+### 3.6 pkg/grpcx — gRPC 拦截器 ✅ 已完成
 
-#### 讲解
+> gRPC 客户端弹性拦截器（洋葱模型）：TimeoutInterceptor（min deadline 传播）、CircuitBreaker（Closed→Open→HalfOpen 状态机 + 单探测闸门 + 防传染）、RetryInterceptor（WithRetryable 标记 + 抖动退避 + 错误过滤）、ChainUnaryClient 组合入口、Prometheus 指标。
 
-**Why — 为什么需要统一 gRPC 拦截器**
+| 需求 | 状态 | 要点 |
+|------|------|------|
+| G1-G12 | ✅ | 全部 12 项完成（详见 `2026-06-23-implementation-plan-finished.md`） |
 
-order-svc 同步调用 4 个下游（payment/contract/coupon/product），contract-svc 调 ca-svc，user-svc 调 ca-svc，notify-svc 调 user-svc。如果每个调用方各自实现超时/重试/熔断，会出现配置分散、熔断器不隔离（一个下游故障拖垮所有调用）、重试策略不一致（非幂等支付被误重试）。
+**关键设计决策：**
+- **防熔断器传染（C-8）**：`ErrCircuitOpen` 保持 sentinel error 原样在拦截器间传递，外层 CB 通过 `errors.Is` 识别后不调 `RecordFailure`（GRPCStatus 仍返回 `Unavailable` 供外部消费者识别）
+- **防 4xx 清零 failCount（C-3）**：`RecordNonTransientFailure()` 在 Closed 状态下 noop（不增不减），避免攻击者持续 4xx 重置计数器
+- **重试抖动（G10）**：100ms ± 50ms 随机抖动防 thundering herd
 
-`pkg/grpcx` 将弹性策略封装为可组合的 `UnaryClientInterceptor`，调用方一行 `ChainUnaryClient` 组合。各拦截器独立可测，洋葱模型约束组合顺序，防止配置错乱。
+**文件：** `pkg/grpcx/` (timeout.go + circuitbreaker.go + retry.go + chain.go + metrics.go + 测试)。覆盖率 93.2%。
 
-**范围限定**：pkg/grpcx **仅提供 `UnaryClientInterceptor`**（调用方拦截器），不提供 `UnaryServerInterceptor`。被调方（如 order-svc 作为 server 被 gateway 调用）的超时/日志/鉴权由 OTel middleware 和 gRPC health 层处理，不在本模块范围内。
+**调用方连接管理约束已分散到各服务需求章节**（4.1 user-svc / 4.6 contract-svc / 4.9 order-svc / 4.10 notify-svc / 五 Gateway），各服务按各自下游服务列表建立独立连接。
 
-**What — 产出什么**
-
-- `pkg/grpcx/timeout.go` — TimeoutInterceptor（G1-G2）
-- `pkg/grpcx/circuitbreaker.go` — CircuitBreaker 状态机 + 拦截器（G3-G7）
-- `pkg/grpcx/retry.go` — RetryInterceptor + WithRetryable（G8-G10, G12）
-- `pkg/grpcx/chain.go` — ChainUnaryClient 组合入口（G11）
-- `pkg/grpcx/metrics.go` — Prometheus 指标（熔断状态 + 重试计数）
-- 各文件对应测试
-
-**How — 设计原理**
-
-1. **洋葱模型**：`ChainUnaryClient(Timeout, Retry, CB)` → Timeout(外) → Retry(中) → CB(内)。外层超时先触发——单次调用 3s 内无响应即失败，不浪费重试次数；Retry 在中间层，每次重试都经过内层 CB 累计计数；CB 在内层，记录每次实际发出的 gRPC 调用的结果，仅瞬态错误累加失败计数器。
-
-2. **超时策略**：TimeoutInterceptor 在 ctx 无 deadline 时注入默认值（3s）；已有 deadline 时取 `min(remaining, defaultTimeout)`——若上游剩余时间大于默认值，收紧到默认值防止长超时穿透调用链；若上游剩余更短则透传（CLAUDE.md 规则："禁止各服务各自设固定超时"，`min()` 只是给上游 deadline 加安全上限，不是替换）。调用方通过传入更大的 `defaultTimeout`（如 5s）覆盖关键操作（支付/签章）。`context.WithTimeout` 返回的 `cancel` 必须 `defer cancel()` 防止 goroutine 泄漏。
-
-3. **熔断器**：每个下游独立 `CircuitBreaker` 实例（以 `WithService(name)` option 标识）。状态机 Closed → Open（连续 5 次瞬态失败）→ HalfOpen（冷却 30s 后放行 1 次探测，`inProbe atomic.Bool` 保证同一时刻仅 1 个并发请求作为探测，其余请求同 Open 处理直接拒绝）→ Closed（成功）/ Open（失败，重新计时）。连续计数非滑动窗口——与 ganfanon.md §11.4 一致。所有状态变更写 WARN 日志。`sync.Mutex` 保护并发访问（gRPC 客户端多 goroutine 并发调用拦截器）。
-
-**不使用熔断器的场景**：product-svc 按 gRPC 弹性汇总表不设熔断（仅超时），调用方应直接省略 CB 拦截器：`ChainUnaryClient(Timeout(3s), Retry(2))`。ca-svc 调用方（contract-svc/user-svc）使用 `propagated deadline` 而非固定超时，CB 仍适用但 TimeoutInterceptor 在 deadline 传播场景下退化为透传。各服务调用链弹性配置见 requirements.md §一 gRPC 弹性策略汇总表。
-
-4. **瞬态错误分类**：依赖 `pkg/apperr.IsTransient(err)` 统一判定。`Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 计入熔断；`InvalidArgument`/`NotFound`/`PermissionDenied` 不计入。`DeadlineExceeded` 在嵌套场景可能由上游超时传播引起（非本跳问题），但在本层无法区分来源，统一计入——上游超时也说明该路径耗时过长，熔断可减轻下游压力。
-
-   **C-8 修复（防熔断器传染）**：`ErrCircuitOpen` **不**映射到 gRPC `Unavailable`——否则上游服务的 CB 拦截器会把它识别为瞬态错误并计入自己的 failCount，导致下游熔断触发上游熔断（熔断器传染，ca-svc 熔断后 contract-svc/user-svc 自己的 CB 也会被错误打开）。**`ErrCircuitOpen` 保留为 sentinel error**，由调用方在 CB 拦截器内**直接传出不包装**。外层 CB 拦截器收到 `ErrCircuitOpen` 时通过 `errors.Is(err, ErrCircuitOpen)` 识别 → **不调 RecordFailure**（非本服务失败，是上游熔断信号）。同理 Retry 拦截器收到 `ErrCircuitOpen` 也应直接返回不重试（G5 步骤已实现）。
-
-   **`ErrCircuitOpen` 的 GRPCStatus 仍可返回 `Unavailable`**（作为对外暴露给非 grpcx 消费者的 gRPC code），但**对内（拦截器间传递）必须保持 sentinel error 原样**——这是 CB 拦截器"识别的依据"。
-
-5. **重试**：仅 `WithRetryable(ctx)` 标记的调用可重试。最多 2 次，间隔 100ms ± 50ms 随机抖动（防重试波峰），每次前检查 `ctx.Done()`。**重试前过滤错误**：`ErrCircuitOpen`（电路已断开，重试无意义）或非瞬态错误（`InvalidArgument`/`NotFound`/`PermissionDenied`，调用方错误重试同样错误）直接返回不重试。重试耗尽（2 次均失败）记录 WARN 日志含 `service`/`method`/`error` 字段。调用方负责区分幂等/非幂等：只读操作（ValidateCoupon、VerifySignature、GetProduct）标记 retryable；非幂等写操作（支付、核销、证书签发/吊销）不标记——超时后通过幂等键查询结果。
-
-6. **可观测性**：`grpc_circuit_breaker_state` gauge（按 service/state）供 Grafana 告警熔断状态；`grpc_retry_attempts_total` counter（按 service/method）跟踪重试频率。均注册到 `prometheus.DefaultRegisterer`。
-
----
-
-#### 实施步骤
-
-**G1：TimeoutInterceptor + deadline 传播**（需求 G1+G2）
-
-> 需求 G1：`TimeoutInterceptor(defaultTimeout time.Duration) grpc.UnaryClientInterceptor` — 默认 3s，关键操作 5s。
-> 需求 G2：ctx 已有 deadline 取 `min(remaining, defaultTimeout)`；`context.WithTimeout` 返回的 cancel 必须 defer 调用。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestTimeoutInterceptor_NoDeadline`：`context.Background()` → 拦截器注入 3s deadline。`TestTimeoutInterceptor_ExistingShorterDeadline`：ctx 已有 1s deadline → 保持 1s（min(1s, 3s)=1s）。`TestTimeoutInterceptor_ExistingLongerDeadline`：ctx 已有 10s deadline → 收紧到 3s（min(10s, 3s)=3s）。`TestTimeoutInterceptor_AlreadyExpired`：已过期 ctx → 返回 `DeadlineExceeded` 不 panic。`TestTimeoutInterceptor_CancelCalled`：验证 `context.WithTimeout` 返回的 cancel 被 defer 调用（用 spy context 或检查 goroutine leak）
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `TimeoutInterceptor(defaultTimeout)` → `d, ok := ctx.Deadline()` → !ok: `ctx, cancel := context.WithTimeout(ctx, defaultTimeout); defer cancel()` → `invoker`；ok: `remaining := time.Until(d)`，`if remaining > defaultTimeout` → `ctx, cancel := context.WithTimeout(ctx, defaultTimeout); defer cancel()` → `invoker`；否则直接透传 `invoker(ctx, ...)`（`remaining <= defaultTimeout`，不做二次包装） |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): TimeoutInterceptor + deadline 传播（min 语义）` |
-
-**G2：CircuitBreaker 状态机**（需求 G3+G4）
-
-> 需求 G3：`NewCircuitBreaker(failThreshold, openDuration)` — 连续 5 次失败 → 熔断 30s。
-> 需求 G4：Closed → (连续 5 次失败) → Open → (30s 冷却) → HalfOpen → (1 次探测成功) → Closed / (探测失败) → Open。HalfOpen 状态通过 `inProbe atomic.Bool` 保证同时仅 1 个请求作为探测，其余请求直接拒绝（同 Open）。提供 `Reset()` 方法手动强制恢复 Closed。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestCircuitBreaker_ClosedToOpen`：`NewCircuitBreaker(3, 100ms)`，记录 3 次失败 → Open。`TestCircuitBreaker_OpenToHalfOpen`：等待冷却后 `Allow()` 返回 true 且状态→HalfOpen。`TestCircuitBreaker_HalfOpenToClosed`：HalfOpen 时 `RecordSuccess()` → Closed。`TestCircuitBreaker_HalfOpenToOpen`：HalfOpen 时 `RecordFailure()` → 立即回 Open。`TestCircuitBreaker_HalfOpenOnlyOneProbe`：HalfOpen 状态下第 1 个 `Allow()` 返回 true，第 2 个并发 `Allow()` 返回 false。`TestCircuitBreaker_Reset`：Open 下调 `Reset()` → Closed + failCount=0 + inProbe=false。`TestErrCircuitOpen_GRPCStatus`：`status.Convert(ErrCircuitOpen).Code()` → `codes.Unavailable`。`TestErrCircuitOpen_IsSentinel`：`errors.Is(someErr, ErrCircuitOpen)` 对包装后的 ErrCircuitOpen 返回 true。`TestCircuitBreaker_Concurrent`：10 goroutine 并发调 `Allow` + `RecordFailure` → 无 data race。**`TestCircuitBreaker_HalfOpenProbeFailure`**：HalfOpen 探测期间 invoker 因 ctx cancel 返回 `context.Canceled` → 拦截器调 `RecordFailure()` → 状态回 Open（探测失败必须被捕获，否则熔断器卡在 HalfOpen） |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `CircuitBreaker` 结构体：`state`/`failCount`/`failThreshold`/`openDuration`/`openedAt`/`inProbe atomic.Bool`/`mu sync.Mutex`。`Allow() bool` — Open 且未到冷却 → false；Open 且冷却到 + `inProbe.CompareAndSwap(false, true)` 成功 → HalfOpen + true；Open 且冷却到但 CAS 失败（已有探测进行中）→ false；HalfOpen 且 `inProbe` 已设置（探测中）→ false；Closed / 无竞争 HalfOpen → true。**`Allow()` 只返回 bool，不返回 error**——`ErrCircuitOpen` 由调用方（G3 拦截器或调用方自身的重试逻辑）构造。`RecordSuccess()`：Closed 时重置 `failCount=0`；HalfOpen 时 → Closed + `inProbe.Store(false)` + WARN 日志（"circuit breaker closed"）。`RecordFailure()`：Closed 时递增 failCount，达阈值 → Open + `openedAt=now` + WARN 日志；HalfOpen 时 → Open + `inProbe.Store(false)` + WARN 日志（探测失败回 Open，包括 ctx cancel 场景）。`Reset()`：`mu.Lock()` → `state=Closed; failCount=0; inProbe.Store(false)` → INFO 日志（运维手动恢复）。**`RecordNonTransientFailure()`**：`mu.Lock()` → if `state==HalfOpen` → 视为探测失败 → 同 `RecordFailure()` 的 HalfOpen 分支；否则 noop（Closed 时不增 failCount，Open 时已被拒）。所有方法加锁保护。同文件定义 `var ErrCircuitOpen` sentinel error，实现 `GRPCStatus() *status.Status` 方法返回 `codes.Unavailable`（仅供**对外** gRPC 响应；**拦截器内部传递保持原样**，由 G3 防传染逻辑识别） |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): CircuitBreaker 状态机（HalfOpen 单探测 + Reset）` |
-
-**G3：CircuitBreakerInterceptor + 瞬态错误分类**（需求 G6+G7+C-8 防传染）
-
-> 需求 G6：仅瞬态错误计入熔断计数。
-> 需求 G7：InvalidArgument/NotFound/PermissionDenied 不计入。
-> C-8 修复：ErrCircuitOpen 不触发外层 CB RecordFailure（防熔断器传染）。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestCBInterceptor_RecordsTransient`：表驱动——invoker 返回 `Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 各 1 次 → cb 失败计数递增（验证 `RecordFailure` 被调）。`TestCBInterceptor_IgnoresCallerError`：表驱动——invoker 返回 `InvalidArgument`/`NotFound`/`PermissionDenied` 各 1 次 → cb 失败计数**不变**（验证 `RecordNonTransientFailure` 被调——`failCount` 不增不减，**不重置**避免被持续 4xx 清零）。`TestCBInterceptor_OpenCircuit`：cb 已 Open → invoker **不被调用**，返回 `ErrCircuitOpen`（不包装为 gRPC `Unavailable`，保留 sentinel error 供外层 CB 识别——C-8 防传染）。`TestCBInterceptor_NoCBPropagation`：模拟嵌套 CB（外层 A + 内层 B），B 熔断时返回 `ErrCircuitOpen` → A 拦截器收到该 err → **不调 RecordFailure**（`errors.Is(err, ErrCircuitOpen)` 识别） |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `CircuitBreakerInterceptor(cb)` → `cb.Allow()` false → **直接返回 `ErrCircuitOpen`**（不调 `status.Error` 包装）。true → `invoker` → `errors.Is(err, ErrCircuitOpen)` true → 直接返回 err（不 RecordFailure）→ 否则 `pkg/errors.IsTransient(err)` → true 时 `cb.RecordFailure()`，false 时 **`cb.RecordNonTransientFailure()`**（C-3 修复：保持 failCount 不变，不重置，避免攻击者持续 4xx 清零） |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): CircuitBreakerInterceptor + 瞬态错误分类（防 4xx 清零 + 防熔断传染）` |
-
-**G2 步骤 3 增补**：CircuitBreaker 结构体增加 `RecordNonTransientFailure()` 方法，**保持 failCount 不变**（与 `RecordFailure` 区分语义——后者递增，前者仅记录但不触发熔断）。
-
-**G4：每下游独立实例 + 状态日志**（需求 G5）
-
-> 需求 G5：每个下游独立熔断器实例，互不影响。状态变更写 WARN 日志含 service 标识。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestCB_PerServiceIsolation`：两个 CB 实例（payment-svc/coupon-svc），payment 熔断后 coupon 仍放行。`TestCB_StateChangeLogs`：zap/observer 验证 Closed→Open WARN 日志含 `"service":"payment-svc"` |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | CB 构造函数接收 service name。状态变更处：`logger.L().Warn("circuit breaker opened", zap.String("service", cb.service))`。HalfOpen→Closed 和 HalfOpen→Open 同样 WARN |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): 每下游独立熔断器 + 状态变更日志` |
-
-**G5：WithRetryable + RetryInterceptor**（需求 G8+G9+G10+G12）
-
-> 需求 G8：`RetryInterceptor(maxRetries)` — 最多 2 次重试，仅幂等操作。
-> 需求 G9：支付/核销不重试；超时后通过幂等键查询结果（调用方控制，不标记 WithRetryable 即可）。
-> 需求 G10：重试间隔 100ms ± 50ms 随机抖动（防 thundering herd），每次前检查 ctx。
-> 需求 G12：`WithRetryable(ctx)` 标记可重试；未标记的调用不被重试。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestWithRetryable`：`WithRetryable(ctx)` → `IsRetryable(ctx) == true`。`TestRetryInterceptor_RetriesOnTransient`：标记 retryable + invoker 前 2 次返回 `Unavailable`、第 3 次成功 → invoker 被调 3 次。`TestRetryInterceptor_SkipsCircuitOpen`：标记 retryable + invoker 返回 `ErrCircuitOpen` → 直接返回错误，重试 0 次。`TestRetryInterceptor_SkipsCallerError`：标记 retryable + invoker 返回 `InvalidArgument` → 直接返回错误，重试 0 次。`TestRetryInterceptor_NoRetryWithoutMarker`：未标记 retryable → invoker 失败仅 1 次。`TestRetryInterceptor_CtxCancelled`：标记 retryable 但 ctx 在重试间隔中 cancel → 不再重试。`TestRetryInterceptor_ExhaustionLogs`：标记 retryable + invoker 持续返回 `Unavailable` → 重试 2 次后返回错误 + zap/observer 验证 WARN 日志含 `service`/`method` 字段 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `type retryableKey struct{}` → `WithRetryable`/`IsRetryable`。`RetryInterceptor(maxRetries)` → invoker → 失败时先检查：`errors.Is(err, ErrCircuitOpen)` 或 `!pkg/errors.IsTransient(err)` → 直接返回不重试。`IsRetryable(ctx)` + 未达上限 → `jitter := time.Duration(50+rand.Intn(101)) * time.Millisecond` → `time.Sleep(jitter)` → `ctx.Done()` 检查 → 重试。重试耗尽后 `logger.L().Warn("retry exhausted", zap.String("service", service), zap.String("method", method), zap.Error(lastErr))` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): WithRetryable + RetryInterceptor（错误过滤 + 抖动 + 耗尽日志）` |
-
-**G6：ChainUnaryClient 洋葱组合**（需求 G11）
-
-> 需求 G11：`ChainUnaryClient(interceptors ...) grpc.UnaryClientInterceptor` — 按传入顺序外→内包裹。典型：`ChainUnaryClient(Timeout(3s), Retry(2), CB(cb))`。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestChainUnaryClient_Order`：spy interceptor 数组，验证外层先于内层执行（Timeout 先于 Retry 先于 CB）。`TestChainUnaryClient_Integration`：组合真实 Timeout+Retry+CB → 模拟失败场景 → 验证重试次数和熔断计数正确递增 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `ChainUnaryClient(interceptors ...)` → 从右向左 reduce：最右包裹 invoker，依次向左包裹，返回最外层拦截器。执行时顺序为 `interceptors[0](interceptors[1](...(invoker)))` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): ChainUnaryClient 洋葱组合` |
-
-**G7：Prometheus 指标（C-13 补全）**
-
-> 需求：`grpc_circuit_breaker_state` gauge（按 service/state 标签） + `grpc_retry_attempts_total` counter（按 service/method 标签）。What-产出段已声明 `pkg/grpcx/metrics.go`，但 G1-G6 实施步骤遗漏——本步骤补齐。
-
-| 步 | 动作 | 内容 |
-|----|------|------|
-| 1 | **RED** | `TestMetrics_CBStateGaugeOnTransition`：CB Closed→Open 后 `testutil.ToFloat64(circuitBreakerStateGauge.WithLabelValues("payment-svc","open"))` = 1；`TestMetrics_RetryAttemptsCounter`：RetryInterceptor 第 1 次重试后 `testutil.ToFloat64(retryAttemptsTotal.WithLabelValues("payment-svc","Pay"))` 递增 1 |
-| 2 | 确认 FAIL | |
-| 3 | **GREEN** | `pkg/grpcx/metrics.go` 定义：`circuitBreakerStateGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "grpc_circuit_breaker_state", Help: "..."}, []string{"service","state"})` + `retryAttemptsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "grpc_retry_attempts_total", Help: "..."}, []string{"service","method"})` + `init()` 注册到 `prometheus.DefaultRegisterer`。`CircuitBreaker.Allow()` 状态转换（Closed→Open、HalfOpen→Closed/Open）处调 `circuitBreakerStateGauge.WithLabelValues(service, state.String()).Set(1)` + 旧状态 `.Set(0)`。`RetryInterceptor` 重试循环内每次重试 `retryAttemptsTotal.WithLabelValues(service, method).Inc()` |
-| 4 | 确认 PASS | |
-| 5 | commit | `feat(pkg/grpcx): Prometheus 指标（CB 状态 gauge + 重试 counter）` |
-
-依赖：
-- `pkg/errors`（`IsTransient(err)` — 瞬态错误判定，供 CB 和 Retry 拦截器使用）
-- `pkg/logger`（状态变更 WARN/INFO 日志、重试耗尽 WARN 日志）
-- `github.com/prometheus/client_golang`（Prometheus 指标注册与导出）
-- `google.golang.org/grpc`（拦截器类型定义、`status`/`codes` 包）
-
-与 health/db 可并行开发。G1 和 G2-G4 可并行；G5 建议在 G1 之后（重试需超时上下文）；G6 在所有拦截器完成后组合；G7 可与 G3/G5 并行。
-
-**调用方连接管理约束已分散到各服务需求章节**（4.1 user-svc / 4.6 contract-svc / 4.9 order-svc / 4.10 notify-svc / 五 Gateway），各服务实施时按各自下游服务列表建立独立连接。3.6 章节仅提供 `pkg/grpcx` 拦截器库本身，不再集中描述。
 
 ---
 
@@ -320,18 +190,204 @@ order-svc 同步调用 4 个下游（payment/contract/coupon/product），contra
 
 > 提供 MySQL 连接工厂和基于 `db:` struct tag 的列名→字段映射 Scan，消除手动 `rows.Scan(&a, &b, &c)` 的列顺序错误风险。不引入 ORM。
 
-| 需求 | 实施要点 |
-|------|---------|
-| D1 NewMySQL | 连接池：MaxOpen(25)/MaxIdle(5)/ConnMaxLifetime(5min)/ConnMaxIdleTime(1min) + ping |
-| D2 ScanRows | 列名→结构体字段映射，dest 为 `*[]*Struct`，基于 `db:` tag |
-| D3 ScanRow | 单行版本，传播 `sql.ErrNoRows` |
-| D4-D5 | 无匹配列 tag 跳过不报错；无对应列保持零值。仅平铺列→平铺 struct，不支持嵌套 |
+#### 讲解
 
-依赖：config + logger。
+**Why — 为什么需要统一的 DB 封装**
+
+10 个 MySQL 服务各自创建数据库连接。如果没有统一封装，连接池参数分散在各服务 `main.go` 中，默认值不一致会导致资源使用不均——某服务 OpenConns 过高耗尽 MySQL 连接上限，另一个 MaxIdle=0 每次重建 TCP 连接。
+
+更关键的是，`database/sql` 的 `rows.Scan(&a, &b, &c, ...)` 要求按 **SELECT 列顺序**传参。一旦有人调整 SQL 列顺序（比如加字段），Scan 参数顺序也必须同步——不匹配会导致数据写入错误字段且**不报错**，是极其隐蔽的 bug。基于 `db:` struct tag 的列名映射彻底消除此风险。
+
+**What — 产出什么**
+
+- `pkg/db/mysql.go` — `NewMySQL(dsn string) (*sql.DB, error)` 连接工厂
+- `pkg/db/scan.go` — `ScanRows` + `ScanRow` + `InsertRow`（均基于 `db:` tag 反射引擎）
+- `pkg/db/helpers.go` — `Paginate` + `InClause`（SQL 片段构建辅助，无需反射）
+- `pkg/db/tx.go` — `WithTx`（事务辅助）
+- `pkg/db/version.go` — `UpdateWithVersion`（乐观锁更新）
+- `pkg/db/mysql_test.go` / `pkg/db/scan_test.go` / `pkg/db/helpers_test.go` / `pkg/db/tx_test.go` / `pkg/db/version_test.go`
+
+**How — 设计原理**
+
+1. **连接池默认值**：`MaxOpenConns(25)` × 10 服务 = 250 上限，MySQL `max_connections` 需 ≥ 300。`MaxIdleConns(5)` 保活空闲连接避免高频 TCP 重建。`ConnMaxLifetime(5min)` 远小于 MySQL `wait_timeout`（默认 8h），杜绝使用已被 MySQL 端关闭的连接。`ConnMaxIdleTime(1min)` 超时回收减少 MySQL 端 Sleep 连接堆积。`NewMySQL` 构造后调 `db.Ping()` 验证连接有效性，失败返回 error。
+
+2. **Scan 列名映射**（D2/D3）：`rows.Columns()` 获取列名 → 反射遍历 dest struct 字段的 `db:` tag → 建立列名→字段索引 map → 构建 `[]any` scan 目标（未匹配列保持 nil，利用 `database/sql` 的 nil-skip 行为）→ `rows.Scan(targets...)`。每行通过 `reflect.New(elemType)` 动态分配新实例。调用方写 `var users []*User; ScanRows(rows, &users)` 即可，无需手动 `new(T)`。
+
+3. **类型映射**：支持 `int` / `int64` / `float64` / `string` / `bool` / `time.Time` 及 `sql.Null*` 类型。MySQL 驱动将 TEXT/VARCHAR 返回为 `[]byte`，Scan 自动 `string([]byte)` 转换。`DECIMAL` 列映射到 `string`（避免浮点精度丢失——金额字段安全）。
+
+4. **容错约定**（D4/D5）：DB 结果集多出列 → 跳过不报错 + DEBUG 日志（适应 `SELECT *` 场景下列增减）。struct 字段在结果集中无对应列 → 保持零值（同一 struct 可复用于不同列子集的查询）。不支持嵌套 struct / 嵌入展开 / 外键关联映射——仅平铺列→平铺 struct。JOIN 结果用平铺 struct（含重复列前缀如 `product_name` / `category_name`）接收，关联组装由 service 层完成。
+
+5. **不引入 ORM**（D5）：SQL 由调用方手写（参数化查询满足 GC7）。迁移统一 `golang-migrate/migrate`（满足 GC24）。本模块仅消除 Scan 痛点，不做查询构建、关联加载、变更追踪。
+
+6. **CRUD 辅助（D6-D10 🆕）**：在 `database/sql` 之上提供零反射/低反射成本的便捷封装——`Paginate` 消除分页样板代码（GC23 合规）、`InClause` 消除占位符数量不匹配 bug、`InsertRow` 复用 `db:` tag 引擎消除写侧列顺序风险、`WithTx` 防止事务 Rollback 遗漏、`UpdateWithVersion` 标准化乐观锁模式（order-svc OR14）。这些封装不隐藏 SQL——调用方仍需手写 WHERE 条件和 JOIN，仅消除最易出错的机械性重复。
+
+**依赖**：config（DSN 从 `viper` 读取）、logger（连接失败 ERROR、成功 INFO、Scan 跳列 DEBUG）。
 
 ---
 
-### 3.8 pkg/middleware — HTTP 中间件
+#### 实施步骤
+
+**D1：NewMySQL 连接工厂**
+
+> 需求 D1：`NewMySQL(dsn string) (*sql.DB, error)` — 连接池 MaxOpen(25)/MaxIdle(5)/ConnMaxLifetime(5min)/ConnMaxIdleTime(1min) + ping 验证。
+
+**涉及文件：** 新建 `pkg/db/mysql.go` + `pkg/db/mysql_test.go`。
+
+> **知识点 — MySQL 连接池参数的作用：** `SetMaxOpenConns` 是硬上限——同时最多 N 条连接，超出的请求排队。`SetMaxIdleConns` 是空闲保活数——空闲连接太多浪费 MySQL 资源，太少则每次请求都要 TCP 握手（~1ms 延迟）。`SetConnMaxLifetime` 是连接的最大存活时间——MySQL 默认 8h 后主动断开空闲连接，必须在此前由客户端主动回收，否则下次使用会 `driver: bad connection`。`SetConnMaxIdleTime` 是空闲超时回收——减少 MySQL `SHOW PROCESSLIST` 中的 Sleep 连接。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 3 个测试函数**：<br><br>① `TestNewMySQL_PoolDefaults`：用 `testcontainers-go` 拉起 MySQL 容器（`mysql:8.0`），`NewMySQL(dsn)` 创建连接。用 `db.Stats()` 断言 `MaxOpenConnections == 25`。`db.QueryRowContext(ctx, "SELECT 1")` 执行成功返回，验证连接可用。<br><br>② `TestNewMySQL_PingFailure`：传无效 DSN（`"root:badpass@tcp(127.0.0.1:3306)/test"`），断言 `NewMySQL` 返回 error 且 `err.Error()` 含 "ping" 字样（Ping 失败而非 Open 失败——区分两类错误）。<br><br>③ `TestNewMySQL_ConnectionReuse`：创建连接后，for 循环 3 次 `db.QueryRowContext(ctx, "SELECT 1")`，均成功。`db.Stats()` 验证 `Idle > 0`（第二次请求复用而非新建 TCP 连接）。 |
+| 2 | 确认 FAIL | `go test -run 'TestNewMySQL' ./db/` — 预期 `NewMySQL` 未定义。 |
+| 3 | **GREEN** | **实现 `NewMySQL(dsn string) (*sql.DB, error)`**：<br><br>**Step 1 — 打开连接：** `db, err := sql.Open("mysql", dsn)`，`err != nil` 则返回 `fmt.Errorf("pkg/db: sql.Open: %w", err)`。<br>**Step 2 — 配置连接池：** `db.SetMaxOpenConns(25)` / `db.SetMaxIdleConns(5)` / `db.SetConnMaxLifetime(5 * time.Minute)` / `db.SetConnMaxIdleTime(1 * time.Minute)`。<br>**Step 3 — Ping 验证：** `ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second); defer cancel()` → `db.PingContext(ctx)` 失败则 `db.Close()` 并返回 `fmt.Errorf("pkg/db: ping: %w", err)`。<br><br>**为什么 Ping 失败要 Close？** `sql.Open` 成功后即便 Ping 失败，连接池对象仍存在（只是没有可用连接）。不 Close 会泄漏连接池（内部有 goroutine 定期清理 idle 连接）。 |
+| 4 | 确认 PASS | `go test -race -run 'TestNewMySQL' ./db/` — 3/3 PASS。 |
+| 5 | commit | `feat(pkg/db): NewMySQL 连接工厂（连接池 + Ping 验证）` |
+
+**D2：ScanRows 列名→结构体映射**
+
+> 需求 D2：`ScanRows(rows *sql.Rows, dest any) error` — 列名→结构体字段映射，dest 为 `*[]*Struct`，基于 `db:` tag。遍历所有行，动态分配 struct 实例。
+
+**涉及文件：** 新建 `pkg/db/scan.go` + `pkg/db/scan_test.go`（用 `sqlmock` 模拟 `*sql.Rows`，无需真实 MySQL）。
+
+> **知识点 — 反射 Scan 核心流程：** ① `rows.Columns()` 获得 `["id", "name", "email"]`。② `reflect.TypeOf(User{})` 遍历字段，读 `db:"name"` tag，建立 `map[string]int{"id":0, "name":1, "email":2}`。③ 对每行 `reflect.New(elemType)` 创建 `*User` → 为每个列取其字段地址 → 构建 `[]any{&user.ID, &user.Name, &user.Email}` → `rows.Scan(targets...)` → append 到 dest slice。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 4 个测试函数**：<br><br>① `TestScanRows_MapsColumns`：定义 struct `User`，字段带 `db:` tag（`ID int64 \`db:"id"\`` / `Name string \`db:"name"\`` / `Email string \`db:"email"\``）。sqlmock 返回列 `["id", "name", "email"]`，数据 `[1, "Alice", "alice@test.com"]`。断言 `len(users)==1`，`users[0].ID==1`，`users[0].Name=="Alice"`。<br><br>② `TestScanRows_MultipleRows`：sqlmock 返回 3 行。断言 `len(users)==3`，各行独立不互相覆盖。<br><br>③ `TestScanRows_EmptyResult`：sqlmock 返回空结果（`rows.Next()` 立即 false）。断言 `len(users)==0`，无 error。<br><br>④ `TestScanRows_RowsErr`：sqlmock 构造 `rows.Err()` 返回连接错误。断言 `ScanRows` 返回该错误（`rows.Err()` 在循环后检查并传播——丢失 `rows.Err()` 是常见的静默吞错模式）。 |
+| 2 | 确认 FAIL | `go test -run 'TestScanRows' ./db/` — 预期 `ScanRows` 未定义。 |
+| 3 | **GREEN** | **实现 `ScanRows(rows *sql.Rows, dest any) error`**：<br><br>**Step 1 — 类型断言：** `destVal := reflect.ValueOf(dest)`，断言 `Kind() == Ptr` 且 `Elem().Kind() == Slice`，否则返回 `fmt.Errorf("pkg/db: ScanRows dest must be *[]*Struct, got %T", dest)`。<br>**Step 2 — 获取元素类型：** `elemType := destVal.Elem().Type().Elem().Elem()`（`[]*User` → `*User` → `User`）。<br>**Step 3 — 构建列名→字段索引 map：** `columns, _ := rows.Columns()` → for i, field := range elemType 的字段 → `tag := strings.Split(field.Tag.Get("db"), ",")[0]` → if tag == "" or tag == "-" → skip → `colIndex[tag] = i`。<br>**Step 4 — 逐行 Scan：** `for rows.Next()` → `row := reflect.New(elemType)` → `targets := make([]any, len(columns))` → for i, col := range columns → if idx, ok := colIndex[col]; ok → `targets[i] = row.Elem().Field(idx).Addr().Interface()`（nil 的元素 `database/sql` 自动跳过）→ `rows.Scan(targets...)` → `reflect.Append(destSlice, row)`。<br>**Step 5 — 跳列 DEBUG 日志：** 遍历 columns 时，若某列在 colIndex 中不存在（被跳过），调 `logger.L().Debug("pkg/db: column skipped", zap.String("column", col))`（满足 How 设计原理第 4 点的 DEBUG 日志约定）。<br>**Step 6 — 返回：** `destVal.Elem().Set(resultSlice)`，`return rows.Err()`。 |
+| 4 | 确认 PASS | `go test -run 'TestScanRows' ./db/` — 4/4 PASS。 |
+| 5 | commit | `feat(pkg/db): ScanRows 列名→struct 映射（反射 + db: tag）` |
+
+**D3：ScanRow 单行版本**
+
+> 需求 D3：`ScanRow(row *sql.Row, dest any) error` — 单行版，传播 `sql.ErrNoRows`（不吞没），调用方以此区分「查询无结果」与「系统错误」。
+
+**涉及文件：** 编辑 `pkg/db/scan.go`（追加 `ScanRow`）+ `pkg/db/scan_test.go`（追加测试）。
+
+> **知识点 — `*sql.Row` 的限制：** `*sql.Row` 没有 `Columns()` 方法——它只暴露一个 `Scan`。这意味着 ScanRow **无法按列名映射**，只能按**字段声明顺序**匹配列顺序。如果调用方需要列名安全映射，应使用 `db.Query()` + `ScanRows` + 取第一行。`ScanRow` 是便捷方法，牺牲列名安全性换取简洁性。文档中须注明此限制。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 2 个测试函数**：<br><br>① `TestScanRow_Success`：sqlmock 返回单行 `[42, "Bob"]`，struct 有 `ID int64` / `Name string`（按此顺序声明）。断言 `user.ID==42`，`user.Name=="Bob"`。<br><br>② `TestScanRow_ErrNoRows`：sqlmock 的 `row.Scan` 返回 `sql.ErrNoRows`。断言 `errors.Is(err, sql.ErrNoRows)==true`——调用方据此将"无结果"视为业务正常（`if errors.Is(err, sql.ErrNoRows) { return nil, nil }`）。 |
+| 2 | 确认 FAIL | `go test -run 'TestScanRow' ./db/` — 预期 `ScanRow` 未定义。 |
+| 3 | **GREEN** | **实现 `ScanRow(row *sql.Row, dest any) error`**：<br><br>**Step 1 — 类型断言：** `destVal := reflect.ValueOf(dest)`，断言 `Kind() == Ptr && Elem().Kind() == Struct`，否则返回 `fmt.Errorf("pkg/db: ScanRow dest must be *Struct, got %T", dest)`。<br>**Step 2 — 按字段顺序构建 targets：** `elemType := destVal.Elem().Type()` → `targets := make([]any, elemType.NumField())` → for i → `targets[i] = destVal.Elem().Field(i).Addr().Interface()`。<br>**Step 3 — Scan：** `err := row.Scan(targets...)` → 直接返回 err（`sql.ErrNoRows` 原样传播）。 |
+| 4 | 确认 PASS | `go test -run 'TestScanRow' ./db/` — 2/2 PASS。 |
+| 5 | commit | `feat(pkg/db): ScanRow 单行扫描（按字段顺序，传播 sql.ErrNoRows）` |
+
+**D4：容错约定 — 无匹配列跳过 / 缺失列零值**
+
+> 需求 D4：无匹配列的 tag 跳过不报错；无对应列保持零值。
+
+**涉及文件：** 编辑 `pkg/db/scan_test.go`（追加测试——D2 GREEN 实现已利用 `database/sql` 的 nil-skip 行为实现了容错，本步骤补全边界测试验证）。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 3 个测试函数**：<br><br>① `TestScanRows_SkipsUnmatchedColumn`：DB 返回列 `["id", "name", "extra_field"]`，struct 仅定义 `ID`/`Name`（无 `extra_field` 字段）。断言不报错，`user.ID`/`user.Name` 正确填充。<br><br>② `TestScanRows_KeepZeroForMissingColumn`：DB 返回列 `["id"]`，struct 定义 `ID`/`Name`/`Email`。断言 `user.ID` 正确，`user.Name`/`user.Email` 为零值 `""`。<br><br>③ `TestScanRows_UntaggedField`：struct 含无 `db:` tag 的字段 `InternalCache string`。断言该字段保持零值，不影响其他字段填充。 |
+| 2 | 确认 FAIL | 预期 D2 实现已满足——`targets` 预分配为 `make([]any, len(columns))`，全部初始为 nil，未匹配列保持 nil → `database/sql` 静默跳过 nil target。如果测试 FAIL，检查 `targets` 是否误用 `make([]any, 0)` + append 导致长度不匹配。 |
+| 3 | **GREEN** | **验证 D2 实现已满足 D4 要求**：<br><br>• `targets` 初始化为 `make([]any, len(columns))`，所有元素为 nil。<br>• 匹配到的字段填入 `targets[i] = field.Addr().Interface()`。<br>• 未匹配列保持 nil → `rows.Scan` 对 nil target 静默跳过（`database/sql` 规范行为）。<br>• struct 有字段但结果集无对应列 → 该字段不在 targets 中，保持零值。<br>• 无 `db:` tag 的字段 → colIndex 中不存在，不会被填入 targets。<br><br>**如果 D2 实现使用了 `append` 而非预分配，此处需修正**。 |
+| 4 | 确认 PASS | `go test -run 'TestScanRows' ./db/` — 全部 PASS（含新增 3 个容错测试）。 |
+| 5 | commit | `test(pkg/db): Scan 容错测试 — 未匹配列跳过 / 缺失列零值 / 无 tag 字段忽略` |
+
+**D5：平铺列→平铺 struct（拒绝嵌套）**
+
+> 需求 D5：仅平铺列→平铺 struct，不支持嵌套/关联。不引入 ORM。
+
+**涉及文件：** 编辑 `pkg/db/scan.go`（D2 ScanRows 追加校验）+ `pkg/db/scan_test.go`（追加测试）。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 2 个测试函数**：<br><br>① `TestScanRows_RejectsNestedStruct`：定义 struct 含嵌入 struct（`type OrderWithUser struct { Order; User }` 匿名嵌入或显式嵌套 `Address struct{City string}`）。断言 `ScanRows` 返回 error 且含 "nested" 或 "not supported"——明确拒绝而非静默跳过。<br><br>② `TestScanRows_RejectsNonPointerSlice`：dest 为 `var users []User`（非 `[]*User`）。断言返回 error 且错误信息含 "[]*Struct" 提示用法。 |
+| 2 | 确认 FAIL | `go test -run 'TestScanRows_Rejects' ./db/` — 预期 FAIL（D2 尚未检查嵌套/非指针 slice）。 |
+| 3 | **GREEN** | **在 `ScanRows` 的类型断言步骤追加校验**：<br><br>① **非指针 slice 检测**：`elemPtr := destVal.Elem().Type().Elem()`（slice 元素类型），断言 `elemPtr.Kind() == reflect.Ptr`，否则返回带 `[]*Struct` 用法提示的错误。<br>② **嵌套 struct 检测**：遍历 `elemPtr.Elem()`（即 `*User` → `User`）的字段，若 `field.Type.Kind() == reflect.Struct` 且该字段**有 `db:` tag 指向非 "-" 的列**，则返回 `fmt.Errorf("pkg/db: nested struct field %q not supported — use flat struct", field.Name)`。**显式跳过**的情况：`db:"-"` tag（显式忽略）、无 `db:` tag（D4 容错忽略）。<br>③ **tag 选项规范化**：`db:` tag 可能含额外选项（`db:"id,omitempty"`）——在 colIndex 构建时已用 `strings.Split(tag, ",")[0]` 处理，此处无需额外改动。 |
+| 4 | 确认 PASS | `go test -run 'TestScanRows' ./db/` — 全部 PASS（D5 约束测试 + 原有 D2/D4 测试均通过）。覆盖率 ≥ 80%。 |
+| 5 | commit | `feat(pkg/db): 拒绝嵌套 struct 和非指针 slice — 平铺列约束 + 用法错误提示` |
+
+**D6 🆕：分页辅助 — Paginate**
+
+> 需求 D6：`Paginate(page, pageSize int) (limit, offset int, error)` — 标准化分页参数，默认 pageSize=20，最大 100，超限返回 error。
+
+**涉及文件：** 编辑 `pkg/db/helpers.go`（Paginate + InClause 合并为 SQL 片段构建辅助）+ `pkg/db/helpers_test.go`。
+
+> **知识点 — 为什么分页封装有价值：** GC23 要求所有列表 API 使用 `LIMIT OFFSET`。原始写法每个 endpoint 重复 pageSize 默认值/上限校验/offset 计算共 6 行，10 个服务 × 每个服务 3-5 个列表 API = 180-300 行重复代码。封装后一行 `limit, offset, err := db.Paginate(page, pageSize)`。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 4 个测试函数**：<br><br>① `TestPaginate_Defaults`：传入 `page=0, pageSize=0`，断言返回 `limit=20, offset=0, err=nil`（零值用默认值）。<br>② `TestPaginate_CustomPage`：传入 `page=3, pageSize=10`，断言 `limit=10, offset=20`。<br>③ `TestPaginate_MaxExceeded`：传入 `pageSize=200`，断言返回 error 且含 "max" 字样。<br>④ `TestPaginate_Negative`：传入 `page=-1` 或 `pageSize=-5`，断言返回 error（负值是非法输入，不静默用默认值）。 |
+| 2 | 确认 FAIL | `go test -run 'TestPaginate' ./db/` — 预期 `Paginate` 未定义。 |
+| 3 | **GREEN** | **实现 `Paginate(page, pageSize int) (int, int, error)`**：<br>**Step 1 — 负值校验：** if page < 0 → return `0, 0, fmt.Errorf("pkg/db: page must be >= 0, got %d", page)`。if pageSize < 0 → return `0, 0, fmt.Errorf("pkg/db: page_size must be >= 0, got %d", pageSize)`。<br>**Step 2 — 默认值（零值）：** if page == 0 → page = 1。if pageSize == 0 → pageSize = 20。<br>**Step 3 — 上限校验：** if pageSize > 100 → return `0, 0, fmt.Errorf("pkg/db: page_size must be <= 100, got %d", pageSize)`。<br>**Step 4 — 计算：** `limit = pageSize; offset = (page - 1) * pageSize; return`。 |
+| 4 | 确认 PASS | `go test -run 'TestPaginate' ./db/` — 4/4 PASS。 |
+| 5 | commit | `feat(pkg/db): Paginate 分页辅助（默认 20 / 最大 100）` |
+
+**D7 🆕：IN 子句展开 — InClause**
+
+> 需求 D7：`InClause(prefix string, values []any) (string, []any, error)` — 自动生成 `?` 占位符并拼接 args，空 values 返回 error。
+
+**涉及文件：** 编辑 `pkg/db/helpers.go`（与 Paginate 同文件）+ `pkg/db/helpers_test.go`。
+
+> **知识点 — IN 子句的手写陷阱：** `strings.Repeat("?,", len(ids))[:len-1]` 这行有三个隐藏 bug：① len(ids)==0 时 Repeat 返回 ""，切片 `""[:1]` panic；② `?` 数量与 args 数量不一致时 SQL 报错但难以定位；③ 拼接进 SQL 字符串有注入风险（虽然用了 `?` 占位符参数化，但占位符本身的构建逻辑分散在各服务容易出错）。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 3 个测试函数**：<br><br>① `TestInClause_Valid`：`InClause("WHERE id IN", []any{1, 2, 3})` → 返回 `("WHERE id IN (?,?,?)", []any{1,2,3})`。<br>② `TestInClause_Empty`：传入 `[]any{}`，断言返回 error 且含 "empty" 字样。<br>③ `TestInClause_Single`：传入 `[]any{42}`，返回 `"WHERE id IN (?)"`——单个值也生成占位符（调用方无需判断 len==1 走 `=` 分支）。 |
+| 2 | 确认 FAIL | `go test -run 'TestInClause' ./db/` — 预期 `InClause` 未定义。 |
+| 3 | **GREEN** | **实现 `InClause(prefix string, values []any) (string, []any, error)`**：<br>**Step 1 — 空校验：** if len(values) == 0 → return `"", nil, fmt.Errorf("pkg/db: InClause values must not be empty")`。<br>**Step 2 — 构建占位符：** `placeholders := make([]string, len(values))` → for i := range values → `placeholders[i] = "?"`。<br>**Step 3 — 拼接：** `query := fmt.Sprintf("%s (%s)", prefix, strings.Join(placeholders, ","))`，`args := values`，return。 |
+| 4 | 确认 PASS | `go test -run 'TestInClause' ./db/` — 3/3 PASS。 |
+| 5 | commit | `feat(pkg/db): InClause IN 子句展开（防空 slice panic + 占位符数量不匹配）` |
+
+**D8 🆕：结构体 INSERT — InsertRow**
+
+> 需求 D8：`InsertRow(ctx context.Context, db *sql.DB, table string, src any) (sql.Result, error)` — 基于 `db:` tag 反射生成 `INSERT INTO table (cols) VALUES (?,...)`。返回 `sql.Result` 供调用方按需取 `LastInsertId()`（auto-increment 主键场景）或 `RowsAffected()`。
+
+**涉及文件：** 编辑 `pkg/db/scan.go`（追加 `InsertRow`，复用 D2 的 colIndex 构建逻辑）+ `pkg/db/scan_test.go`（追加测试）。
+
+> **知识点 — INSERT 的列顺序问题与 SELECT 对称：** `INSERT INTO users (name, email, role) VALUES (?, ?, ?)` 中的列名列表和 VALUES 列表必须一一对应。加字段后如果只加在 struct 不更新 SQL，列名顺序不匹配导致数据写入错误列。复用 D2 的 `db:` tag 反射引擎——从 struct 自动提取 `db:` tag → 生成列名列表和占位符列表，彻底消除此风险。
+>
+> **安全约定 — table 参数：** `table` 直接拼入 SQL 字符串（SQL 标识符不能用 `?` 占位符参数化）。**必须为编译期常量**（如 `"users"`、`"orders"`），**禁止**从用户输入或外部配置读取。`columns` 来自 struct 的 `db:` tag，编译期固定，无注入风险。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 4 个测试函数**（用 `sqlmock`）：<br><br>① `TestInsertRow_Basic`：struct `User{Name:"Alice", Email:"alice@test.com"}` 带 `db:` tag。断言 sqlmock 收到的 SQL 为 `INSERT INTO users (name, email) VALUES (?, ?)`，args 为 `["Alice", "alice@test.com"]`。断言返回的 `sql.Result` 非 nil。<br>② `TestInsertRow_SkipsUntagged`：struct 含无 `db:` tag 的字段。断言该字段不在 INSERT 列中。<br>③ `TestInsertRow_ReturnsExecError`：sqlmock 返回连接错误，断言 `InsertRow` 传播该错误。<br>④ `TestInsertRow_LastInsertId`：sqlmock 返回 `LastInsertId=42`。断言 `result.LastInsertId() == 42`（auto-increment 主键场景）。 |
+| 2 | 确认 FAIL | `go test -run 'TestInsertRow' ./db/` — 预期 `InsertRow` 未定义。 |
+| 3 | **GREEN** | **实现 `InsertRow(ctx context.Context, db *sql.DB, table string, src any) (sql.Result, error)`**：<br>**Step 1 — 反射提取：** `v := reflect.ValueOf(src)`，断言 `Kind() == Ptr && Elem().Kind() == Struct`。<br>**Step 2 — 构建列名列表和 args：** 遍历 `v.Elem().Type()` 的字段 → `tag := strings.Split(field.Tag.Get("db"), ",")[0]` → if tag == "" or tag == "-" → skip → `columns = append(columns, tag); args = append(args, v.Elem().Field(i).Interface())`。<br>**Step 3 — 执行：** `query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", table, strings.Join(columns, ", "), strings.Repeat("?,", len(columns))[:len(columns)*2-1])` → `return db.ExecContext(ctx, query, args...)`。调用方可按需 `result.LastInsertId()` 或忽略。 |
+| 4 | 确认 PASS | `go test -run 'TestInsertRow' ./db/` — 4/4 PASS。 |
+| 5 | commit | `feat(pkg/db): InsertRow 结构体 INSERT（复用 db: tag 反射引擎）` |
+
+**D9 🆕：事务辅助 — WithTx**
+
+> 需求 D9：`WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error` — 自动 Begin/Commit/Rollback，fn 返回 nil 才 Commit，panic 时仍 Rollback。
+
+**涉及文件：** 新建 `pkg/db/tx.go` + `pkg/db/tx_test.go`。
+
+> **知识点 — 事务的常见泄漏模式：** ① `defer tx.Rollback()` 后 `tx.Commit()` 成功返回——Rollback 在已提交的 tx 上调用是 no-op（无害但误导）；② 错误路径忘记 `tx.Rollback()`——连接不归还池，事务持有的行锁不释放；③ panic 时 `defer tx.Rollback()` 需要配合 `recover()`——直接 defer 不 recover 的话 Rollback 会执行，但 goroutine 仍 crash。`WithTx` 用 `defer` + `recover` 处理这三种情况。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 3 个测试函数**（用真实 MySQL 或 sqlmock 的 `ExpectBegin`/`ExpectCommit`/`ExpectRollback`）：<br><br>① `TestWithTx_Commit`：fn 返回 nil → 断言事务调了 Commit 而非 Rollback。<br>② `TestWithTx_Rollback`：fn 返回 error → 断言事务调了 Rollback，`WithTx` 返回该 error。<br>③ `TestWithTx_Panic`：fn 中 panic → 断言事务调了 Rollback（defer+recover），panic 重新抛出（`recover()` 后再 `panic(err)`）。 |
+| 2 | 确认 FAIL | `go test -run 'TestWithTx' ./db/` — 预期 `WithTx` 未定义。 |
+| 3 | **GREEN** | **实现 `WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error`**：<br>**Step 1 — Begin：** `tx, err := db.BeginTx(ctx, nil)` → `err != nil` 则返回 `fmt.Errorf("pkg/db: begin tx: %w", err)`。<br>**Step 2 — defer Rollback：** `defer tx.Rollback()`（Commit 后 Rollback 是 no-op，安全）。<br>**Step 3 — recover panic：** `defer func() { if r := recover(); r != nil { tx.Rollback(); panic(r) } }()`。**不赋值 err**——panic 后函数不正常返回，named return 的赋值是死代码。先显式 Rollback 再重新 panic，确保 Rollback 在 panic 传播前执行。注意：此 defer 在 Step 2 的 defer **之后**注册，LIFO 顺序下**先执行**——Rollback 在这里执行后，Step 2 的 defer Rollback 变为 no-op（已回滚）。<br>**Step 4 — 执行 fn + Commit：** `if err := fn(tx); err != nil { return err }` → `return tx.Commit()`。 |
+| 4 | 确认 PASS | `go test -run 'TestWithTx' ./db/` — 3/3 PASS。 |
+| 5 | commit | `feat(pkg/db): WithTx 事务辅助（自动 Rollback + panic 安全）` |
+
+**D10 🆕：乐观锁更新 — UpdateWithVersion**
+
+> 需求 D10：`UpdateWithVersion(ctx context.Context, db *sql.DB, query string, version int, args ...any) (bool, error)` — 追加 `AND version = $1` + `SET version = version + 1`。`RowsAffected==0` 返回 `(false, nil)`（版本冲突，非错误）。
+
+**涉及文件：** 新建 `pkg/db/version.go` + `pkg/db/version_test.go`（或并入 `helpers.go`）。
+
+> **知识点 — 乐观锁的版本号约定：** SQL 为 `UPDATE orders SET status=?, version=version+1 WHERE id=? AND version=?`。`version` 占位符在 SQL 中出现两次——等号右侧 `version+1` 是自增，`WHERE version=?` 是校验。
+>
+> **调用约定 — query 参数格式：** `query` 必须为完整的 `UPDATE table SET col1=?, ... WHERE <conditions>` 语句（**必须含 WHERE 子句**）。**实现通过 `strings.LastIndex(query, " WHERE ")` 定位 WHERE 位置**（取最后一个 ` WHERE ` 匹配，避免误匹配列名/值中的 WHERE 子串），在其**之前**的 SET 部分末尾插入 `, version = version + 1`，在 WHERE 部分末尾追加 ` AND version = ?`，args 末尾追加 `version` 值。示例：`UpdateWithVersion(ctx, db, "UPDATE orders SET status=? WHERE id=?", 3, "confirmed", 123)` → 最终 SQL `UPDATE orders SET status=?, version=version+1 WHERE id=? AND version=?`，args `["confirmed", 123, 3]`。**若 query 无 WHERE 子句，返回 error。**<br><br>**OR 安全约定：** 若 WHERE 含 `OR`，调用方**必须用括号包裹**原有条件：`WHERE (status=? OR alt_status=?)`。否则追加 `AND version=?` 后因 AND 优先级高于 OR 会改变语义（`A OR B AND C` ≡ `A OR (B AND C)`，版本检查仅对 B 生效）。
+
+| 步 | 动作 | 内容 |
+|----|------|------|
+| 1 | **RED** | **编写 3 个测试函数**（用 sqlmock）：<br><br>① `TestUpdateWithVersion_Success`：sqlmock 期望 SQL 含 `SET status=?, version=version+1 WHERE id=? AND version=?`，args 含 `["confirmed", 123, 3]`（query 传入 `"UPDATE orders SET status=?"`，args 传入 `["confirmed", 123]`，version=3）。返回 `RowsAffected=1` → 断言 `(true, nil)`。<br>② `TestUpdateWithVersion_Conflict`：sqlmock 返回 `RowsAffected=0` → 断言 `(false, nil)`（版本冲突非 error）。<br>③ `TestUpdateWithVersion_OrWithParens`：query 传入 `"UPDATE orders SET status=? WHERE (alt_id=? OR id=?)"`，version=5。断言最终 SQL 含 `WHERE (alt_id=? OR id=?) AND version=?`，args 末尾为 `5`（括号包裹的 OR 条件 + AND version 正确组合）。 |
+| 2 | 确认 FAIL | `go test -run 'TestUpdateWithVersion' ./db/` — 预期 `UpdateWithVersion` 未定义。 |
+| 3 | **GREEN** | **实现 `UpdateWithVersion(ctx context.Context, db *sql.DB, query string, version int, args ...any) (bool, error)`**：<br>**Step 1 — 定位 WHERE：** `whereIdx := strings.LastIndex(query, " WHERE ")`，若 `whereIdx == -1` → `return false, fmt.Errorf("pkg/db: query must contain WHERE clause")`。<br>**Step 2 — 拼接 SQL：** `setPart := query[:whereIdx]`（SET 部分），`wherePart := query[whereIdx:]`（WHERE 部分，含 ` WHERE ` 前缀）。`fullQuery := setPart + ", version = version + 1" + wherePart + " AND version = ?"`。`fullArgs := append(args, version)`。<br>**Step 3 — 执行：** `result, err := db.ExecContext(ctx, fullQuery, fullArgs...)` → `err != nil` 则返回 `(false, fmt.Errorf("pkg/db: update with version: %w", err))`。<br>**Step 4 — 检查影响行数：** `rows, _ := result.RowsAffected()` → if rows == 0 → `return false, nil`。else → `return true, nil`。 |
+| 4 | 确认 PASS | `go test -run 'TestUpdateWithVersion' ./db/` — 3/3 PASS。 |
+| 5 | commit | `feat(pkg/db): UpdateWithVersion 乐观锁更新（版本冲突返回 false 不报错）` |
+
+---
 
 > 为 gateway 提供令牌桶限流中间件（按 IP + 按角色），防止单个客户端压垮后端。
 

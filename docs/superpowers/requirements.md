@@ -262,9 +262,14 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 |---|------|
 | D1 | `NewMySQL(dsn) (*sql.DB, error)` — 连接池：MaxOpen(25)/MaxIdle(5)/ConnMaxLifetime(5min)/ConnMaxIdleTime(1min) + ping |
 | D2 | `ScanRows(rows, dest)` — 列名→结构体字段映射，dest 为 `*[]*Struct` |
-| D3 | `ScanRow(row, dest)` — 单行版本，传播 `sql.ErrNoRows` |
+| D3 | `ScanRow(row, dest)` — 单行版本，传播 `sql.ErrNoRows`。**限制：** `*sql.Row` 无 `Columns()` 方法，按**字段声明顺序**匹配列顺序（非列名映射）。需列名安全映射时用 `Query` + `ScanRows` 取首行 |
 | D4 | 无匹配列的 tag 跳过不报错；无对应列保持零值 |
 | D5 | 仅平铺列→平铺 struct，不支持嵌套/关联。不引入 ORM |
+| D6 🆕 | `Paginate(page, pageSize int) (limit, offset int, error)` — 分页参数标准化：默认 pageSize=20，最大 100，超限返回 error（400）。响应须含 `total`/`page`/`page_size`（调用方负责 COUNT 查询获取 total） |
+| D7 🆕 | `InClause(prefix string, values []any) (query string, args []any, err error)` — IN 子句展开：自动生成 `?` 占位符并拼接 args，消除占位符数量不匹配 bug。空 values 返回 error |
+| D8 🆕 | `InsertRow(ctx context.Context, db *sql.DB, table string, src any) (sql.Result, error)` — 基于 `db:` tag 反射生成 `INSERT INTO table (cols) VALUES (?,...)`，与 D2 共享 colIndex 构建逻辑。返回 `sql.Result` 供调用方取 `LastInsertId()` |
+| D9 🆕 | `WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error` — 事务辅助：自动 Begin/Commit/Rollback，fn 返回 nil 才 Commit，否则 Rollback 并传播 error。panic 时仍 Rollback |
+| D10 🆕 | `UpdateWithVersion(ctx context.Context, db *sql.DB, query string, version int, args ...any) (bool, error)` — 乐观锁更新：追加 `AND version = $1` 和 `SET version = version + 1`。`RowsAffected==0` 返回 `(false, nil)`（版本冲突，非错误） |
 
 ### 3.8 pkg/middleware — HTTP 中间件
 
