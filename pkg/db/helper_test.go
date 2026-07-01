@@ -39,3 +39,32 @@ func TestPaginate_NegativePage(t *testing.T) {
 	_, _, err := db.Paginate(-1, 20)
 	assert.Error(t, err)
 }
+
+func TestInClause_Single(t *testing.T) {
+	query, args, err := db.InClause("status", []any{"active"})
+	require.NoError(t, err)
+	assert.Equal(t, "status IN (?)", query)
+	assert.Equal(t, []any{"active"}, args)
+}
+
+func TestInClause_Multiple(t *testing.T) {
+	query, args, err := db.InClause("id", []any{1, 2, 3})
+	require.NoError(t, err)
+	assert.Equal(t, "id IN (?,?,?)", query)
+	assert.Equal(t, []any{1, 2, 3}, args)
+	assert.Len(t, args, 3)
+}
+
+func TestInClause_Empty(t *testing.T) {
+	query, args, err := db.InClause("id", []any{})
+	assert.Error(t, err)
+	assert.Empty(t, query)
+	assert.Nil(t, args)
+}
+
+func TestInClause_MixedTypes(t *testing.T) {
+	query, args, err := db.InClause("x", []any{1, "two", 3.0})
+	require.NoError(t, err)
+	assert.Contains(t, query, "x IN (?,?,?)")
+	assert.Len(t, args, 3)
+}

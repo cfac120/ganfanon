@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Paginate normalizes pagination parameters and returns limit, offset, and error.
 //
@@ -22,4 +25,24 @@ func Paginate(page, pageSize int) (limit, offset int, err error) {
 	offset = (page - 1) * pageSize
 	limit = pageSize
 	return
+}
+
+// InClause generates a parameterized SQL IN clause from a column name and values.
+// The caller is responsible for prepending WHERE/AND/OR.
+//
+// Example:
+//
+//	query, args, _ := db.InClause("status", []any{"active", "pending"})
+//	// query = "status IN (?,?)", args = ["active", "pending"]
+//	// Use: db.Query("SELECT * FROM orders WHERE " + query, args...)
+func InClause(column string, values []any) (string, []any, error) {
+	if column == "" || len(values) == 0 {
+		return "", nil, fmt.Errorf("pkg/db: InClause: column/values must not be empty")
+	}
+	placeholders := make([]string, len(values))
+	for i := range values {
+		placeholders[i] = "?"
+	}
+	query := fmt.Sprintf("%s IN (%s)", column, strings.Join(placeholders, ","))
+	return query, values, nil
 }
