@@ -1,0 +1,148 @@
+package db_test
+
+import (
+	"regexp"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cfac120/ganfanon/pkg/db"
+)
+
+// D8 RED ①: 验证 SQL 生成正确 — 列名来自 db: tag，占位符数量一致，参数值正确。
+func TestInsertRow_GeneratesCorrectSQL(t *testing.T) {
+	sqlDB, mock := newMock(t)
+
+	// 使用单 struct 内联定义，精确控制字段和预期 SQL
+	type Product struct {
+		ID   int64  `db:"id"`
+		Name string `db:"name"`
+	}
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO products (id, name) VALUES (?,?)")).
+		WithArgs(int64(1), "Teacup").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	p := Product{ID: 1, Name: "Teacup"}
+	ctx := t.Context()
+	res, err := db.InsertRow(ctx, sqlDB, "products", &p)
+	require.NoError(t, err)
+	assert.NotNil(t, res)
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}
+
+// D8 RED ②: 验证返回的 sql.Result 的 LastInsertId 正确。
+func TestInsertRow_ReturnsLastInsertID(t *testing.T) {
+	sqlDB, mock := newMock(t)
+
+	mock.ExpectExec("INSERT INTO users").
+		WillReturnResult(sqlmock.NewResult(42, 1))
+
+	u := User{ID: 1, Name: "Alice", Email: "alice@test.com"}
+	ctx := t.Context()
+	res, err := db.InsertRow(ctx, sqlDB, "users", &u)
+	require.NoError(t, err)
+
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), id)
+}
+
+// D8 RED ③: struct 含无 db: tag 的字段 — SQL 不含该列，也不作为参数。
+func TestInsertRow_SkipsUntaggedFields(t *testing.T) {
+	sqlDB, mock := newMock(t)
+
+	// Order 有 4 个字段，但 notes 无 db: tag，应被跳过
+	// SQL 应仅含 (id, user_id, total) 三列
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO orders (id, user_id, total) VALUES (?,?,?)")).
+		WithArgs(int64(1), int64(100), float64(99.99)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	type Order struct {
+		ID     int64   `db:"id"`
+		UserID int64   `db:"user_id"`
+		Total  float64 `db:"total"`
+		Notes  string  // 无 db: tag — 应被跳过
+	}
+	o := Order{ID: 1, UserID: 100, Total: 99.99, Notes: "gift wrap"}
+	ctx := t.Context()
+	res, err := db.InsertRow(ctx, sqlDB, "orders", &o)
+	require.NoError(t, err)
+	assert.NotNil(t, res)
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}
+
+// D8 RED ④: 传入 nil src → 返回 error（不 panic）。
+// 泛型签名已保证编译期指针约束，运行时 nil 指针仍需安全处理。
+func TestInsertRow_NilSrcReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	ctx := t.Context()
+	_, err := db.InsertRow[User](ctx, sqlDB, "users", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pkg/db: InsertRow")
+}
+
+// 边界条件: 传入 nil *sql.DB → 返回 error（不 panic）。
+func TestInsertRow_NilDBReturnsError(t *testing.T) {
+	u := User{ID: 1, Name: "Alice"}
+	ctx := t.Context()
+	_, err := db.InsertRow(ctx, nil, "users", &u)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "db is nil")
+}
+
+// 边界条件: 泛型 T 为非 struct 类型 → 编译期已约束，此处验证运行时错误信息。
+func TestInsertRow_NonStructTypeReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	ctx := t.Context()
+	v := 42
+	_, err := db.InsertRow(ctx, sqlDB, "users", &v) // int is not a struct
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "T must be a struct")
+}
+
+// 边界条件: struct 所有字段无 db: tag 或均为 db:"-" → 返回 error。
+func TestInsertRow_NoTaggedFieldsReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	type Untagged struct {
+		A string
+		B int64
+	}
+	u := Untagged{A: "x", B: 1}
+	ctx := t.Context()
+	_, err := db.InsertRow(ctx, sqlDB, "t", &u)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no db:-tagged fields")
+}
+
+// 边界条件: table 为空字符串 → 返回 error。
+func TestInsertRow_EmptyTableReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	u := User{ID: 1, Name: "Alice"}
+	ctx := t.Context()
+	_, err := db.InsertRow(ctx, sqlDB, "", &u)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "table must not be empty")
+}
+
+// 边界条件: table 含有非法字符（非标识符）→ 返回 error。
+func TestInsertRow_InvalidTableNameReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	u := User{ID: 1, Name: "Alice"}
+	ctx := t.Context()
+	_, err := db.InsertRow(ctx, sqlDB, "users; DROP TABLE users", &u)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid table name")
+}
