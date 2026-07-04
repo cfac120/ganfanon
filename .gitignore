@@ -20,3 +20,6 @@ proto/gen/go/
 .superpowers/
 *.log
 tmp/
+
+docs/superpowers/plans/Finished-Plan-07-03.md
+docs/superpowers/plans/ceramic-trade-implementation-plan.md

@@ -127,7 +127,7 @@ notify-svc 是纯消费方（30 个通知事件），不发布 Kafka 事件。
 | pkg/jwtx | 无外部 pkg 依赖 | gateway、user-svc、notify-svc |
 | pkg/grpcx | logger、errors | order-svc、contract-svc（gRPC 调用方） |
 | pkg/db | config、logger | 10 个 MySQL 服务（notify-svc 用 MongoDB） |
-| pkg/middleware | jwtx、logger | gateway |
+| pkg/middleware | jwtx、logger、apperr | gateway |
 | pkg/outbox | logger、config、db | order-svc、product-svc、user-svc、sourcing-svc |
 | proto/ | 无代码依赖 | 全部 gRPC 服务 |
 
@@ -262,14 +262,13 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 |---|------|
 | D1 | `NewMySQL(dsn) (*sql.DB, error)` — 连接池：MaxOpen(25)/MaxIdle(5)/ConnMaxLifetime(5min)/ConnMaxIdleTime(1min) + ping |
 | D2 | `ScanRows(rows, dest)` — 列名→结构体字段映射，dest 为 `*[]*Struct` |
-| D3 | `ScanRow(row, dest)` — 单行版本，传播 `sql.ErrNoRows`。**限制：** `*sql.Row` 无 `Columns()` 方法，按**字段声明顺序**匹配列顺序（非列名映射）。需列名安全映射时用 `Query` + `ScanRows` 取首行 |
-| D4 | 无匹配列的 tag 跳过不报错；无对应列保持零值 |
-| D5 | 仅平铺列→平铺 struct，不支持嵌套/关联。不引入 ORM |
-| D6 🆕 | `Paginate(page, pageSize int) (limit, offset int, error)` — 分页参数标准化：默认 pageSize=20，最大 100，超限返回 error（400）。响应须含 `total`/`page`/`page_size`（调用方负责 COUNT 查询获取 total） |
-| D7 🆕 | `InClause(prefix string, values []any) (query string, args []any, err error)` — IN 子句展开：自动生成 `?` 占位符并拼接 args，消除占位符数量不匹配 bug。空 values 返回 error |
-| D8 🆕 | `InsertRow(ctx context.Context, db *sql.DB, table string, src any) (sql.Result, error)` — 基于 `db:` tag 反射生成 `INSERT INTO table (cols) VALUES (?,...)`，与 D2 共享 colIndex 构建逻辑。返回 `sql.Result` 供调用方取 `LastInsertId()` |
-| D9 🆕 | `WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error` — 事务辅助：自动 Begin/Commit/Rollback，fn 返回 nil 才 Commit，否则 Rollback 并传播 error。panic 时仍 Rollback |
-| D10 🆕 | `UpdateWithVersion(ctx context.Context, db *sql.DB, query string, version int, args ...any) (bool, error)` — 乐观锁更新：追加 `AND version = $1` 和 `SET version = version + 1`。`RowsAffected==0` 返回 `(false, nil)`（版本冲突，非错误） |
+| D3 | 无匹配列的 tag 跳过不报错；无对应列保持零值 |
+| D4 | 仅平铺列→平铺 struct，不支持嵌套/关联。不引入 ORM |
+| D5 🆕 | `Paginate(page, pageSize int) (limit, offset int, error)` — 分页参数标准化：默认 pageSize=20，最大 100，超限返回 error（400）。响应须含 `total`/`page`/`page_size`（调用方负责 COUNT 查询获取 total） |
+| D6 🆕 | `InClause(prefix string, values []any) (query string, args []any, err error)` — IN 子句展开：自动生成 `?` 占位符并拼接 args，消除占位符数量不匹配 bug。空 values 返回 error |
+| D7 🆕 | `InsertRow(ctx context.Context, db *sql.DB, table string, src any) (sql.Result, error)` — 基于 `db:` tag 反射生成 `INSERT INTO table (cols) VALUES (?,...)`，与 D2 共享 colIndex 构建逻辑。返回 `sql.Result` 供调用方取 `LastInsertId()` |
+| D8 🆕 | `WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error` — 事务辅助：自动 Begin/Commit/Rollback，fn 返回 nil 才 Commit，否则 Rollback 并传播 error。panic 时仍 Rollback |
+| D9 🆕 | `UpdateWithVersion(ctx context.Context, db *sql.DB, opt UpdateVersionOpt, args ...any) (bool, error)` — 乐观锁更新：`UpdateVersionOpt{Table, Set, Where, Version}` 显式组装 SQL，自动注入 `SET version = version + 1` 和 `AND version = ?`。`RowsAffected==0` 返回 `(false, nil)`（版本冲突，非错误） |
 
 ### 3.8 pkg/middleware — HTTP 中间件
 
@@ -644,6 +643,20 @@ MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂�
 | GW3 | 令牌桶限流（pkg/middleware）：按 IP + 按角色 |
 | GW4 | 暴露 `/health` + `/ready` + `/metrics` |
 | GW5 | 审计日志查询代理：代理 Elasticsearch 查询，供管理后台使用 |
+
+**pkg/middleware 使用约定**（GW3 补充）
+
+| # | 约定 |
+|---|------|
+| GW3a | 环境变量：IP 限流 `RATELIMIT_IP_RPS`（默认 10）；角色限流 `RATELIMIT_ROLE_RPS_<ROLE>`（role 取大写，如 `RATELIMIT_ROLE_RPS_CUSTOMER=5`） |
+| GW3b | 推荐默认速率：customer 5 / supplier 10 / sales 15 / order_tracker 15 / inspector 10 / admin 20 / senior_admin 20 |
+| GW3c | 角色限流不区分端点——所有 API 共享同一令牌桶。如需按端点差异化（如 `/api/v1/orders` vs `/api/v1/products`），创建多个 `RateLimitMiddleware` 实例通过 Gin Group 分别应用 |
+| GW3d | burst 默认 `rps × 2`（2 秒突发窗口）。调用方可按需显式传入更大 burst（如 Dashboard 并发场景 `WithIPLimit(10, 30)`）。**必须确保 `burst ≥ rps`**，否则令牌桶永远无法使用超出 burst 的令牌 |
+| GW3e | 集成测试须覆盖 jwtx → middleware 完整链路：设置 JWT secret、签发 token、通过 middleware 发起请求、验证角色限流生效。防止 jwtx context key 名变更导致角色限流静默失效 |
+
+**健康端点豁免**（GW4 补充）
+
+`/health`、`/ready`、`/metrics` 使用独立 Gin Group，不挂载 `RateLimitMiddleware`（这些端点是 K8s 探针和 Prometheus 抓取目标，被限流会导致 Pod 误杀或指标缺失）。
 
 ### 5.2 Dashboard 聚合
 
