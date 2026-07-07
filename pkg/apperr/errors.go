@@ -54,6 +54,12 @@ var (
 		Message:    "conflict",
 		HTTPStatus: 409,
 	}
+	// ErrRateLimitExceeded 请求过快,超出限流速率 (42900)
+	ErrRateLimitExceeded = &AppError{
+		Code:       42900,
+		Message:    "rate limit exceeded",
+		HTTPStatus: 429,
+	}
 )
 
 // 服务端错误 (50xxx) —— 由服务端内部问题导致的错误。

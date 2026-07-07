@@ -12,4 +12,4 @@ lint:
     - ENUM_VALUE_PREFIX
 breaking:
   use:
-    - FILE
+    - WIRE
