@@ -1,0 +1,83 @@
+// product.proto — product-svc gRPC 服务定义
+//
+// product-svc gRPC 供 order-svc 查产品/价格、Gateway Dashboard 聚合统计。
+
+syntax = "proto3";
+
+package ceramic_trade.product.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/product/v1;product";
+
+import "common/v1/common.proto";
+
+// Product — 产品信息
+// status: "draft" / "active" / "discontinued"（使用 string 而非 enum，
+// 产品状态由 product-svc 内部管理，下游通过 GetProductPrice 返回空来间接表达不可售）
+message Product {
+  string product_id = 1;
+  string name = 2;
+  string description = 3;
+  string category_id = 4;
+  string status = 5;
+}
+
+// GetProductRequest — 按 ID 查产品
+message GetProductRequest {
+  string product_id = 1;
+}
+
+// GetProductResponse — 产品查询响应
+message GetProductResponse {
+  Product product = 1;
+}
+
+// ListProductsRequest — 产品列表查询
+message ListProductsRequest {
+  string category_id = 1;                        // 分类筛选（可选）
+  string keyword = 2;                            // 名称/描述搜索关键词（可选）
+  common.v1.Pagination pagination = 3;
+}
+
+// ListProductsResponse — 产品列表响应
+message ListProductsResponse {
+  repeated Product products = 1;
+  common.v1.Pagination pagination = 2;
+}
+
+// GetProductPriceRequest — 查询产品区域价格
+// order-svc 下单前调用验证实时价格
+message GetProductPriceRequest {
+  string product_id = 1;
+  string region = 2;  // product-svc 固定区域之一
+}
+
+// GetProductPriceResponse — 区域价格响应
+message GetProductPriceResponse {
+  common.v1.Money price = 1;  // 空 amount 表示产品在该区域不可售
+}
+
+// GetProductStatsRequest — Dashboard 统计请求
+// time_range 可选，按产品创建时间筛选，空 = 全量
+message GetProductStatsRequest {
+  common.v1.TimeRange time_range = 1;
+}
+
+// GetProductStatsResponse — Dashboard 统计响应
+message GetProductStatsResponse {
+  int64 total_products = 1;                    // 产品总数
+  int64 active_products = 2;                   // 在售产品数
+  int64 discontinued_products = 3;             // 下架产品数
+  map<string, int64> category_distribution = 4; // 按分类分布（key: 分类名）
+}
+
+// ProductService — 产品服务
+service ProductService {
+  // 按 ID 查产品
+  rpc GetProduct(GetProductRequest) returns (GetProductResponse);
+  // 产品列表（支持分类筛选、关键词搜索、分页）
+  rpc ListProducts(ListProductsRequest) returns (ListProductsResponse);
+  // 查询产品区域价格（order-svc 下单前验证实时价格）
+  rpc GetProductPrice(GetProductPriceRequest) returns (GetProductPriceResponse);
+  // Dashboard 聚合统计（只读）
+  rpc GetProductStats(GetProductStatsRequest) returns (GetProductStatsResponse);
+}

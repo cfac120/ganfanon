@@ -1,0 +1,106 @@
+// contract.proto — contract-svc gRPC 服务定义
+//
+// contract-svc 负责合同 HTML 模板渲染（非 PDF）、签章协调（调 ca-svc 验签）、合同状态机。
+// gRPC 供 order-svc 调用。合同渲染不回查任何服务（Request 携带全部数据）。
+// PDF 由浏览器端生成（jsPDF/window.print()）。
+
+syntax = "proto3";
+
+package ceramic_trade.contract.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/contract/v1;contract";
+
+import "common/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+import "buf/validate/validate.proto";
+
+// ContractStatus — 合同状态
+enum ContractStatus {
+  CONTRACT_STATUS_UNSPECIFIED = 0;
+  CONTRACT_STATUS_DRAFT = 1;      // 草稿
+  CONTRACT_STATUS_GENERATED = 2;  // 已生成（渲染完成）
+  CONTRACT_STATUS_SIGNED = 3;     // 已签章
+  CONTRACT_STATUS_VOIDED = 4;     // 已作废
+}
+
+// ContractParty — 合同甲方/乙方信息
+message ContractParty {
+  string name = 1;
+  string address = 2;
+}
+
+// ContractProductLine — 合同产品明细行
+message ContractProductLine {
+  string product_name = 1;
+  string specification = 2;
+  common.v1.Money unit_price = 3;
+  int32 quantity = 4;
+  common.v1.Money subtotal = 5;
+}
+
+// RenderContractRequest — 合同渲染请求（只读，无状态 HTML 渲染）
+// 不回查任何服务——调用方携带渲染所需全部数据
+message RenderContractRequest {
+  string order_id = 1 [(buf.validate.field).string.min_len = 1];
+  ContractParty buyer = 2;
+  ContractParty seller = 3;
+  repeated ContractProductLine items = 4;
+  common.v1.Money total_amount = 5;
+  string payment_terms = 6;    // 付款条款
+  string delivery_terms = 7;   // 交货条款
+  // 合同日期（UTC 零点，仅取日期语义；contract-svc 不做时区转换）
+  google.protobuf.Timestamp contract_date = 8;
+}
+
+message RenderContractResponse {
+  string contract_id = 1;
+
+  // 渲染后的完整 HTML 合同内容
+  // 安全约束：服务端必须对所有用户可控输入（buyer.name / seller.name / product_name 等）
+  // 做 HTML 转义（auto-escape），防止 XSS 攻击——合同签章场景安全性要求高于普通页面
+  // 体积提示：复杂订单 HTML 可能达数 MB，调用方 gRPC client 需配置
+  // grpc.MaxCallRecvMsgSize(16 * 1024 * 1024) 或更大值
+  string html_content = 2;
+}
+
+// CoordinateSignatureRequest — 签章协调请求
+// 服务端幂等——按 order_id 去重，同一订单重复签章返回已有签名数据（CT8）
+// 但调用方策略为永不重试，超时后通过查询确认结果
+message CoordinateSignatureRequest {
+  string order_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cert_id = 2 [(buf.validate.field).string.min_len = 1];
+  bytes document_hash = 3 [(buf.validate.field).bytes.len = 32];
+  bytes signature = 4 [(buf.validate.field).bytes.max_len = 4096];
+
+  // 签章者 IP 地址（IPv4 或 IPv6 格式）
+  // 实现层必须通过 net.ParseIP() 校验，防止非法值写入审计日志
+  // 隐私合规（GDPR）：审计日志长期存储建议脱敏（IPv4 保留前 3 段 / IPv6 保留前 4 组）或哈希化
+  string signer_ip = 5;
+}
+
+// CoordinateSignatureResponse — 签章协调响应
+message CoordinateSignatureResponse {
+  bool verified = 1;
+  string signature_id = 2;
+  google.protobuf.Timestamp timestamp = 3;  // 签章时间
+}
+
+// VoidContractRequest — 作废合同请求（非幂等写，不重试）
+message VoidContractRequest {
+  string order_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// VoidContractResponse — 作废合同响应
+message VoidContractResponse {
+  bool success = 1;
+}
+
+// ContractService — 合同与签章服务
+service ContractService {
+  // 无状态 HTML 合同渲染（只读，不回查任何服务）
+  rpc RenderContract(RenderContractRequest) returns (RenderContractResponse);
+  // 签章协调：调 ca-svc VerifySignature 验签（服务端幂等，调用方不重试）
+  rpc CoordinateSignature(CoordinateSignatureRequest) returns (CoordinateSignatureResponse);
+  // 作废合同（非幂等写，不重试）
+  rpc VoidContract(VoidContractRequest) returns (VoidContractResponse);
+}

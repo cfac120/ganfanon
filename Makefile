@@ -1,13 +1,25 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto lint test build clean dev-up dev-down migrate-up migrate-down docker-build docker-push
+.PHONY: help proto proto-breaking  proto-docs lint test build clean dev-up dev-down migrate-up migrate-down docker-build docker-push
 
 help: ## 显示帮助
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 proto: ## 生成 Proto 代码
-	buf generate proto/
+	@echo "Running buf lint..."
+	cd proto && buf lint
+	@echo "Running buf generate..."
+	cd proto && buf generate
+	@echo "Proto generation complete."
+
+proto-breaking: ## 对比 main 分支检测 breaking change
+	cd proto && buf breaking --against '.git#branch=main'
+
+proto-docs:
+	mkdir -p docs/grpc
+	cd proto && buf generate --template buf.gen.docs.yaml
+	@echo "gRPC docs generated to docs/grpc"
 
 lint: ## 运行 lint
 	golangci-lint run ./...

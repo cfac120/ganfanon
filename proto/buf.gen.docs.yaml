@@ -1,0 +1,10 @@
+# buf.gen.docs.yaml — 仅 gRPC API 文档生成（protoc-gen-doc）
+# 与主 buf.gen.yaml 分离：make proto 只生成 Go 代码，make proto-docs 才生成文档。
+# out 相对于 buf 执行目录(proto/)，故用 ../docs/grpc 落到仓库根 docs/grpc/。
+
+version: v2
+plugins:
+  - local: protoc-gen-doc
+    out: ../docs/grpc
+    opt: markdown,grpc-api-docs.md
+    strategy: all

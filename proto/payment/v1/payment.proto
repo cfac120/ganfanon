@@ -1,0 +1,127 @@
+// payment.proto — payment-svc gRPC 服务定义
+//
+// payment-svc 是模拟支付服务（90%成功/10%失败），纯 gRPC。
+// 仅供 order-svc 调用，客户端不直接访问。支持幂等键去重、退款、超时后查询。
+
+syntax = "proto3";
+
+package ceramic_trade.payment.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/payment/v1;payment";
+
+import "common/v1/common.proto";
+import "buf/validate/validate.proto";
+
+// PaymentType — 支付类型
+enum PaymentType {
+  PAYMENT_TYPE_UNSPECIFIED = 0;
+  PAYMENT_TYPE_DEPOSIT = 1;  // 定金
+  PAYMENT_TYPE_BALANCE = 2;  // 尾款
+}
+
+// PaymentMethod — 支付方式
+enum PaymentMethod {
+  PAYMENT_METHOD_UNSPECIFIED = 0;
+  PAYMENT_METHOD_PAYPAL = 1;
+  PAYMENT_METHOD_ALIPAY = 2;
+  PAYMENT_METHOD_T_T = 3;    // 电汇 T/T（外贸常用）
+}
+
+// TransactionStatus — 交易状态
+// REFUNDED 不在 Stats 统计中——退款是独立交易，不是原支付的状态变更
+enum TransactionStatus {
+  TRANSACTION_STATUS_UNSPECIFIED = 0;
+  TRANSACTION_STATUS_SUCCESS = 1;
+  TRANSACTION_STATUS_FAILED = 2;
+  TRANSACTION_STATUS_REFUNDED = 3;
+}
+
+// PayRequest — 支付请求（非幂等写，不重试，超时 5s）
+message PayRequest {
+  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 幂等键（Redis pay:idem:{key} TTL 24h）
+  string order_id = 2 [(buf.validate.field).string.min_len = 1];
+  common.v1.Money amount = 3;
+  PaymentType payment_type = 4 [(buf.validate.field).enum.defined_only = true];
+  PaymentMethod payment_method = 5 [(buf.validate.field).enum.defined_only = true];
+}
+
+// PayResponse — 支付响应
+message PayResponse {
+  string transaction_id = 1;
+  TransactionStatus status = 2;
+  string message = 3;  // 模拟支付结果描述（如 "Payment simulated successfully"）
+}
+
+// RefundRequest — 退款请求（非幂等写，不重试）
+// 幂等键由服务端自动生成：{order_id}-{payment_type}-REFUND
+message RefundRequest {
+  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];
+  string original_transaction_id = 2 [(buf.validate.field).string.min_len = 1];  // 原交易 ID
+  string order_id = 3 [(buf.validate.field).string.min_len = 1];
+  common.v1.Money amount = 4;
+}
+
+// RefundResponse — 退款响应
+message RefundResponse {
+  string refund_transaction_id = 1;
+  TransactionStatus status = 2;
+}
+
+// QueryPaymentRequest — 超时后幂等查询支付结果
+message QueryPaymentRequest {
+  string idempotency_key = 1;  // 用原幂等键查询（区分“超时但已成功”与“超时且未成功”）
+}
+
+// QueryPaymentResponse — 支付查询响应
+message QueryPaymentResponse {
+  string transaction_id = 1;
+  TransactionStatus status = 2;
+}
+
+// QueryRefundRequest — 超时后幂等查询退款结果
+message QueryRefundRequest {
+  string idempotency_key = 1;
+}
+
+// QueryRefundResponse — 退款查询响应
+message QueryRefundResponse {
+  string refund_transaction_id = 1;  // 退款交易 ID（与原支付 transaction_id 区分）
+  TransactionStatus status = 2;
+}
+
+// GetPaymentStatsRequest — Dashboard 统计请求
+// time_range 可选，空 = 全量统计
+message GetPaymentStatsRequest {
+  common.v1.TimeRange time_range = 1;
+}
+
+// GetPaymentStatsResponse — Dashboard 统计响应
+//
+// 语义说明：
+//   total_transactions / total_amount / success_count / failed_count 仅统计 Pay() 调用
+//   total_amount 为成功支付的 Gross 金额（非 Net）
+//   refunded_count / refunded_amount 为独立的退款维度（从 Refund() 统计）
+//   TransactionStatus.REFUNDED 不在 Stats 统计中
+message GetPaymentStatsResponse {
+  int64 total_transactions = 1;      // 支付交易总数
+  common.v1.Money total_amount = 2;  // 成功支付总金额（Gross）
+  int64 success_count = 3;           // 成功支付笔数
+  int64 failed_count = 4;            // 失败支付笔数
+  int64 refunded_count = 5;          // 退款笔数
+  common.v1.Money refunded_amount = 6; // 退款总金额
+}
+
+// PaymentService — 模拟支付服务
+service PaymentService {
+  // 支付（非幂等写，不重试，超时 5s）
+  rpc Pay(PayRequest) returns (PayResponse);
+  // 退款（非幂等写，不重试）
+  rpc Refund(RefundRequest) returns (RefundResponse);
+  // 查询支付结果（只读，可重试 2 次）
+  rpc QueryPayment(QueryPaymentRequest) returns (QueryPaymentResponse);
+  // 查询退款结果（只读，可重试 2 次）
+  rpc QueryRefund(QueryRefundRequest) returns (QueryRefundResponse);
+  // Dashboard 聚合统计（只读）
+  rpc GetPaymentStats(GetPaymentStatsRequest) returns (GetPaymentStatsResponse);
+}
+

@@ -36,10 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: bufbuild/buf-action@v1
         with:
-          input: proto
-          args: lint
+          fetch-depth: 0
+      - uses: bufbuild/buf-setup-action@v1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run buf lint
+        run: cd proto && buf lint
+      - name: Check breaking changes
+        if: github.event_name == 'pull_request'
+        run: cd proto && buf breaking --against '.git#branch=main'
+      
 
   # ────────────────────────────────────────────
   # Unit Tests

@@ -16,10 +16,12 @@ vendor/
 # Proto generated
 proto/gen/go/
 
+# Proto doc generated (make proto-docs)
+docs/grpc/
+
 # Temp files
 .superpowers/
 *.log
 tmp/
 
-docs/superpowers/plans/Finished-Plan-07-03.md
-docs/superpowers/plans/ceramic-trade-implementation-plan.md
+docs/superpowers/plans/

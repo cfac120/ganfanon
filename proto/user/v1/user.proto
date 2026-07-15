@@ -1,0 +1,61 @@
+// user.proto — user-svc gRPC 服务定义
+//
+// user-svc gRPC 供 notify-svc 查询用户（含 sales_id，建立客户-销售路由映射）
+// 和 Gateway Dashboard 聚合统计。
+
+syntax = "proto3";
+
+package ceramic_trade.user.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/user/v1;user";
+
+import "common/v1/common.proto";
+
+// User — 用户信息（gRPC 内部通信最小字段集）
+// 完整用户信息（含密码哈希、refresh token 等敏感字段）通过 REST 返回给客户端，
+// gRPC 层遵循最小权限原则，不暴露敏感数据。
+message User {
+  string user_id = 1;
+  string email = 2;
+  string name = 3;
+  string role = 4;       // 角色名（customer/admin/sales 等）
+  string country = 5;    // ISO 3166-1 alpha-2
+  string region = 6;     // 区域名称
+  string status = 7;     // 账号状态（active/disabled）
+  string cert_id = 8;    // 证书 ID（仅 customer 角色非空）
+  string sales_id = 9;   // 绑定销售 user_id（仅 customer 角色非空，notify-svc 路由用）
+}
+
+// GetUserRequest — 按 ID 查用户
+message GetUserRequest {
+  string user_id = 1;
+}
+
+// GetUserResponse — 用户查询响应
+message GetUserResponse {
+  User user = 1;
+}
+
+// GetUserStatsRequest — Dashboard 统计请求
+// time_range 可选，按用户注册时间筛选，空 = 全量
+message GetUserStatsRequest {
+  common.v1.TimeRange time_range = 1;
+}
+
+// GetUserStatsResponse — Dashboard 统计响应
+message GetUserStatsResponse {
+  int64 total_users = 1;                       // 总用户数
+  map<string, int64> role_distribution = 2;    // 按角色分布（key: 角色名）
+  int64 active_customers = 3;                  // 活跃客户数
+  int64 total_suppliers = 4;                   // 供应商总数
+  map<string, int64> region_distribution = 5;  // 按区域分布（key: 区域名，value: 客户数）
+}
+
+// UserService — 用户服务
+service UserService {
+  // 按 ID 查用户（含 sales_id，notify-svc WebSocket 连接时调用）
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  // Dashboard 聚合统计（只读）
+  rpc GetUserStats(GetUserStatsRequest) returns (GetUserStatsResponse);
+}
+

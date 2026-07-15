@@ -1,0 +1,75 @@
+// ca.proto — ca-svc gRPC 服务定义
+//
+// ca-svc 是纯 gRPC 服务（无 REST），负责 X.509 证书签发、验签、吊销。
+// 不直接面对客户端，不参与 Kafka。供 user-svc（注册签发）和 contract-svc（签章验签）调用。
+
+syntax = "proto3";
+
+package ceramic_trade.ca.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/ca/v1;ca";
+
+import "buf/validate/validate.proto";
+
+// CertificateStatus — 证书状态
+enum CertificateStatus {
+  CERTIFICATE_STATUS_UNSPECIFIED = 0;
+  CERTIFICATE_STATUS_ACTIVE = 1;   // 已签发且有效
+  CERTIFICATE_STATUS_REVOKED = 2;  // 已吊销
+}
+
+// IssueCertificateRequest — 签发证书请求
+// 非幂等操作，不可重试
+message IssueCertificateRequest {
+  string user_id = 1 [(buf.validate.field).string.min_len = 1];  // 用户 ID
+  string email = 2 [(buf.validate.field).string.email = true];   // 用户邮箱（写入证书 Subject）
+
+  // PEM 格式的 RSA 公钥，来自浏览器端 window.crypto.subtle.generateKey()
+  // 大小上限 4KB，防止恶意超大输入消耗 CPU/内存
+  string public_key_pem = 3 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 4096];
+}
+
+// IssueCertificateResponse — 签发证书响应
+message IssueCertificateResponse {
+  string cert_id = 1;            // 证书唯一 ID
+  string certificate_pem = 2;    // 签发的 X.509 证书 PEM
+  CertificateStatus status = 3;  // 当前证书状态（通常为 ACTIVE）
+}
+
+// VerifySignatureRequest — 验签请求
+// 只读操作，可重试 2 次
+message VerifySignatureRequest {
+  string cert_id = 1 [(buf.validate.field).string.min_len = 1];     // 证书 ID
+  bytes document_hash = 2 [(buf.validate.field).bytes.len = 32];    // 文档哈希（SHA-256，固定 32 字节）
+  bytes signature = 3 [(buf.validate.field).bytes.max_len = 4096];  // 数字签名
+}
+
+// VerifySignatureResponse — 验签响应
+// reason 仅在 valid=false 时有意义（如 "certificate revoked" / "certificate not found"）
+// 使用 string 而非 enum 避免新增失败原因时产生 breaking change
+message VerifySignatureResponse {
+  bool valid = 1;
+  string reason = 2;
+}
+
+// RevokeCertificateRequest — 吊销证书请求
+// 非幂等操作，不可重试
+message RevokeCertificateRequest {
+  string cert_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// RevokeCertificateResponse — 吊销证书响应
+message RevokeCertificateResponse {
+  bool success = 1;
+  CertificateStatus status = 2;  // 吊销后状态（通常为 REVOKED）
+}
+
+// CAService — 模拟 CA 证书服务
+service CAService {
+  // 签发 X.509 证书（非幂等，不重试）
+  rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse);
+  // 验签：检查 CRL + 签名有效性（只读，可重试 2 次）
+  rpc VerifySignature(VerifySignatureRequest) returns (VerifySignatureResponse);
+  // 吊销证书（非幂等，不重试）
+  rpc RevokeCertificate(RevokeCertificateRequest) returns (RevokeCertificateResponse);
+}

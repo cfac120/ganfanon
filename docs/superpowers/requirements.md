@@ -70,7 +70,7 @@
 | product-svc | order-svc | 无（仅超时） | 可重试（只读） | 3s |
 | ca-svc | contract-svc | 独立实例 | VerifySignature 可重试（只读） | propagated deadline |
 | ca-svc | user-svc | 独立实例 | IssueCertificate+RevokeCertificate 永不（非幂等） | 3s |
-| user-svc | notify-svc | 独立实例 | GetUser/GetSalesList 可重试（只读） | 3s |
+| user-svc | notify-svc | 独立实例 | GetUser 可重试（只读） | 3s |
 
 计入熔断的 gRPC 状态码：`Unavailable` / `DeadlineExceeded` / `ResourceExhausted` / `Aborted`
 
@@ -90,7 +90,7 @@
 | order-svc | → | product-svc | `GetProduct` / `GetProductPrice` |
 | contract-svc | → | ca-svc | `VerifySignature` |
 | user-svc | → | ca-svc | `IssueCertificate` / `RevokeCertificate` |
-| notify-svc | → | user-svc | `GetUser` / `GetSalesList` |
+| notify-svc | → | user-svc | `GetUser` |
 | gateway | → | order/user/product/payment/sourcing-svc | `Get*Stats`（Dashboard 聚合，errgroup 并行） |
 
 gRPC 调用链深度：gateway → order-svc → contract-svc → ca-svc（最深 3 跳，deadline 逐层传播）。
@@ -284,7 +284,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 |---|------|
 | P1 | `proto/buf.yaml` — lint + breaking change 检测 |
 | P2 | `proto/buf.gen.yaml` — Go 代码生成到 `proto/gen/go/`（.gitignore） |
-| P3 | `proto/common/v1/` — 共享消息：Pagination / Money / Address |
+| P3 | `proto/common/v1/` — 共享消息：Pagination / Money / Address/ TimeRange |
 | P4 | 各服务 proto 目录：`user/v1/`, `product/v1/`, `order/v1/`, `payment/v1/`, `ca/v1/` 等 |
 | P5 | gRPC package 命名：`ceramic_trade.<service>.v1` |
 | P6 | `make proto` 一键生成 |
@@ -335,7 +335,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | U7 | RBAC：**7 角色**（客户/销售/跟单员/驻场监造/管理/高级管理/供应商），权限中间件 |
 | U8 | 销售自动分配算法：负载因子(当前绑定客户数，权重最高) + 语言因子 + 业绩因子(微调) |
 | U9 | 供应商能力标签 CRUD（品类+质量标准），user-svc 为权威数据源 |
-| U10 | gRPC：`GetUser`/`ListUsers`（支持按角色/国家/状态过滤）/`GetSalesList`/`GetUserStats` |
+| U10 | gRPC：`GetUser`（含 `sales_id` 字段，供 notify-svc 查询客户绑定的销售）/`GetUserStats` |
 | U11 | 审计日志：登录/注册/角色变更/权限变更/销售分配/账号管理 |
 | U12 | Kafka（Outbox）：`user.name.changed {user_id, new_name}` → order-svc 同步冗余字段 |
 | U13 | 管理后台证书管理（补发/吊销/调试验签）通过 user-svc REST 间接完成，内部持有 ca-svc gRPC client |
@@ -371,7 +371,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | PR9 | gRPC：`GetProduct`/`ListProducts`/`GetProductPrice`/`GetProductStats` |
 | PR10 | Kafka（Outbox）：`product.name.changed {product_id, new_name}` → order-svc 同步 |
 | PR11 | 审计日志：产品创建/修改/删除/区域定价变更 |
-| PR13 | 区域种子数据：全球按地理区域划分为固定区域（东亚/东南亚/中东/欧洲/北美/南美/非洲/大洋洲），每区域含价格系数（`coefficient DECIMAL(5,2)`）。随 migration 初始化写入 `regions` 表，product-svc 为区域定义和价格系数的权威数据源 |
+| PR13 | 区域种子数据：全球按地理区域划分为固定区域（东亚/东南亚/中东/西欧/中东欧/北美/南美/非洲/大洋洲），每区域含价格系数（`coefficient DECIMAL(5,2)`）。随 migration 初始化写入 `regions` 表，product-svc 为区域定义和价格系数的权威数据源 |
 
 ### 4.3 ca-svc — 模拟 CA 证书（:8086，纯 gRPC）
 
@@ -407,7 +407,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | PAY12 | gRPC `QueryRefund` — 超时后查询退款结果 |
 | PAY13 | Kafka（直接发布）：定金支付成功(#4) / 尾款支付成功(#18) / 退款成功 → notify-svc |
 | PAY14 | 审计日志：支付成功/失败/退款 |
-| PAY15 | gRPC `GetPaymentStats` — Dashboard（支付金额/成功率） |
+| PAY15 | gRPC `GetPaymentStats` — Dashboard（支付金额/成功率/退款金额/数量） |
 
 gRPC Health Checking Protocol。超时 3s/5s。独立熔断器（5 次→30s）。永不重试（非幂等）。
 
@@ -457,7 +457,7 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 
 | # | 需求 |
 |---|------|
-| S1 | 数据库迁移：sourcing_requests / bids / supplier_tags / outbox / processed_events 表 |
+| S1 | 数据库迁移：sourcing_requests（含 `status VARCHAR(32) NOT NULL DEFAULT 'OPEN'` 竞价状态列）/ bids / supplier_tags / outbox / processed_events 表 |
 | S2 | 消费 Kafka `order.confirmed` → 自动生成采购需求单 |
 | S3 | 生成采购需求单后发布 Kafka 通知 #7（采购需求已发布）→ notify-svc → 目标供应商 WebSocket |
 | S4 | 供应商匹配：品类+质量标准，基于本地供应商标签副本；标签变更仅对新寻源生效，进行中竞价使用快照 |
@@ -470,14 +470,14 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 | S11 | 跟单员审阅 Top 3 → 管理层审批 → 选定供应商。审阅提交后发布通知 #22（竞价审批请求），审批后 #23（竞价审批结果）→ notify-svc |
 | S12 | 异常路径 1：管理层可不从 Top 3 选定，直接指定（`selection_source=management_directed`） |
 | S13 | 异常路径 2：无有效报价 → 跟单员手动选取（`selection_source=manual`）→ 管理层审批 |
-| S14 | 竞价生命周期状态机（独立于 order-svc，通过 Kafka 事件同步） |
+| S14 | 竞价生命周期状态机（独立于 order-svc，通过 Kafka 事件同步）。5 状态：`OPEN`（接受报价）→ `CLOSED`（报价截止评分中）→ `UNDER_REVIEW`（Top 3 审阅）→ `SUPPLIER_SELECTED`（供应商选定）→ 终态；`CANCELLED` 为取消终态 |
 | S15 | 发布 Kafka `sourcing.review.started`（Outbox）→ order-svc 推进至 SOURCING_REVIEW；notify-svc 以不同 consumer group 消费推送 #9（报价已截止）通知 |
 | S16 | 发布 Kafka `sourcing.supplier.selected`（Outbox，含 supplier_id）→ order-svc 推进至 SUPPLIER_SELECTED；notify-svc 推送 #10 通知 |
-| S17 | 补偿：SUPPLIER_SELECTED 之后、IN_PRODUCTION 之前取消 → 释放供应商并通知中标方。IN_PRODUCTION 起不释放；SHIPPED 后不可取消 |
+| S17 | 订单取消处理：消费 Kafka `order.cancelled`——`status` 在 `[OPEN, CLOSED, UNDER_REVIEW]` → 设为 `CANCELLED` + 通知已报价供应商；`status=SUPPLIER_SELECTED` 且未进入 `IN_PRODUCTION` → 释放供应商并通知中标方；`IN_PRODUCTION` 起不释放，`SHIPPED` 后不可取消；`status=CANCELLED` → 幂等忽略 |
 | S18 | 与 order-svc 纯 Kafka 异步通信（无同步 gRPC）。里程碑事件一次 publish + 两个 consumer group。Dashboard 用 gRPC `GetSourcingStats` |
 | S19 | 审计日志：寻源发布/报价排序/竞价选定/竞价审批 |
-| S20 | gRPC `GetSourcingStats` — Dashboard（竞价数/供应商参与度） |
-| S21 | 消费 Kafka `order.cancelled` → 中止进行中竞价，通知已报价供应商 |
+| S20 | gRPC `GetSourcingStats` — Dashboard 聚合接口（竞价状态概览 / 供应商参与度 / 完成质量 / 供应商分布） |
+| S21 | REST `GET /api/v1/sourcing/suppliers/stats` — 供应商个体竞标成功率（supplier_id / total_bids / wins / win_rate），前端管理后台供应商管理模块展示。数据来源为 sourcing-svc 本地 bids 表 + `sourcing.supplier.selected` 事件，无需跨库 |
 
 ### 4.8 review-svc — 评价（:8088）
 
@@ -623,7 +623,7 @@ SUPPLIER_SELECTED 之后的物理流程：生产跟踪、质检、出货、尾�
 MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂等去重）。
 
 > **gRPC 调用方连接管理**：
-> - 下游服务：**user-svc**（N5 WebSocket 连接时调 `GetUser`/`GetSalesList` 查询 sales_id；只读操作）
+> - 下游服务：**user-svc**（N5 WebSocket 连接时调 `GetUser` 查询 sales_id；只读操作）
 > - 连接方式：在 `main` 中为 user-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接
 > - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（只读操作全可重试 2 次；CB 独立实例；3s 固定超时）
 > - 调用前 `ctx = grpcx.WithRetryable(ctx)` 标记可重试
@@ -772,7 +772,7 @@ WebSocket 不处理（notify-svc 独立管理）。TLS 不配置（K8s Ingress �
 | 订单管理 | 销售/跟单/驻场/管理 | 多角色视图+详情+状态推进+取消+调价+角色过滤 | OR1-OR12, FF1-FF10, INQ5-INQ9 |
 | 进度更新 | 驻场监造 | 生产开始确认+进度表单+历史时间线 | FF1-FF2 |
 | 质检录入 | 驻场监造 | 质检表单+报告上传(MinIO)+通过/不通过 | FF3-FF6 |
-| 采购寻源 | 跟单员 | 采购需求列表+报价收集+截止倒计时+评分结果+Top3审阅+异常路径2条+状态跟踪 | S2-S14, S17, S21 |
+| 采购寻源 | 跟单员 | 采购需求列表+报价收集+截止倒计时+评分结果+Top3审阅+异常路径2条+状态跟踪 | S2-S14, S17 |
 | 审批中心 | 高级管理 | 调价审批+竞价审批分Tab+通过/驳回+历史归档 | INQ8-INQ9, S11-S13 |
 | 产品管理 | 管理 | CRUD+区域定价+媒体上传+搜索 | PR1-PR9 |
 | 客户管理 | 销售/管理 | 列表+详情+订单历史+销售绑定变更 | U16-U17 |

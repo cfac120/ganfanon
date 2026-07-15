@@ -5,11 +5,13 @@ version: v2
 modules:
   - path: .
     name: buf.build/ceramic-trade/proto
+deps:
+  - buf.build/bufbuild/protovalidate
 lint:
   use:
     - STANDARD
   except:
-    - ENUM_VALUE_PREFIX
+    - PACKAGE_DIRECTORY_MATCH
 breaking:
   use:
-    - WIRE
+    - FILE

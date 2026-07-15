@@ -1,0 +1,38 @@
+// review-svc 纯 Kafka 通信（消费 order.completed，发布通知事件），无 gRPC 入站。
+// 消息类型供 Kafka JSON payload 的 schema 参考，通过 protoc-gen-doc 进入 API 文档保持 schema 一致性。
+syntax = "proto3";
+
+package ceramic_trade.review.v1;
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/review/v1;review";
+
+message Review {
+  string review_id = 1;
+  string user_id = 2;
+  string product_id = 3;
+  string order_id = 4;
+  int32 rating = 5;  // 评分 1~5，int32 足够
+  string content = 6;
+  // 评价图片 URL 列表（MinIO review-media bucket 预签名上传）
+  // 支持多张图片，审核通过后才公开可见
+  repeated string img_urls = 7;
+  string status = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message Question {
+  string question_id = 1;
+  string product_id = 2;
+  string user_id = 3;
+  string content = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message Answer {
+  string answer_id = 1;
+  string question_id = 2;
+  string user_id = 3;
+  string content = 4;
+  google.protobuf.Timestamp created_at = 5;
+}

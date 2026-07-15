@@ -1,0 +1,58 @@
+// sourcing.proto — sourcing-svc gRPC 服务定义
+//
+// sourcing-svc 主要通过 Kafka 异步通信（消费 order.confirmed/order.cancelled，发布寻源事件）。
+// gRPC 仅暴露 GetSourcingStats 供 Dashboard 聚合调用。
+
+syntax = "proto3";
+
+package ceramic_trade.sourcing.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/sourcing/v1;sourcing";
+
+import "common/v1/common.proto";
+
+// SupplierDistribution — 供应商分布统计
+// dimension: "region" 或 "capability"；value: 具体区域名或能力标签
+message SupplierDistribution {
+  string dimension = 1;
+  string value = 2;
+  int64 count = 3;
+}
+
+// GetSourcingStatsRequest — Dashboard 统计请求
+// time_range 可选，空 = 全量统计
+message GetSourcingStatsRequest {
+  common.v1.TimeRange time_range = 1;
+  // 限制 supplier_distribution 返回条数
+  // 0 = 不限（MVP）；生产建议设 50~100，防止维度爆炸
+  int32 top_n = 2;
+}
+
+// GetSourcingStatsResponse — Dashboard 统计响应
+//
+// 注意：avg_bid_rate 和 selection_rate 使用 double 类型。
+// 这些是非金额的计算比率（0.0~1.0），用于 Dashboard 展示，
+// double 的 ~15 位有效数字对百分比展示足够精确，不适用金额类 string 约束。
+message GetSourcingStatsResponse {
+  // 状态概览
+  int64 active_auctions = 1;     // 进行中的竞价数
+  int64 pending_review = 2;      // 待审阅的竞价数
+  int64 completed_auctions = 3;  // 已完成的竞价数
+
+  // 参与度
+  int64 active_bids = 4;         // 活跃投标数
+  double avg_bid_rate = 5;       // 平均投标率（投标数/匹配供应商数，0.0~1.0）
+
+  // 完成质量
+  int64 auctions_with_selection = 6;  // 已成功选定供应商的竞价数
+  double selection_rate = 7;          // 选定成功率（selected/completed，0.0~1.0）
+
+  // 供应商分布（按 region / capability 维度）
+  repeated SupplierDistribution supplier_distribution = 8;
+}
+
+// SourcingService — 采购寻源竞价服务
+service SourcingService {
+  // Dashboard 聚合统计（只读）
+  rpc GetSourcingStats(GetSourcingStatsRequest) returns (GetSourcingStatsResponse);
+}

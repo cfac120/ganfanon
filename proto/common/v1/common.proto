@@ -1,0 +1,117 @@
+// common.proto — 跨服务共享消息定义
+//
+// 本文件定义所有 gRPC 服务共用的通用消息类型。各服务 proto 通过
+// import "common/v1/common.proto" 引用，避免在每个服务中重复定义
+// 分页、金额、地址等基础类型。
+//
+// 设计原则：
+//   1. 仅定义真正跨服务复用的消息——服务专属类型在各服务 proto 中定义
+//   2. proto3 语法，标量字段默认值为零值（语义上等价于"未设置"）
+//   3. 金额使用 string 类型保证精度（配合 Go 侧 shopspring/decimal）
+//   4. 不定义 Error 消息——gRPC 错误通过 grpc/status 标准机制传递
+//   5. 不定义 SortOrder/SortField——各服务排序需求不同，在各自 proto 中定义
+
+syntax = "proto3";
+
+package ceramic_trade.common.v1;
+
+option go_package = "github.com/cfac120/ganfanon/proto/gen/go/common/v1;common";
+
+import "google/protobuf/timestamp.proto";
+import "buf/validate/validate.proto";
+
+// ---------------------------------------------------------------------------
+// Pagination — 分页请求/响应标准字段
+// ---------------------------------------------------------------------------
+//
+// 所有 List* RPC 的请求和响应均使用此消息。REST API 通过 query params 传入
+// (page, page_size)，gRPC 在 request message 中嵌入 Pagination。
+//
+// 约束（由各服务 Go 代码实现，proto 层无运行时校验）：
+//   - page 为 1-based，默认 1（<=0 视为 1）
+//   - page_size 默认 20，最大 100（超限返回 InvalidArgument / HTTP 400）
+//   - total 仅在 List 响应中由服务端填充，请求消息中保持零值
+//   - 对外 API 统一 page/page_size 语义，SQL 层内部用 LIMIT OFFSET
+//
+message Pagination {
+  // 页码，1-based，默认 1（<=0 视为 1）
+  int32 page = 1 [(buf.validate.field).int32.gte = 1];
+
+  // 每页条数，默认 20，最大 100
+  int32 page_size = 2 [(buf.validate.field).int32 = {gte: 1, lte: 100}];
+
+  // 总记录数（仅响应中填充，请求消息保持 0）
+  int64 total = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Money — 金额精确表示
+// ---------------------------------------------------------------------------
+//
+// 使用 string 而非 double/float 存储金额，避免 IEEE 754 浮点误差。
+// 配合 Go 侧 shopspring/decimal 库使用，proto 序列化/反序列化时做
+// string ↔ decimal 转换。
+//
+// 选择 string 而非 int64 "分" 的理由：
+//   不同币种的小数位数不同（日元无小数、科威特第纳尔 3 位小数），
+//   string + decimal 在 proto 层统一处理，避免各服务各自做单位换算。
+//
+// REST API 对外使用 int64 分（符合前端 FW23 约束），
+// 转换由 gateway 或各服务 REST handler 层负责。
+//
+message Money {
+  // 十进制金额字符串，如 "199.99"、"0.05"、"1000"
+  string amount = 1 [(buf.validate.field).string = {min_len: 1, pattern: "^[0-9]+([.][0-9]+)?$"}];
+
+  // ISO 4217 三位货币码，如 "USD"、"EUR"、"CNY"
+  string currency = 2 [(buf.validate.field).string = {len: 3, pattern: "^[A-Z]{3}$"}];
+}
+
+// ---------------------------------------------------------------------------
+// Address — 国际地址通用表示
+// ---------------------------------------------------------------------------
+//
+// 用于合同渲染和物流信息。所有字段 optional——不同场景使用不同字段子集：
+//   - 合同地址：country、region、city、street、recipient_name
+//   - 物流地址：全部字段
+//
+// proto3 中未设置的标量字段默认值为空字符串，语义上等价于"未填写"。
+//
+message Address {
+  // ISO 3166-1 alpha-2 国家码，如 "US"、"CN"、"DE"
+  string country = 1;
+
+  // 州/省/地区
+  string region = 2;
+
+  // 城市
+  string city = 3;
+
+  // 街道地址（含门牌号）
+  string street = 4;
+
+  // 邮政编码
+  string postal_code = 5;
+
+  // 收件人姓名
+  string recipient_name = 6;
+
+  // 联系电话
+  string phone = 7;
+}
+
+// ---------------------------------------------------------------------------
+// TimeRange — 时间范围（Dashboard 统计接口统一使用）
+// ---------------------------------------------------------------------------
+//
+// 各服务 Get*StatsRequest 均包含可选的 TimeRange 字段。
+// 空的 start_time 表示从最早记录开始，空的 end_time 表示到当前时刻，
+// 两者均空 = 全量统计（向后兼容默认行为）。
+//
+message TimeRange {
+  // 起始时间（含），nil 表示不设下限
+  google.protobuf.Timestamp start_time = 1;
+
+  // 结束时间（含），nil 表示不设上限
+  google.protobuf.Timestamp end_time = 2;
+}
