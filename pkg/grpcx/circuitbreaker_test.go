@@ -265,13 +265,13 @@ func TestNewCircuitBreaker_Validation(t *testing.T) {
 	}, "openDuration=0 应 panic")
 }
 
-
 // TestCircuitBreakerInterceptor_NilCB 验证传入 nil CircuitBreaker 时 panic。
 func TestCircuitBreakerInterceptor_NilCB(t *testing.T) {
 	assert.Panics(t, func() {
 		grpcx.CircuitBreakerInterceptor(nil)
 	}, "nil cb 应 panic")
 }
+
 // ⑪ Per-service isolation：不同 service 的 CB 实例完全独立，互不影响。
 func TestCB_PerServiceIsolation(t *testing.T) {
 	logger.Reset()
@@ -323,7 +323,6 @@ func TestCB_StateChangeLogs(t *testing.T) {
 	cb.RecordFailure()
 	assert.False(t, cb.Allow(), "探测失败应回 Open")
 }
-
 
 func TestCBInterceptor_RecordsTransient(t *testing.T) {
 	logger.Reset()
@@ -455,4 +454,3 @@ func TestCBInterceptor_NoCBPropagation(t *testing.T) {
 	assert.ErrorIs(t, err, grpcx.ErrCircuitOpen)
 	assert.True(t, cb.Allow(), "out circuit breaker should allow")
 }
-

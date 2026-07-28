@@ -14,5 +14,9 @@ var RefreshTokenReuseTotal = prometheus.NewCounter(
 )
 
 func init() {
-	prometheus.MustRegister(RefreshTokenReuseTotal)
+	if err := prometheus.Register(RefreshTokenReuseTotal); err != nil {
+		if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
+			panic("jwtx: failed to register metric: " + err.Error())
+		}
+	}
 }

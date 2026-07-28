@@ -5,9 +5,18 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/cfac120/ganfanon/pkg/apperr"
 )
 
 const bearerPrefix = "Bearer "
+
+// abortUnauthorized 按 §13.2 统一错误格式（code/message/trace_id）返回 401。
+func abortUnauthorized(ctx *gin.Context, msg string) {
+	appErr := apperr.ErrUnauthorized.WithMessage(msg)
+	ctx.AbortWithStatusJSON(http.StatusUnauthorized,
+		apperr.NewErrorResponse(appErr, apperr.TraceIDFromCtx(ctx.Request.Context())))
+}
 
 // JWTAuthMiddleware 从 Authorization: Bearer <token> 提取并验证 access token。
 // 验证成功将 user_id 和 role 注入 Gin context；失败返回 401 JSON 错误响应。
@@ -15,36 +24,24 @@ func JWTAuthMiddleware(secret string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		authHeader := ctx.GetHeader("Authorization")
 		if authHeader == "" {
-			ctx.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    40101,
-				"message": "authorization token required",
-			})
+			abortUnauthorized(ctx, "authorization token required")
 			return
 		}
 
 		if !strings.HasPrefix(authHeader, bearerPrefix) {
-			ctx.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    40101,
-				"message": "invalid authorization header format",
-			})
+			abortUnauthorized(ctx, "invalid authorization header format")
 			return
 		}
 
 		tokenString := strings.TrimPrefix(authHeader, bearerPrefix)
 		if tokenString == "" {
-			ctx.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    40101,
-				"message": "authorization token required",
-			})
+			abortUnauthorized(ctx, "authorization token required")
 			return
 		}
 
 		claims, err := ValidateAccessToken(tokenString, secret)
 		if err != nil {
-			ctx.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    40102,
-				"message": "invalid or expired token",
-			})
+			abortUnauthorized(ctx, "invalid or expired token")
 			return
 		}
 

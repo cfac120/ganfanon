@@ -31,11 +31,20 @@ spec:
             - containerPort: 3306
           env:
             - name: MYSQL_ROOT_PASSWORD
-              value: {{ .Values.global.mysql.password }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MYSQL_ROOT_PASSWORD
             - name: MYSQL_USER
-              value: {{ .Values.global.mysql.user }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MYSQL_USER
             - name: MYSQL_PASSWORD
-              value: {{ .Values.global.mysql.password }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MYSQL_PASSWORD
           livenessProbe:
             exec:
               command: ["mysqladmin", "ping", "-h", "localhost"]
@@ -46,6 +55,14 @@ spec:
               command: ["mysqladmin", "ping", "-h", "localhost"]
             initialDelaySeconds: 5
             periodSeconds: 5
+          volumeMounts:
+            # 首次启动（空数据卷）创建 9 个业务库并授权（infra-initdb-configmaps.yaml）
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: initdb
+          configMap:
+            name: {{ .Release.Name }}-mysql-initdb
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -221,9 +238,15 @@ spec:
             - containerPort: 27017
           env:
             - name: MONGO_INITDB_ROOT_USERNAME
-              value: {{ .Values.global.mongodb.user }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MONGO_USER
             - name: MONGO_INITDB_ROOT_PASSWORD
-              value: {{ .Values.global.mongodb.password }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MONGO_PASSWORD
           livenessProbe:
             exec:
               command:
@@ -232,6 +255,14 @@ spec:
                 - "db.adminCommand('ping')"
             initialDelaySeconds: 10
             periodSeconds: 10
+          volumeMounts:
+            # 首次启动创建 notify_db 用户/集合/索引（infra-initdb-configmaps.yaml）
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: initdb
+          configMap:
+            name: {{ .Release.Name }}-mongo-initdb
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -283,9 +314,15 @@ spec:
               name: console
           env:
             - name: MINIO_ROOT_USER
-              value: {{ .Values.global.minio.accessKey }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: S3_ACCESS_KEY
             - name: MINIO_ROOT_PASSWORD
-              value: {{ .Values.global.minio.secretKey }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: S3_SECRET_KEY
           livenessProbe:
             httpGet:
               path: /minio/health/live

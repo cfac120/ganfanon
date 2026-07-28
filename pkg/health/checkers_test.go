@@ -7,12 +7,12 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/IBM/sarama"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/cfac120/ganfanon/pkg/health"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/IBM/sarama"
 )
 
 func TestMySQLChecker_Healthy(t *testing.T) {

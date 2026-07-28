@@ -72,7 +72,14 @@ func RetryInterceptor(service string, maxRetries int) grpc.UnaryClientIntercepto
 				return err
 			}
 
-			backoff := 50*time.Millisecond + time.Duration(rand.Int64N(100*int64(time.Millisecond)))
+			// 指数退避：100ms × 2^(attempt-1) + 随机抖动 0~20%，上限 5s。
+			// 与 outbox.computeNextDelay 保持一致的退避策略，避免下游过载时
+			// 固定间隔重试持续施压。
+			base := 100 * time.Millisecond
+			pow := time.Duration(1) << (attempt - 1) // 2^(attempt-1)
+			delay := min(base*pow, 5*time.Second)
+			jitter := time.Duration(float64(delay) * 0.2 * rand.Float64())
+			backoff := delay + jitter
 			select {
 			case <-ctx.Done():
 				logger.L().Warn("retry aborted by context",

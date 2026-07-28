@@ -428,6 +428,3 @@ func newMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	t.Cleanup(func() { sqlDB.Close() })
 	return sqlDB, mock
 }
-
-
-

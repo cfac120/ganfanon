@@ -151,7 +151,7 @@ MySQL / Redis / Kafka / MongoDB / MinIO / Elasticsearch 以 **StatefulSet** 部�
 
 **6. 迁移编排**
 
-Helm hook（pre-install / pre-upgrade Job）+ init container 按依赖顺序执行 `golang-migrate up`，轮询上游服务 `/ready` 探活。完整顺序见 §13.10。
+Helm hook（post-install / pre-upgrade Job）+ init container 按依赖顺序执行 `golang-migrate up`。采用 post-install 是因为 pre-install 阶段基础设施（MySQL）尚未创建、无库可连；init container 轮询 MySQL 端口就绪后执行，批间按 hook-weight 串行。完整顺序见 §13.10。
 
 **7. 配置管理**
 

@@ -2,7 +2,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/cfac120/ganfanon/pkg/logger"
@@ -47,7 +49,14 @@ func Load(path string) error {
 	viper.SetConfigFile(path)
 	l := logger.L()
 	if err := viper.ReadInConfig(); err != nil {
-		l.Warn("failed to read config file", zap.String("path", path), zap.Error(err))
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) || os.IsNotExist(err) {
+			// 文件不存在属正常（K8s 仅靠环境变量），降级为 WARN
+			l.Warn("config file not found, falling back to env/defaults", zap.String("path", path))
+		} else {
+			// 文件存在但解析失败（语法错误/无权限）必须 fail-fast，避免静默用错配置
+			return fmt.Errorf("pkg/config: parse %s: %w", path, err)
+		}
 	} else {
 		l.Info("config loaded", zap.String("path", path))
 	}

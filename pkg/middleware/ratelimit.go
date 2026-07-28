@@ -2,6 +2,11 @@
 //
 // 包含以下中间件：
 // - RateLimitMiddleware: IP + 角色双层令牌桶限流
+//
+// 与 GC17 的偏差说明：GC17 定义了 Redis key 前缀 ratelimit:{type}:{id}（暗示
+// 集中式计数），当前实现为进程内令牌桶（M1-M3 未强制 Redis）。多副本部署时
+// 实际限额 = 配置值 × 副本数（如 gateway 3 副本）。MVP 阶段可接受；
+// 后续如需精确全局限额，应切换为 pkg/redis + Lua 的共享计数实现。
 package middleware
 
 import (
@@ -39,11 +44,11 @@ type roleLimiter struct {
 
 // config 中间件配置，通过 functional options 模式注入。
 type config struct {
-	ipLimit         int            // 每 IP 令牌桶速率（req/s），0 表示禁用 IP 限流
-	ipBurst         int            // 每 IP 令牌桶容量
+	ipLimit         int                  // 每 IP 令牌桶速率（req/s），0 表示禁用 IP 限流
+	ipBurst         int                  // 每 IP 令牌桶容量
 	roleLimits      map[string]roleLimit // 角色 → 速率配置
-	cleanupInterval time.Duration  // 过期清理周期
-	now             func() time.Time // 时钟函数（生产=time.Now，测试可注入假时钟）
+	cleanupInterval time.Duration        // 过期清理周期
+	now             func() time.Time     // 时钟函数（生产=time.Now，测试可注入假时钟）
 }
 
 // Option 函数式配置选项。

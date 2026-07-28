@@ -53,9 +53,13 @@ message VerifySignatureResponse {
 }
 
 // RevokeCertificateRequest — 吊销证书请求
-// 非幂等操作，不可重试
+// 非幂等操作，不可重试（已吊销证书重复调用幂等返回 success）
 message RevokeCertificateRequest {
   string cert_id = 1 [(buf.validate.field).string.min_len = 1];
+  // 吊销原因（可选），落库 certificates.reason 列，供审计与事后追溯
+  string reason = 2 [(buf.validate.field).string.max_len = 512];
+  // 操作发起者用户 ID（可选，如管理员工号），用于审计日志区分 operator 与证书属主
+  string operator_id = 3 [(buf.validate.field).string.max_len = 64];
 }
 
 // RevokeCertificateResponse — 吊销证书响应

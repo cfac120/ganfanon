@@ -1,0 +1,13 @@
+# 构建上下文裁剪：Dockerfile 只需要 go.work、pkg/、proto/（含 gen/）、services/
+# 注意：不要排除 proto/gen —— 构建前需先 `make proto`（本地）或 CI buf generate 生成
+.git
+.codebuddy
+.env
+logs/
+docs/
+helm/
+configs/
+scripts/
+web/
+*.md
+.github

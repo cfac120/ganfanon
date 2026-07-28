@@ -1,129 +1,101 @@
-# ci.yml — 持续集成流水线：lint → 单元测试 → 集成测试 → E2E（PR→main） → 镜像构建推送
-# 触发条件：push 到 main/develop；PR 到 main
-
 name: CI
 
 on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
+
+env:
+  # proto 工具链版本与 Makefile `make tools` / 本地开发保持一致（勿用 latest，保证可复现）
+  BUF_VERSION: v1.71.0
+  PROTOC_GEN_GO_VERSION: v1.36.11
+  PROTOC_GEN_GO_GRPC_VERSION: v1.5.1
 
 jobs:
-  # ────────────────────────────────────────────
-  # Lint
-  # ────────────────────────────────────────────
+  # ==================== 单元测试（CI2：go test -race） ====================
+  unit-test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      # proto/gen 不提交 git，编译前必须生成（审查 P0#5）
+      - name: Install buf and protoc plugins
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+      - name: Generate proto code
+        run: cd proto && buf lint && buf generate
+
+      - name: Run tests
+        run: go test ./pkg/... ./services/... -race -count=1
+
+  # ==================== 静态检查（CI2：golangci-lint） ====================
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+
+      # lint 需加载 workspace 全部模块，proto/gen 必须先生成
+      - name: Install buf and protoc plugins
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+      - name: Generate proto code
+        run: cd proto && buf generate
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v6
         with:
-          version: latest
+          version: v2.1.6
           args: --timeout=5m
-          working-directory: .
 
-  # ────────────────────────────────────────────
-  # Proto Lint（buf）
-  # ────────────────────────────────────────────
-  proto-lint:
-    name: Proto Lint
+  # ==================== Proto 规范检查（P1：buf lint + breaking） ====================
+  proto-check:
+    name: Proto Lint & Breaking
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: bufbuild/buf-setup-action@v1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Run buf lint
+          go-version: "1.26"
+
+      - name: Install buf
+        run: go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+
+      - name: buf lint
         run: cd proto && buf lint
-      - name: Check breaking changes
-        if: github.event_name == 'pull_request'
+
+      - name: buf breaking
         run: cd proto && buf breaking --against '.git#branch=main'
-      
 
-  # ────────────────────────────────────────────
-  # Unit Tests
-  # ────────────────────────────────────────────
-  unit-test:
-    name: Unit Tests
-    runs-on: ubuntu-latest
-    needs: lint
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-      - name: Run unit tests
-        run: go test ./pkg/... ./services/... -short -race -coverprofile=coverage.out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.out
-
-  # ────────────────────────────────────────────
-  # Integration Tests（testcontainers-go）
-  # ────────────────────────────────────────────
-  integration-test:
-    name: Integration Tests
-    runs-on: ubuntu-latest
-    needs: unit-test
-    services:
-      docker:
-        image: docker:dind
-        options: --privileged
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-      - name: Run integration tests
-        run: go test ./services/... -run Integration -tags=integration -v
-
-  # ────────────────────────────────────────────
-  # E2E Tests（CI3 要求：合并 main 前必须通过端到端验证）
-  # 仅在 PR 目标分支为 main 时运行，避免 develop 分支频繁运行消耗资源
-  # ────────────────────────────────────────────
-  e2e:
-    name: E2E Tests
-    runs-on: ubuntu-latest
-    needs: integration-test
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
-    services:
-      docker:
-        image: docker:dind
-        options: --privileged
-    steps:
-      - uses: actions/checkout@v4
-      - name: Start infra
-        run: docker compose -f docker-compose.infra.yml up -d --wait
-      - name: Build services
-        run: make docker-build
-      - name: Run migrations
-        run: make migrate-up
-      - name: Run E2E tests
-        run: go test ./e2e/... -tags=e2e -v
-      - name: Tear down
-        if: always()
-        run: docker compose -f docker-compose.infra.yml down -v
-
-  # ────────────────────────────────────────────
-  # Docker Build & Push（GHCR）
-  # ────────────────────────────────────────────
+  # ==================== Docker 镜像构建与推送（CI3：GHCR） ====================
   docker-build:
-    name: Docker Build & Push
+    name: Build & Push Images
     runs-on: ubuntu-latest
-    needs: [unit-test, integration-test]
+    # 仅推送到 main 分支时执行
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      packages: write
     strategy:
       matrix:
         service:
@@ -131,25 +103,153 @@ jobs:
           - user-svc
           - product-svc
           - order-svc
-          - contract-svc
           - sourcing-svc
           - payment-svc
           - ca-svc
           - coupon-svc
-          - review-svc
+          - contract-svc
           - notify-svc
+          - review-svc
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      # 构建上下文需要 proto/gen（Dockerfile COPY proto/）
+      - name: Install buf and protoc plugins
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+      - name: Generate proto code
+        run: cd proto && buf generate
+
+      # 服务骨架阶段（cmd/ 无 Go 代码）跳过构建，保持 CI 绿灯；Phase 2 落地后自动生效
+      - name: Check service has Go code
+        id: check
+        run: |
+          if find services/${{ matrix.service }}/cmd -name '*.go' -print -quit | grep -q .; then
+            echo "has_code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_code=false" >> "$GITHUB_OUTPUT"
+            echo "services/${{ matrix.service }}/cmd has no Go files yet, skipping image build"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.has_code == 'true'
+        uses: docker/setup-buildx-action@v3
+
       - name: Login to GHCR
+        if: steps.check.outputs.has_code == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & Push
-        uses: docker/build-push-action@v6
+
+      # 同时推 :<sha>（不可变，CD 部署用）与 :latest（values-dev 默认 tag）
+      - name: Build and push
+        if: steps.check.outputs.has_code == 'true'
+        uses: docker/build-push-action@v5
         with:
           context: .
           file: services/${{ matrix.service }}/Dockerfile
           push: true
-          tags: ghcr.io/ceramic-trade/${{ matrix.service }}:${{ github.sha }}
+          tags: |
+            ghcr.io/ceramic-trade/${{ matrix.service }}:${{ github.sha }}
+            ghcr.io/ceramic-trade/${{ matrix.service }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ==================== 集成测试（DP8：docker-compose 全栈） ====================
+  integration-test:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Install buf and protoc plugins
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+      - name: Generate proto code
+        run: cd proto && buf generate
+
+      - name: Start infrastructure
+        run: make dev-up
+
+      - name: Wait for MySQL
+        run: |
+          for i in {1..30}; do
+            if docker compose -f docker-compose.infra.yml exec -T mysql mysqladmin ping -h localhost --silent; then
+              break
+            fi
+            sleep 2
+          done
+
+      - name: Run migrations
+        run: make migrate-up
+
+      - name: Run integration tests
+        run: go test ./pkg/... ./services/... -tags=integration -count=1
+
+  # ==================== E2E 测试（骨架，Phase 4 实现后自动生效） ====================
+  e2e:
+    name: E2E Tests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    steps:
+      - uses: actions/checkout@v4
+
+      # e2e/ 目录尚无测试时整体跳过，避免门禁长期红灯（审查 P0#5）
+      - name: Check e2e tests exist
+        id: check
+        run: |
+          if find e2e -name '*_test.go' -print -quit 2>/dev/null | grep -q .; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "e2e/ has no tests yet, skipping"
+          fi
+
+      - name: Set up Go
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Install buf and protoc plugins
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+
+      - name: Generate proto code
+        if: steps.check.outputs.exists == 'true'
+        run: cd proto && buf generate
+
+      - name: Start full stack
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          make dev-up
+          docker compose up -d --build
+
+      - name: Run migrations
+        if: steps.check.outputs.exists == 'true'
+        run: make migrate-up
+
+      - name: Run e2e tests
+        if: steps.check.outputs.exists == 'true'
+        run: go test ./e2e/... -v -count=1

@@ -1,6 +1,9 @@
 # deployments.yaml — 为每个服务生成 Deployment（遍历 .Values.services）
-# 环境变量注入分三层：ConfigMap（非敏感连接信息）+ Secret（凭证）+ 逐服务 env（端口/DB 名/DSN）
-# 探针选择：grpc:true 用 grpc_health_probe，否则用 HTTP /health + /ready
+# 环境变量注入分三层：ConfigMap（非敏感连接信息）+ Secret（凭证）+ 逐服务 env（端口/DB 名）
+# DSN 由服务启动时从 MYSQL_HOST/MYSQL_USER/MYSQL_PASSWORD/DB_NAME 自行拼装（pkg/config + pkg/db.MySQLDSN），
+# 避免明文密码写入 Deployment 清单
+# 探针选择：pureGrpc:true（无 HTTP server，仅 payment-svc/ca-svc）用 K8s 原生 gRPC 探针，
+# 其余服务一律 HTTP /health + /ready（GC1）
 {{- range $name, $svc := .Values.services }}
 ---
 apiVersion: apps/v1
@@ -26,7 +29,7 @@ spec:
           ports:
             - containerPort: {{ $svc.port }}
               protocol: TCP
-          # 三层注入：ConfigMap（host/port）→ Secret（password）→ 逐服务变量（DSN/DB_NAME）
+          # 三层注入：ConfigMap（host/port）→ Secret（password）→ 逐服务变量（SERVICE_PORT/DB_NAME）
           envFrom:
             - configMapRef:
                 name: {{ $.Release.Name }}-config
@@ -44,21 +47,24 @@ spec:
             {{- if $svc.db }}
             - name: DB_NAME
               value: "{{ $svc.db }}"
-            - name: MYSQL_DSN
-              value: "{{ include "ceramic.mysqlDSN" (dict "Values" $.Values "db" $svc.db) }}"
             {{- end }}
-            {{- if eq $name "notify-svc" }}
-            - name: MONGO_URI
-              value: "{{ include "ceramic.mongoURI" . }}"
-            {{- end }}
-          # 探针选择：纯 gRPC 服务用 grpc_health_probe exec 探针，REST 服务用 HTTP GET
-          {{- if $svc.grpc }}
+          # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET
+          {{- if $svc.pureGrpc }}
           {{- include "ceramic.grpcProbe" (dict "port" $svc.port) | nindent 10 }}
           {{- else }}
           {{- include "ceramic.restProbe" (dict "port" $svc.port) | nindent 10 }}
           {{- end }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}
+          volumeMounts:
+            # 业务日志写入节点 hostPath，由 Filebeat DaemonSet 采集（infra-observability.yaml）
+            - name: logs
+              mountPath: {{ $.Values.global.logging.dir }}
+      volumes:
+        - name: logs
+          hostPath:
+            path: {{ $.Values.global.logging.dir }}
+            type: DirectoryOrCreate
       {{- with $.Values.global.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

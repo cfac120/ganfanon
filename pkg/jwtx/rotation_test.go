@@ -24,27 +24,23 @@ type TestTokenStore struct {
 
 	// Optional error injection for testing store error paths.
 	markUsedErr  error
-	isUsedErr    error
 	revokeAllErr error
 }
 
-func (t *TestTokenStore) MarkUsed(tokenID string) error {
+// MarkUsedIfAbsent 模拟原子 check-and-set（生产实现如 Redis SET NX EX）。
+func (t *TestTokenStore) MarkUsedIfAbsent(tokenID string) (bool, error) {
 	if t.markUsedErr != nil {
-		return t.markUsedErr
+		return false, t.markUsedErr
 	}
 	t.markedIDs = append(t.markedIDs, tokenID)
 	if t.usedIDs == nil {
 		t.usedIDs = map[string]bool{}
 	}
-	t.usedIDs[tokenID] = true
-	return nil
-}
-
-func (t *TestTokenStore) IsTokenUsed(tokenID string) (bool, error) {
-	if t.isUsedErr != nil {
-		return false, t.isUsedErr
+	if t.usedIDs[tokenID] {
+		return false, nil
 	}
-	return t.usedIDs[tokenID], nil
+	t.usedIDs[tokenID] = true
+	return true, nil
 }
 
 func (t *TestTokenStore) RevokeAll(userID string) error {
@@ -55,9 +51,9 @@ func (t *TestTokenStore) RevokeAll(userID string) error {
 	return nil
 }
 
-// --- Store error path tests (D-5 fix verification) ---
+// --- Store error path tests ---
 
-// TestRotateRefreshToken_MarkUsedError 验证 D-5：MarkUsed 失败时 rotation 终止，
+// TestRotateRefreshToken_MarkUsedError 验证：MarkUsedIfAbsent 失败时 rotation 终止，
 // 不签发新 token（避免安全漏洞：旧 token 仍可继续 rotation）。
 func TestRotateRefreshToken_MarkUsedError(t *testing.T) {
 	logger.Reset()
@@ -74,11 +70,11 @@ func TestRotateRefreshToken_MarkUsedError(t *testing.T) {
 	}
 
 	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
-	require.Error(t, err, "MarkUsed 失败必须返回 error")
+	require.Error(t, err, "MarkUsedIfAbsent 失败必须返回 error")
 	assert.Contains(t, err.Error(), "mark token used failed")
-	assert.Empty(t, newAccess, "MarkUsed 失败时不应签发 access token")
-	assert.Empty(t, newRefresh, "MarkUsed 失败时不应签发 refresh token")
-	assert.Empty(t, mockStore.markedIDs, "失败的 MarkUsed 不应修改 store")
+	assert.Empty(t, newAccess, "MarkUsedIfAbsent 失败时不应签发 access token")
+	assert.Empty(t, newRefresh, "MarkUsedIfAbsent 失败时不应签发 refresh token")
+	assert.Empty(t, mockStore.markedIDs, "失败的 MarkUsedIfAbsent 不应修改 store")
 }
 
 // TestRotateRefreshToken_RevokeAllError 验证 D-5：异常处理路径中 RevokeAll 失败时返回 error。
@@ -104,9 +100,10 @@ func TestRotateRefreshToken_RevokeAllError(t *testing.T) {
 	assert.Contains(t, err.Error(), "revoke all failed")
 }
 
-// TestRotateRefreshToken_IsTokenUsedFailClosed 验证 D-5：IsTokenUsed 失败时按"已使用"处理
-// （fail-closed 策略），避免在 store 不可用时签发新 token。
-func TestRotateRefreshToken_IsTokenUsedFailClosed(t *testing.T) {
+// TestRotateRefreshToken_StoreUnavailableFailClosed 验证：store 不可用时 fail-closed
+// 终止 rotation（不签发新 token），且不走复用路径——不返回 ErrTokenReused、
+// 不递增 refresh_token_reuse_total、不喂异常检测器（避免 Redis 故障误伤正常用户）。
+func TestRotateRefreshToken_StoreUnavailableFailClosed(t *testing.T) {
 	logger.Reset()
 	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
 	defer cleanup()
@@ -115,17 +112,27 @@ func TestRotateRefreshToken_IsTokenUsedFailClosed(t *testing.T) {
 	require.NoError(t, err)
 
 	mockStore := &TestTokenStore{
-		markedIDs: []string{},
-		usedIDs:   map[string]bool{},
-		isUsedErr: errors.New("redis timeout"),
+		markedIDs:   []string{},
+		usedIDs:     map[string]bool{},
+		markUsedErr: errors.New("redis timeout"),
 	}
+	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)
 
-	// store 不可用时，rotation 走 reuse detection 路径（fail-closed）
-	// 不会签发新 token（因为未传 detector，所以返回 ErrTokenReused 而非 ErrAnomalyDetected）
-	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
-	assert.ErrorIs(t, err, jwtx.ErrTokenReused)
+	initial := testutil.ToFloat64(jwtx.RefreshTokenReuseTotal)
+
+	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, detector, old, "test_secret")
+	require.Error(t, err, "store 不可用必须返回 error")
+	assert.NotErrorIs(t, err, jwtx.ErrTokenReused, "store 降级不得按复用处理")
+	assert.Contains(t, err.Error(), "mark token used failed")
 	assert.Empty(t, newAccess)
 	assert.Empty(t, newRefresh)
+	assert.Equal(t, initial, testutil.ToFloat64(jwtx.RefreshTokenReuseTotal),
+		"store 降级不得递增复用指标")
+
+	// store 恢复后同一 token 应可正常 rotation（未被误标为已用）
+	mockStore.markUsedErr = nil
+	_, _, err = jwtx.RotateRefreshToken(mockStore, detector, old, "test_secret")
+	assert.NoError(t, err, "store 恢复后 rotation 应成功")
 }
 
 func TestRotateRefreshToken_HappyPath(t *testing.T) {
@@ -139,8 +146,7 @@ func TestRotateRefreshToken_HappyPath(t *testing.T) {
 	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
 	require.NoError(t, err)
 	assert.Contains(t, mockStore.markedIDs, oldClaims.ID)
-	used, _ := mockStore.IsTokenUsed(oldClaims.ID)
-	assert.True(t, used)
+	assert.True(t, mockStore.usedIDs[oldClaims.ID])
 
 	_, err = jwtx.ValidateRefreshToken(newRefresh, "test_secret")
 	require.NoError(t, err)
@@ -169,7 +175,8 @@ func TestRotateRefreshToken_TokenAlreadyUsed(t *testing.T) {
 	// Without detector → ErrTokenReused.
 	newAccess, newRefresh, err := jwtx.RotateRefreshToken(mockStore, nil, old, "test_secret")
 	assert.ErrorIs(t, err, jwtx.ErrTokenReused)
-	assert.Empty(t, mockStore.markedIDs)
+	// 原子接口下复用判定依赖 MarkUsedIfAbsent 的返回值（false），store 中该 ID 保持已用状态
+	assert.True(t, mockStore.usedIDs[oldClaims.ID])
 	assert.Equal(t, 0, len(newAccess))
 	assert.Equal(t, 0, len(newRefresh))
 }

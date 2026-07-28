@@ -27,6 +27,16 @@ func safeDSNPrefix(dsn string) string {
 	return dsn
 }
 
+// MySQLDSN 拼装标准 MySQL DSN（服务启动时从 env 读取 MYSQL_HOST/USER/PASSWORD/DB_NAME 后调用，
+// 避免在部署清单中明文存放含密码的完整 DSN）。
+// charset=utf8mb4 保证 emoji/特殊字符存储；parseTime=true 自动解析 DATE/DATETIME；
+// loc=UTC 显式统一时区：应用侧 time.Now() 与 DB 侧 NOW()/NOW(3) 均以 UTC 比较
+// （outbox next_retry_at、processed_events 清理等依赖此一致性）。
+func MySQLDSN(user, password, host string, port int, dbName string) string {
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=true&timeout=5s&loc=UTC",
+		user, password, host, port, dbName)
+}
+
 func NewMySQL(dsn string) (*sql.DB, error) {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {

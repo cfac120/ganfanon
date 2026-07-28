@@ -19,8 +19,8 @@ import (
 
 // Paginate 标准化分页参数，返回 limit 和 offset。
 //
-// 默认值：pageSize≤0 时设为20，page≤0 时设为1。
-// pageSize 最大为100，超过返回错误。
+// 默认值：pageSize≤0 时设为 20，page==0 时设为 1。
+// page<0 返回错误；pageSize 最大为 100，超过返回错误（GC23）。
 func Paginate(page, pageSize int) (limit, offset int, err error) {
 	if pageSize <= 0 {
 		pageSize = 20
@@ -51,7 +51,7 @@ func InClause(column string, values []any) (string, []any, error) {
 	if column == "" || len(values) == 0 {
 		return "", nil, fmt.Errorf("pkg/db: InClause: column/values must not be empty")
 	}
-	if !validTableName.MatchString(column) {
+	if !ValidTableName.MatchString(column) {
 		return "", nil, fmt.Errorf("pkg/db: InClause: invalid column name %q", column)
 	}
 	placeholders := make([]string, len(values))
@@ -93,7 +93,7 @@ func UpdateWithVersion(
 	if opt.Table == "" || opt.Set == "" || opt.Where == "" {
 		return false, fmt.Errorf("pkg/db: UpdateWithVersion: Table, Set, Where must not be empty")
 	}
-	if !validTableName.MatchString(opt.Table) {
+	if !ValidTableName.MatchString(opt.Table) {
 		return false, fmt.Errorf("pkg/db: UpdateWithVersion: invalid table name %q", opt.Table)
 	}
 

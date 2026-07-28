@@ -10,28 +10,30 @@ global:
     tag: latest
     pullPolicy: IfNotPresent
 
+  # 主机名均经 configmap.yaml 的 tpl 渲染；dev 默认指向集群内 infra（<release>-*），
+  # 生产环境在 values-prod.yaml 覆盖为外部托管服务的真实地址
   mysql:
     user: ceramic
     password: ceramic-dev
-    host: mysql
+    host: "{{ .Release.Name }}-mysql"
     port: 3306
 
   redis:
-    host: redis
+    host: "{{ .Release.Name }}-redis"
     port: 6379
 
   kafka:
-    brokers: kafka:9092
+    brokers: "{{ .Release.Name }}-kafka:9092"
 
   mongodb:
     user: notify
     password: notify-dev
     database: notify_db
-    host: mongodb
+    host: "{{ .Release.Name }}-mongodb"
     port: 27017
 
   minio:
-    endpoint: minio:9000
+    endpoint: "{{ .Release.Name }}-minio:9000"
     accessKey: minioadmin
     secretKey: minioadmin
     bucketPrefix: ceramic
@@ -40,7 +42,7 @@ global:
     secret: change-me-in-production
 
   otel:
-    endpoint: jaeger:4317
+    endpoint: "{{ .Release.Name }}-jaeger:4317"
 
   logging:
     mode: production               # development=console+file / production=file only
@@ -116,7 +118,8 @@ services:
     db: payment_db
     redis: true       # 支付幂等去重（idempotency_key 基于 Redis）
     kafka: true
-    grpc: true        # 纯 gRPC 服务，无 REST 端点（gRPC Health Checking Protocol）
+    grpc: true        # 提供 gRPC server（供 order-svc 调用）
+    pureGrpc: true    # 纯 gRPC 服务，无 HTTP server → 用 K8s 原生 gRPC 探针（GC1）
     logLevel: debug   # 支付服务调试模式，便于排查交易问题
     replicaCount: 2
     resources:
@@ -128,7 +131,8 @@ services:
     db: ca_db
     redis: true       # 证书缓存与吊销列表
     kafka: false      # CA 是同步证书签发服务，不消费也不生产领域事件
-    grpc: true        # 纯 gRPC 服务，无 REST 端点（gRPC Health Checking Protocol）
+    grpc: true        # 提供 gRPC server（供 contract-svc 调用）
+    pureGrpc: true    # 纯 gRPC 服务，无 HTTP server → 用 K8s 原生 gRPC 探针（GC1）
     replicaCount: 1
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -189,11 +193,11 @@ migration:
     - coupon-svc
     - payment-svc
     - ca-svc
-  # batch 2: 依赖 batch1 服务就绪（order 依赖 user+product，sourcing 依赖 order 等），
-  # 通过递增 hook-weight + init containers 轮询上游 /ready 实现串行化
+  # batch 2: 依赖 batch1 的迁移已完成（需求 §13.10 顺序：sourcing(6) → order(7) →
+  # contract(8) → review(9) → notify(10)），通过递增 hook-weight 由 Helm 串行执行
   batch2:
-    - order-svc
     - sourcing-svc
+    - order-svc
     - contract-svc
     - review-svc
     - notify-svc

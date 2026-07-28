@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"strconv"
+	"strings"
 	"sync"
 
 	"go.opentelemetry.io/otel/trace"
@@ -23,13 +23,13 @@ var logger *zap.Logger
 
 // logOptions holds all configurable parameters for the logger.
 type logOptions struct {
-	mode       string
-	service    string
-	logDir     string
-	level      zapcore.Level
+	mode    string
+	service string
+	logDir  string
+	level   zapcore.Level
 	// levelSet distinguishes explicit user level from the zero-value default,
 	// since zapcore.InfoLevel is 0 and could be either.
-	levelSet bool
+	levelSet   bool
 	maxSizeMB  int
 	maxBackups int
 	maxAgeDays int

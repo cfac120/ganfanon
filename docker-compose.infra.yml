@@ -16,7 +16,9 @@ services:
     ports:
       - "3306:3306"
     volumes:
-    
+      - mysql_data:/var/lib/mysql
+      # 首次启动（空数据卷）时自动创建 8 个业务库并授权 ceramic 用户
+      - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
       # mysqladmin ping 比 TCP check 更可靠，能验证 MySQL 服务层已准备好接受连接
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]

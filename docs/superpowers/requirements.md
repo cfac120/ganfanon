@@ -32,7 +32,7 @@
 | GC8 | 敏感操作（支付/签章/审批）必须校验权限 + 资源归属 | order-svc、user-svc、sourcing-svc 等 |
 | GC14 | TDD：先写测试再写实现，每通过一个功能点就 commit | 全部 |
 | GC15 | Outbox 表含 `trace_context`（TEXT, W3C JSON）+ `delivery_attempts`（默认 0，上限 10） | 4 个 Outbox 服务 |
-| GC16 | **Kafka 消费端通用模式：** `processed_events` 表 event_id 幂等去重 + 应用层重试（指数退避 1s/2s/4s…上限 30s，最多 5 次）+ 重试耗尽 WARN + `kafka_dlq_total` + 处理成功后手动 commit offset | 5 个 Kafka 消费服务 |
+| GC16 | **Kafka 消费端通用模式：** `processed_events` 表 event_id 幂等去重 + 应用层重试（指数退避 1s/2s/4s…上限 30s，最多 5 次）+ 重试耗尽 WARN + `kafka_dlq_total` + 处理成功后手动 commit offset。notify-svc 使用 MongoDB，在自身 `internal/` 中实现等效去重（MongoDB 集合 `processed_events`，event_id 唯一索引），不使用 pkg/outbox 的 MySQL 版 ProcessedEvents | 4 个 MySQL Kafka 消费服务 + notify-svc（MongoDB 自行实现） |
 | GC17 | **Redis key 命名前缀：** `ca:cert:{id}` / `ca:crl` / `user:refresh:{id}` / `pay:idem:{key}` / `ratelimit:{type}:{id}` / `lock:{name}` / `coupon:idem:{key}`。所有 key 必须带 TTL（CA 证书除外），禁止裸 key | 5 个 Redis 使用服务 |
 | GC18 | **Kafka 事件 Payload `target_user_ids`：** 发布方在发布前完成用户解析，notify-svc 仅据此路由推送。服务间事件消息体由发布方携带最新字段值，消费方直接更新冗余字段不回查 | 6 个 Kafka 发布服务 |
 | GC19 | **Kafka Topic 按服务聚合：** 8 个 topic（`order-events` / `sourcing-events` / `product-events` / `user-events` / `payment-events` / `contract-events` / `coupon-events` / `review-events`），分区按业务实体 ID hash，保留 7 天。Consumer Group 命名 `{service}-{purpose}` | 8 个 Kafka 参与服务 |
@@ -122,7 +122,7 @@ notify-svc 是纯消费方（30 个通知事件），不发布 Kafka 事件。
 |--------|------|----------|
 | pkg/logger | 无（最先实现） | 全部 11 服务 + 其他 pkg |
 | pkg/config | logger | 全部 11 服务 |
-| pkg/errors | 无内部 pkg 依赖（OTel SDK + 标准库） | 全部 11 服务 |
+| pkg/apperr | 无内部 pkg 依赖（OTel SDK + 标准库） | 全部 11 服务 |
 | pkg/health | logger | 全部 11 服务 |
 | pkg/jwtx | 无外部 pkg 依赖 | gateway、user-svc、notify-svc |
 | pkg/grpcx | logger、errors | order-svc、contract-svc（gRPC 调用方） |
@@ -139,10 +139,9 @@ notify-svc 是纯消费方（30 个通知事件），不发布 Kafka 事件。
 Phase 1: pkg/ 共享包
   logger → config + errors（并行）→ health/jwtx/grpcx/db（可并行）→ middleware → outbox → proto/
 
-Phase 2: 无外部服务依赖的核心服务（可并行）
-  user-svc（→ ca-svc gRPC，但注册时 Saga 编排）
-  product-svc
-  ca-svc
+Phase 2: 无外部依赖的核心服务
+  ca-svc（零服务依赖，最先完成）
+  user-svc（→ ca-svc gRPC，注册时 Saga 编排，集成测试需 ca-svc 先行）/ product-svc（可并行）
 
 Phase 3: 有服务间依赖的业务服务
   payment-svc → coupon-svc → contract-svc（→ ca-svc）→ sourcing-svc → review-svc
@@ -195,7 +194,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | C6 | `UnmarshalBaseConfig()` 将 viper 解析为结构体 |
 | C7 | S3/MinIO 配置项：`S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_BUCKET_PREFIX` |
 
-### 3.3 pkg/errors — 统一错误码
+### 3.3 pkg/apperr — 统一错误码
 
 | # | 需求 |
 |---|------|
@@ -302,7 +301,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | OB4 | Kafka 投递：发布到对应 topic，注入 W3C `traceparent`/`tracestate` 消息头 |
 | OB5 | 失败重试：`delivery_attempts` 递增 + 指数退避，耗尽（10 次）移入 `outbox_dead_letter` 表 |
 | OB6 | 死信：移入后 `outbox_dead_letter_total` 递增，Grafana 告警 |
-| OB7 | 消费端通用模式（pkg/outbox 提供）：`processed_events` 表幂等去重 + 应用层重试（指数退避 1s/2s/4s…上限 30s，最多 5 次）+ 重试耗尽 WARN + `kafka_dlq_total` + 处理成功手动 commit |
+| OB7 | 消费端通用模式（pkg/outbox 提供 MySQL 版）：`processed_events` 表幂等去重 + 应用层重试（指数退避 1s/2s/4s…上限 30s，最多 5 次）+ 重试耗尽 WARN + `kafka_dlq_total` + 处理成功手动 commit。notify-svc 在自身 `internal/` 中实现 MongoDB 等效版本 |
 | OB8 | 不使用 Outbox 的服务（payment/contract/coupon/review）：Kafka 事件仅用于通知，直接发布 |
 
 `event_type` 命名双轨制：表内 PascalCase（`ProductNameChanged`），Kafka dot.case（`product.name.changed`），Worker 内映射。ca-svc 有 MySQL 但不参与 Kafka，不涉及 Outbox。
@@ -326,7 +325,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 | # | 需求 |
 |---|------|
-| U1 | 数据库迁移：users / roles / user_roles / supplier_tags / regions / outbox 表 |
+| U1 | 数据库迁移：users / roles / user_roles / supplier_tags / regions / outbox / outbox_dead_letter 表 |
 | U2 | 注册：邮箱 OTP 验证码，选择区域（区域列表引用 product-svc PR13 定义的固定区域划分，存入 `region_id`），bcrypt 密码哈希，默认角色分配 |
 | U3 | 注册时可选填销售工号：填了→直接绑定，没填→自动分配引擎 |
 | U4 | 注册时调用 ca-svc gRPC 签发证书（`IssueCertificate`，传入 user_id/email/public_key），签发成功返回 cert_id+证书，写 user 记录（仅存 cert_id）；user 写入失败须 Saga 补偿：调 ca-svc `RevokeCertificate` 吊销 |
@@ -360,7 +359,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 | # | 需求 |
 |---|------|
-| PR1 | 数据库迁移：products / categories / region_prices / media / outbox 表 |
+| PR1 | 数据库迁移：products / categories / region_prices / media / outbox / outbox_dead_letter 表 |
 | PR2 | 产品 CRUD：状态（草稿/在售/下架） |
 | PR3 | 多级分类树 |
 | PR4 | 区域定价：同一产品按区域不同价格，客户端按区域自动展示 |
@@ -457,7 +456,7 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 
 | # | 需求 |
 |---|------|
-| S1 | 数据库迁移：sourcing_requests（含 `status VARCHAR(32) NOT NULL DEFAULT 'OPEN'` 竞价状态列）/ bids / supplier_tags / outbox / processed_events 表 |
+| S1 | 数据库迁移：sourcing_requests（含 `status VARCHAR(32) NOT NULL DEFAULT 'OPEN'` 竞价状态列）/ bids / supplier_tags / outbox / outbox_dead_letter / processed_events 表 |
 | S2 | 消费 Kafka `order.confirmed` → 自动生成采购需求单 |
 | S3 | 生成采购需求单后发布 Kafka 通知 #7（采购需求已发布）→ notify-svc → 目标供应商 WebSocket |
 | S4 | 供应商匹配：品类+质量标准，基于本地供应商标签副本；标签变更仅对新寻源生效，进行中竞价使用快照 |
@@ -501,7 +500,7 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 
 | # | 需求 |
 |---|------|
-| O1 | 迁移：orders / order_items / price_adjustments / fulfillment_progress / qc_reports / shipping / outbox / processed_events 表。orders 含 `version INT NOT NULL DEFAULT 0` 乐观锁列，所有状态推进和关键更新通过 `WHERE version = ?` 控制并发，版本冲突返回 409 |
+| O1 | 迁移：orders / order_items / price_adjustments / fulfillment_progress / qc_reports / shipping / outbox / outbox_dead_letter / processed_events 表。orders 含 `version INT NOT NULL DEFAULT 0` 乐观锁列，所有状态推进和关键更新通过 `WHERE version = ?` 控制并发，版本冲突返回 409 |
 
 #### 询盘与报价（inquiry）
 
@@ -805,7 +804,7 @@ WebSocket 不处理（notify-svc 独立管理）。TLS 不配置（K8s Ingress �
 |---|------|
 | DP1 | K8s：11服务 Deployment + 6基础设施 StatefulSet（MySQL/Redis/Kafka/MongoDB/MinIO/ES）+ 3 Deployment（Jaeger/Prometheus/Grafana）+ 1 DaemonSet（Filebeat） |
 | DP2 | Helm Chart：单 chart，环境区分 values（dev/staging/prod），每服务子模板 |
-| DP3 | 迁移编排：Helm hook pre-install/upgrade Job 按序执行；分批：batch 1（user/product/coupon/payment/ca 并行）→ batch 2（order→sourcing→contract→review→notify 串行）；notify-svc 为 MongoDB 索引初始化；Init container 轮询上游 `/ready` |
+| DP3 | 迁移编排：Helm hook post-install/pre-upgrade Job 按序执行（pre-install 阶段 infra 尚未创建，不可用）；分批：batch 1（user/product/coupon/payment/ca）→ batch 2（sourcing→order→contract→review→notify 串行，对齐 §13.10）；notify-svc 为 MongoDB 索引初始化；Init container 轮询 MySQL 端口就绪 |
 | DP4 | CD：`.github/workflows/cd.yml` 触发 ArgoCD 同步，ArgoCD 监控 helm/ 自动同步 k3s |
 | DP5 | CI 流水线见 3.11 节 CI2 |
 | DP6 | 可观测性：Prometheus /metrics + Grafana / OpenTelemetry→Jaeger / Filebeat→ES |

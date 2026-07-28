@@ -50,7 +50,7 @@ func TestJWTAuthMiddleware_MissingHeader(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40101,"message":"authorization token required"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"authorization token required","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuthMiddleware_InvalidToken(t *testing.T) {
@@ -70,7 +70,7 @@ func TestJWTAuthMiddleware_InvalidToken(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40102,"message":"invalid or expired token"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuthMiddleware_NoBearerPrefix(t *testing.T) {
@@ -87,7 +87,7 @@ func TestJWTAuthMiddleware_NoBearerPrefix(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40101,"message":"invalid authorization header format"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"invalid authorization header format","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuthMiddleware_EmptyBearerPrefix(t *testing.T) {
@@ -104,7 +104,7 @@ func TestJWTAuthMiddleware_EmptyBearerPrefix(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40101,"message":"authorization token required"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"authorization token required","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuthMiddleware_ExpiredToken(t *testing.T) {
@@ -123,7 +123,7 @@ func TestJWTAuthMiddleware_ExpiredToken(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40102,"message":"invalid or expired token"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuthMiddleware_WrongSecret(t *testing.T) {
@@ -143,7 +143,7 @@ func TestJWTAuthMiddleware_WrongSecret(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40102,"message":"invalid or expired token"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuthMiddleware_RefreshTokenAsAccessToken(t *testing.T) {
@@ -163,9 +163,8 @@ func TestJWTAuthMiddleware_RefreshTokenAsAccessToken(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.JSONEq(t, `{"code":40102,"message":"invalid or expired token"}`, w.Body.String())
+	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
 }
-
 
 func TestUserIDFromToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)

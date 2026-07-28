@@ -10,8 +10,9 @@ import (
 	"strings"
 )
 
-// validTableName 验证表名是否为合法 SQL 标识符，防止 SQL 注入
-var validTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+// ValidTableName 验证表名/列名是否为合法 SQL 标识符，防止 SQL 注入。
+// 导出供 pkg/outbox 等包复用，避免正则重复定义。
+var ValidTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // InsertRow 将带 db 标签的结构体插入到指定表
 func InsertRow[T any](ctx context.Context, db *sql.DB, table string, src *T) (sql.Result, error) {
@@ -25,7 +26,7 @@ func InsertRow[T any](ctx context.Context, db *sql.DB, table string, src *T) (sq
 	if table == "" {
 		return nil, fmt.Errorf("pkg/db: InsertRow: table must not be empty")
 	}
-	if !validTableName.MatchString(table) {
+	if !ValidTableName.MatchString(table) {
 		return nil, fmt.Errorf("pkg/db: InsertRow: invalid table name %q", table)
 	}
 

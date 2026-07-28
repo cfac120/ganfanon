@@ -97,7 +97,7 @@ func (e *AppError) WithMessage(msg string) *AppError {
 // The mapping uses integer division by 100; unknown segments default to 500.
 func HTTPStatus(code int) int {
 	switch h := code / 100; h {
-	case 400, 401, 403, 404, 409, 500, 503:
+	case 400, 401, 403, 404, 409, 429, 500, 503:
 		return h
 	default:
 		return 500

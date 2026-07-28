@@ -53,9 +53,10 @@ message PayResponse {
 }
 
 // RefundRequest — 退款请求（非幂等写，不重试）
-// 幂等键由服务端自动生成：{order_id}-{payment_type}-REFUND
+// 幂等键由调用方（order-svc）按 {order_id}-{payment_type}-REFUND 格式生成（PAY8），
+// payment-svc 以该键做幂等去重（Redis pay:idem:{key} TTL 24h）
 message RefundRequest {
-  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 见上方格式约定
   string original_transaction_id = 2 [(buf.validate.field).string.min_len = 1];  // 原交易 ID
   string order_id = 3 [(buf.validate.field).string.min_len = 1];
   common.v1.Money amount = 4;

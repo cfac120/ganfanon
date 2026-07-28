@@ -1,0 +1,83 @@
+# infra-initdb-configmaps.yaml — 集群内 MySQL/MongoDB 首次初始化脚本
+# 内容来源（单一事实在 scripts/，本地 compose 使用；此处为 K8s 内嵌副本，改动时需同步）：
+#   - scripts/init-databases.sql（9 个业务库 + ceramic 授权）
+#   - scripts/init-mongo.js（notify_db 用户/集合/索引）
+# 挂载到容器的 /docker-entrypoint-initdb.d/，仅在数据卷为空的首次启动时执行。
+
+{{- if .Values.infra.mysql.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-mysql-initdb
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  init-databases.sql: |
+    CREATE DATABASE IF NOT EXISTS user_db     CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS product_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS order_db    CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS sourcing_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS payment_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS coupon_db   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS review_db   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS contract_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS ca_db       CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+    GRANT ALL PRIVILEGES ON user_db.*     TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON product_db.*  TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON order_db.*    TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON sourcing_db.* TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON payment_db.*  TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON coupon_db.*   TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON review_db.*   TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON contract_db.* TO '{{ .Values.global.mysql.user }}'@'%';
+    GRANT ALL PRIVILEGES ON ca_db.*       TO '{{ .Values.global.mysql.user }}'@'%';
+
+    FLUSH PRIVILEGES;
+{{- end }}
+
+{{- if .Values.infra.mongodb.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-mongo-initdb
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  init-mongo.js: |
+    // init-mongo.js — MongoDB 容器首次启动初始化（scripts/init-mongo.js 的 K8s 内嵌副本）
+    // 专用于 notify-svc：聊天记录、站内消息、消息历史、Kafka 幂等、WebSocket 连接路由
+    db = db.getSiblingDB("notify_db");
+
+    db.createUser({
+      user: "{{ .Values.global.mongodb.user }}",
+      pwd: "{{ .Values.global.mongodb.password }}",
+      roles: [{ role: "readWrite", db: "notify_db" }],
+    });
+
+    // 聊天记录 — 客户-销售一对一消息 + 客户-客服消息
+    db.createCollection("chat_messages");
+    db.chat_messages.createIndex({ room_id: 1, created_at: 1 });
+    db.chat_messages.createIndex({ user_id: 1, created_at: -1 });
+
+    // 站内消息 — 系统通知、营销通知、订单状态通知等
+    db.createCollection("inbox_messages");
+    db.inbox_messages.createIndex({ user_id: 1, read: 1, created_at: -1 });
+    db.inbox_messages.createIndex({ user_id: 1, created_at: -1 });
+
+    // 消息历史 — 已读/已归档消息从 inbox 搬迁至此
+    db.createCollection("message_archive");
+    db.message_archive.createIndex({ user_id: 1, created_at: -1 });
+
+    // Kafka 消费端幂等去重表（与 MySQL processed_events 同语义，§十一 11.5）
+    db.createCollection("processed_events");
+    db.processed_events.createIndex({ event_id: 1 }, { unique: true });
+    db.processed_events.createIndex({ processed_at: 1 });
+
+    // WebSocket 连接表 — notify-svc 多副本路由辅助
+    db.createCollection("ws_sessions");
+    db.ws_sessions.createIndex({ user_id: 1, connected_at: -1 });
+    db.ws_sessions.createIndex({ ttl: 1 }, { expireAfterSeconds: 0 });
+{{- end }}

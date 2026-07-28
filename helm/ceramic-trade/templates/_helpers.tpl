@@ -1,4 +1,4 @@
-# _helpers.tpl — 共享模板 helpers（标签、命名、DSN、健康探针选择）
+# _helpers.tpl — 共享模板 helpers（标签、命名、健康探针）
 {{/*
 Common labels
 */}}
@@ -25,22 +25,7 @@ Service full name
 {{- end }}
 
 {{/*
-MySQL DSN helper — 每个服务连接自己的 DB；charset=utf8mb4 保证 emoji/特殊字符存储，
-parseTime=true 让 Go driver 自动解析 DATE/DATETIME 为 time.Time
-*/}}
-{{- define "ceramic.mysqlDSN" -}}
-{{ .Values.global.mysql.user }}:{{ .Values.global.mysql.password }}@tcp({{ .Release.Name }}-mysql:3306)/{{ .db }}?charset=utf8mb4&parseTime=true
-{{- end }}
-
-{{/*
-MongoDB URI helper — 仅 notify-svc 使用；用户名和数据库在 global.mongodb 集中配置
-*/}}
-{{- define "ceramic.mongoURI" -}}
-mongodb://{{ .Values.global.mongodb.user }}:{{ .Values.global.mongodb.password }}@{{ .Release.Name }}-mongodb:27017/{{ .Values.global.mongodb.database }}
-{{- end }}
-
-{{/*
-Health check probe (REST) — 用于暴露 /health 和 /ready 端点的服务（gateway、review-svc）
+Health check probe (REST) — 用于暴露 /health 和 /ready 端点的服务（除 payment-svc/ca-svc 外的所有服务）
 */}}
 {{- define "ceramic.restProbe" -}}
 livenessProbe:
@@ -58,18 +43,19 @@ readinessProbe:
 {{- end }}
 
 {{/*
-Health check probe (gRPC) — 用于纯 gRPC 服务（payment-svc、ca-svc 等）；
-容器内需预装 grpc_health_probe 二进制
+Health check probe (gRPC) — 仅用于纯 gRPC 服务（payment-svc、ca-svc，pureGrpc: true）。
+使用 K8s 原生 gRPC 探针（1.24 beta / 1.27 GA），无需在镜像中安装 grpc_health_probe；
+服务端需注册 gRPC Health Checking Protocol（pkg/health.RegisterGRPCHealth）
 */}}
 {{- define "ceramic.grpcProbe" -}}
 livenessProbe:
-  exec:
-    command: ["grpc_health_probe", "-addr=:{{ .port }}"]
+  grpc:
+    port: {{ .port }}
   initialDelaySeconds: 5
   periodSeconds: 10
 readinessProbe:
-  exec:
-    command: ["grpc_health_probe", "-addr=:{{ .port }}"]
+  grpc:
+    port: {{ .port }}
   initialDelaySeconds: 5
   periodSeconds: 5
 {{- end }}

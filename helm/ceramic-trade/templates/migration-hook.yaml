@@ -1,10 +1,19 @@
-# migration-hook.yaml — 数据库迁移 Helm Hook（pre-install/pre-upgrade）
-# 策略：batch1 并行（无 schema 依赖），batch2 串行（init containers 轮询上游 /ready）
-# 迁移完成后 Job 自动清理（ttlSecondsAfterFinished: 300），避免遗留 Pod 堆积
+# migration-hook.yaml — 数据库迁移 Helm Hook（post-install/pre-upgrade）
+#
+# 为什么用 post-install 而非 pre-install：
+#   pre-install 阶段基础设施（MySQL StatefulSet、Service）尚未创建，迁移 Job 无库可连；
+#   post-install 时全部资源已创建，initContainer 轮询 MySQL 端口直至可连接即可安全迁移。
+#
+# 串行保证：Helm 按 hook-weight 升序逐个创建 hook 并等待其完成后才继续下一个，
+# 因此 batch1（weight 0）全部完成后 batch2（weight 10,20,...）才开始；同权重按名称排序，
+# 每个 Job 都会等前一个完成 —— 语义上等价于 DP3 的"batch1 并行 → batch2 串行"（串行更安全）。
+#
+# 迁移 SQL 来源：ConfigMap {{ .Release.Name }}-migrations-<svc>（migrations-configmaps.yaml），
+# 内容由 `make helm-sync-migrations` 从 services/<svc>/migrations/ 同步进 chart。
+# 迁移完成后 Job 自动清理（ttlSecondsAfterFinished: 300），避免遗留 Pod 堆积。
 {{- if .Values.migration.enabled }}
 # ============================================================
-# Batch 1: 无依赖服务，并行迁移（user/product/coupon/payment/ca）
-# 权重均为 0，Helm 不保证执行顺序——这正是所需的并行语义
+# Batch 1: 无依赖服务（user/product/coupon/payment/ca）
 # ============================================================
 {{- range .Values.migration.batch1 }}
 {{- $svc := . }}
@@ -16,14 +25,23 @@ metadata:
   labels:
     {{- include "ceramic.labels" $ | nindent 4 }}
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": post-install,pre-upgrade
     "helm.sh/hook-weight": "0"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   ttlSecondsAfterFinished: 300
+  activeDeadlineSeconds: 300
   template:
     spec:
       restartPolicy: Never
+      initContainers:
+        # 等待 MySQL 端口可连接（post-install 仅保证资源已创建，不保证进程就绪）
+        - name: wait-for-mysql
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - 'until nc -z {{ $.Release.Name }}-mysql 3306; do echo "waiting for mysql..."; sleep 2; done'
       containers:
         - name: migrate
           image: {{ $.Values.migration.image }}
@@ -49,10 +67,11 @@ spec:
 {{- end }}
 
 # ============================================================
-# Batch 2: 串行迁移（order → sourcing → contract → review → notify）
-# 通过递增 hook-weight（10, 20, 30...）保证 Helm 按序执行 Job
-# init containers 轮询上游 /ready，避免在依赖服务未就绪时执行迁移
+# Batch 2: 串行迁移（sourcing → order → contract → review → notify）
+# 通过递增 hook-weight（10, 20, 30...）保证 Helm 按序执行 Job；
+# batch1 已先完成，上游服务的 schema 必然就绪（DP3：等"迁移完成"而非"服务 /ready"）
 # ============================================================
+{{- $weight := 10 }}
 {{- range .Values.migration.batch2 }}
 {{- $svc := . }}
 {{- $svcConfig := index $.Values.services $svc }}
@@ -64,45 +83,35 @@ metadata:
   labels:
     {{- include "ceramic.labels" $ | nindent 4 }}
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": post-install,pre-upgrade
     "helm.sh/hook-weight": "{{ $weight }}"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   ttlSecondsAfterFinished: 300
+  activeDeadlineSeconds: 300
   template:
     spec:
       restartPolicy: Never
       {{- if ne $svc "notify-svc" }}
       initContainers:
-      # init containers 轮询上游 /ready：防止迁移在依赖服务的 DB schema 就绪前执行
-        {{- /* 等待上游服务 Ready */}}
-        {{- if eq $svc "order-svc" }}
-        - name: wait-for-upstream
+        - name: wait-for-mysql
           image: busybox:1.36
-          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-user-svc:8081/ready && wget -qO- http://{{ $.Release.Name }}-product-svc:8082/ready; do sleep 2; done']
-        {{- else if eq $svc "sourcing-svc" }}
-        - name: wait-for-upstream
-          image: busybox:1.36
-          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-order-svc:8083/ready; do sleep 2; done']
-        {{- else if eq $svc "contract-svc" }}
-        - name: wait-for-upstream
-          image: busybox:1.36
-          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-order-svc:8083/ready; do sleep 2; done']
-        {{- else if eq $svc "review-svc" }}
-        - name: wait-for-upstream
-          image: busybox:1.36
-          command: ['sh', '-c', 'until wget -qO- http://{{ $.Release.Name }}-order-svc:8083/ready; do sleep 2; done']
-        {{- end }}
+          command:
+            - sh
+            - -c
+            - 'until nc -z {{ $.Release.Name }}-mysql 3306; do echo "waiting for mysql..."; sleep 2; done'
       {{- end }}
       containers:
         - name: migrate
           image: {{ $.Values.migration.image }}
           {{- if eq $svc "notify-svc" }}
+          # notify-svc 使用 MongoDB，索引由 mongo StatefulSet 的 initdb 脚本创建
+          # （infra-initdb-configmaps.yaml → /docker-entrypoint-initdb.d/init-mongo.js），此处为空操作占位
           command:
             - sh
             - -c
             - |
-              echo "MongoDB indexes initialized via init-mongo.js"
+              echo "MongoDB indexes initialized via mongodb initdb script"
           {{- else }}
           command:
             - migrate

@@ -79,6 +79,7 @@ spec:
           image: {{ .Values.infra.prometheus.image }}
           args:
             - "--config.file=/etc/prometheus/prometheus.yml"
+            - "--storage.tsdb.path=/prometheus"
           ports:
             - containerPort: 9090
           livenessProbe:
@@ -90,10 +91,40 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /prometheus
+            - name: config
+              mountPath: /etc/prometheus
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-prometheus-data
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-prometheus-config
+---
+# K8s 版 scrape 配置：静态 target 指向集群内 Service（compose 版见 configs/prometheus.yml）
+# payment-svc/ca-svc 为纯 gRPC 服务，metrics HTTP 端点待实现后补充
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-prometheus-config
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    scrape_configs:
+      - job_name: ceramic-services
+        metrics_path: /metrics
+        static_configs:
+          - targets:
+            {{- range $name, $svc := .Values.services }}
+            {{- if not $svc.pureGrpc }}
+            - "{{ $.Release.Name }}-{{ $name }}:{{ $svc.port }}"
+            {{- end }}
+            {{- end }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -183,9 +214,52 @@ spec:
             - name: logs
               mountPath: /var/log/ceramic
               readOnly: true
+            - name: config
+              mountPath: /usr/share/filebeat/filebeat.yml
+              subPath: filebeat.yml
+              readOnly: true
       volumes:
         - name: logs
           hostPath:
             path: /var/log/ceramic
             type: DirectoryOrCreate
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-filebeat-config
+---
+# Filebeat K8s 版配置：采集各服务写入节点 hostPath 的 JSON 日志，输出到集群内 ES
+# （compose 版见 configs/filebeat.yml）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-filebeat-config
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  filebeat.yml: |
+    filebeat.inputs:
+      - type: filestream
+        id: ceramic-json-logs
+        enabled: true
+        paths:
+          - /var/log/ceramic/*.json
+        parsers:
+          - ndjson:
+              target: ""
+              add_error_key: true
+
+    processors:
+      - add_host_metadata: ~
+      - add_docker_metadata: ~
+
+    output.elasticsearch:
+      hosts: ["{{ .Release.Name }}-elasticsearch:9200"]
+      index: "ceramic-logs-%{+yyyy.MM.dd}"
+
+    setup.template.name: "ceramic-logs"
+    setup.template.pattern: "ceramic-logs-*"
+    setup.ilm.enabled: false
+
+    logging.level: info
+    logging.to_stderr: true
 {{- end }}

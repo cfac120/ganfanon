@@ -80,7 +80,27 @@ func TestLoad_AutomaticEnv(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(dir, "test_svc_log.json"))
 	require.NoError(t, err)
 
-	assert.Contains(t, string(content), "failed to read config file")
+	assert.Contains(t, string(content), "config file not found, falling back to env/defaults")
+}
+
+// TestLoad_ParseErrorFails 验证：.env 文件存在但解析失败时必须返回 error（fail-fast），
+// 避免静默降级用错配置。
+func TestLoad_ParseErrorFails(t *testing.T) {
+	dir := t.TempDir()
+
+	logger.Reset()
+	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	defer cleanup()
+	t.Cleanup(func() { viper.Reset() })
+
+	// 用目录冒充配置文件：读取必然失败（"is a directory"），且不是 IsNotExist，
+	// 稳定触发"文件存在但不可读/解析失败"分支（viper env 解析器对内容过于宽容）
+	badPath := filepath.Join(dir, "bad.env")
+	require.NoError(t, os.Mkdir(badPath, 0o755))
+
+	err := config.Load(badPath)
+	require.Error(t, err, "读取失败必须返回 error")
+	assert.Contains(t, err.Error(), "parse")
 }
 
 func TestValidate_AllPresent(t *testing.T) {

@@ -1,0 +1,19 @@
+# migrations-configmaps.yaml — 每服务迁移 SQL 的 ConfigMap（migration-hook Job 挂载来源）
+# 数据来自 chart 内 migrations/<svc>/ 目录：Helm .Files 无法读取 chart 外的
+# services/<svc>/migrations/，因此提交前需执行 `make helm-sync-migrations` 同步。
+# 迁移文件命名遵循 GC24：{version}_{description}.{up|down}.sql
+{{- if .Values.migration.enabled }}
+{{- range $svc := concat .Values.migration.batch1 .Values.migration.batch2 }}
+{{- if ne $svc "notify-svc" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Release.Name }}-migrations-{{ $svc }}
+  labels:
+    {{- include "ceramic.labels" $ | nindent 4 }}
+data:
+  {{- ($.Files.Glob (printf "migrations/%s/*.sql" $svc)).AsConfig | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
