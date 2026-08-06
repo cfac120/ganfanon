@@ -19,11 +19,9 @@ import (
 func TestAudit_WritesAllFields(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
-	os.Setenv("LOG_DIR", dir)
-	os.Setenv("SERVICE_NAME", "audit-svc")
+	t.Setenv("LOG_DIR", dir)
+	t.Setenv("SERVICE_NAME", "audit-svc")
 	t.Cleanup(func() {
-		os.Unsetenv("LOG_DIR")
-		os.Unsetenv("SERVICE_NAME")
 	})
 	cleanup, _ := logger.NewFromEnv()
 	require.NotNil(t, cleanup)
@@ -45,7 +43,7 @@ func TestAudit_WritesAllFields(t *testing.T) {
 	require.NotEmpty(t, entries)
 	for _, entry := range entries {
 		f, _ := os.Open(filepath.Join(dir, entry.Name()))
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
@@ -66,11 +64,9 @@ func TestAudit_WritesAllFields(t *testing.T) {
 func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
-	os.Setenv("LOG_DIR", dir)
-	os.Setenv("SERVICE_NAME", "auditfailure")
+	t.Setenv("LOG_DIR", dir)
+	t.Setenv("SERVICE_NAME", "auditfailure")
 	t.Cleanup(func() {
-		os.Unsetenv("LOG_DIR")
-		os.Unsetenv("SERVICE_NAME")
 	})
 	cleanup, _ := logger.NewFromEnv()
 	require.NotNil(t, cleanup)
@@ -91,7 +87,7 @@ func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 	require.NotEmpty(t, entries)
 	for _, entry := range entries {
 		f, _ := os.Open(filepath.Join(dir, entry.Name()))
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
@@ -107,11 +103,9 @@ func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 func TestAuditWithFields_ExtraFields(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
-	os.Setenv("LOG_DIR", dir)
-	os.Setenv("SERVICE_NAME", "auditwithfields-svc")
+	t.Setenv("LOG_DIR", dir)
+	t.Setenv("SERVICE_NAME", "auditwithfields-svc")
 	t.Cleanup(func() {
-		os.Unsetenv("LOG_DIR")
-		os.Unsetenv("SERVICE_NAME")
 	})
 	cleanup, _ := logger.NewFromEnv()
 	require.NotNil(t, cleanup)
@@ -133,7 +127,7 @@ func TestAuditWithFields_ExtraFields(t *testing.T) {
 	require.NotEmpty(t, entries)
 	for _, entry := range entries {
 		f, _ := os.Open(filepath.Join(dir, entry.Name()))
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)

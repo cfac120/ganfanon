@@ -94,7 +94,7 @@ func (s *mysqlStore) FindByCertID(ctx context.Context, certID string) (*CertReco
 	if err != nil {
 		return nil, fmt.Errorf("store: find certificate by id: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []*CertRecord
 	if err := db.ScanRows(rows, &results); err != nil {
@@ -144,7 +144,7 @@ func (s *mysqlStore) GetRootCA(ctx context.Context) (*RootCARecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: get root ca: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var results []*RootCARecord
 	if err := db.ScanRows(rows, &results); err != nil {

@@ -260,16 +260,16 @@ func getIPLimiter(sm *sync.Map, ip string, cfg config) *limiterEntry {
 // getRoleLimiter 获取/创建指定 user_id 的角色限流器。Double-check locking 模式：
 // 先 RLock 读路径，miss 后升级为 Lock 写路径，并在 Lock 内二次验证防止并发插入。
 func getRoleLimiter(rl *roleLimiter, userID string, rps, burst int) *limiterEntry {
-	rl.RWMutex.RLock()
+	rl.RLock()
 	entry, ok := rl.entry[userID]
 	if ok {
-		rl.RWMutex.RUnlock()
+		rl.RUnlock()
 		return entry
 	}
 
-	rl.RWMutex.RUnlock()
-	rl.RWMutex.Lock()
-	defer rl.RWMutex.Unlock()
+	rl.RUnlock()
+	rl.Lock()
+	defer rl.Unlock()
 
 	// 再次检查：RUnlock 到 Lock 之间另一 goroutine 可能已插入。
 	entry, ok = rl.entry[userID]

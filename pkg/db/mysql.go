@@ -52,7 +52,7 @@ func NewMySQL(dsn string) (*sql.DB, error) {
 		logger.L().Error("mysql ping failed",
 			zap.Error(err), zap.String("dsn_prefix", safeDSNPrefix(dsn)),
 		)
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("pkg/db: ping: %w", err)
 	}
 

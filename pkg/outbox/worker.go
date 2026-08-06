@@ -172,7 +172,7 @@ func (w *Worker) poll(ctx context.Context) ([]*OutboxRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("outbox poll query: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var records []*OutboxRecord
 	for rows.Next() {

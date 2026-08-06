@@ -43,7 +43,7 @@ func TestNewMySQL_PingFailureLogsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open log file: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var found bool
 	scanner := bufio.NewScanner(f)

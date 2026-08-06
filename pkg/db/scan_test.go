@@ -26,7 +26,7 @@ func TestScanRows_MapsColumnByTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var users []*User
 	if err := db.ScanRows(rs, &users); err != nil {
@@ -53,7 +53,7 @@ func TestScanRows_MultipleRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var users []*User
 	if err := db.ScanRows(rs, &users); err != nil {
@@ -81,7 +81,7 @@ func TestScanRows_EmptyResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var users []*User
 	if err := db.ScanRows(rs, &users); err != nil {
@@ -104,7 +104,7 @@ func TestScanRows_ColumnOrderIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var users []*User
 	if err := db.ScanRows(rs, &users); err != nil {
@@ -126,7 +126,7 @@ func TestScanRows_ExtraColumnIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var users []*User
 	if err := db.ScanRows(rs, &users); err != nil {
@@ -147,7 +147,7 @@ func TestScanRows_MissingColumnZeroValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var users []*User
 	if err := db.ScanRows(rs, &users); err != nil {
@@ -173,7 +173,7 @@ func TestScanRows_RejectsNestedStruct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	type Address struct {
 		City string `db:"city"`
@@ -202,7 +202,7 @@ func TestScanRows_RejectsNonPointerSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var dest *[]*User // nil（非指针切片）
 	err = db.ScanRows(rs, dest)
@@ -223,7 +223,7 @@ func TestScanRows_UntaggedField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	type Partial struct {
 		ID    int64  `db:"id"`
@@ -258,7 +258,7 @@ func TestScanValues_Int64Slice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var ids []int64
 	if err := db.ScanValues(rs, &ids); err != nil {
@@ -280,7 +280,7 @@ func TestScanValues_StringSlice(t *testing.T) {
 	mock.ExpectQuery("SELECT").WillReturnRows(rows)
 
 	rs, _ := sqlDB.Query("SELECT")
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var names []string
 	if err := db.ScanValues(rs, &names); err != nil {
@@ -300,7 +300,7 @@ func TestScanValues_ExtraColumnsIgnored(t *testing.T) {
 	mock.ExpectQuery("SELECT").WillReturnRows(rows)
 
 	rs, _ := sqlDB.Query("SELECT")
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var ids []int64
 	if err := db.ScanValues(rs, &ids); err != nil {
@@ -318,7 +318,7 @@ func TestScanValues_EmptyResult(t *testing.T) {
 	mock.ExpectQuery("SELECT").WillReturnRows(rows)
 
 	rs, _ := sqlDB.Query("SELECT")
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	var ids []int64
 	if err := db.ScanValues(rs, &ids); err != nil {
@@ -344,7 +344,7 @@ func TestScanValues_NilDest(t *testing.T) {
 	mock.ExpectQuery("SELECT").WillReturnRows(rows)
 
 	rs, _ := sqlDB.Query("SELECT")
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 
 	err := db.ScanValues[int64](rs, nil)
 	if err == nil {
@@ -425,6 +425,6 @@ func newMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { sqlDB.Close() })
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	return sqlDB, mock
 }

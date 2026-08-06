@@ -54,7 +54,7 @@ func TestChainUnaryClient_Order(t *testing.T) {
 
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 
 	chain := grpcx.ChainUnaryClient(timeCeptor, retryCeptor, CBCeptor)
@@ -100,7 +100,7 @@ func TestChainUnaryClient_Integration(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 
 	chain := grpcx.ChainUnaryClient(timeCeptor, retryCeptor, CBCeptor)
@@ -121,7 +121,7 @@ func TestChainUnaryClient_Empty(t *testing.T) {
 
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 
 	chain := grpcx.ChainUnaryClient()
@@ -142,7 +142,7 @@ func TestChainUnaryClient_Single(t *testing.T) {
 
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 
 	chain := grpcx.ChainUnaryClient(ceptor)

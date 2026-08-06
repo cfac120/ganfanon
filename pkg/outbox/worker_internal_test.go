@@ -355,7 +355,7 @@ func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	t.Helper()
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	t.Cleanup(func() { sqlDB.Close() })
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	return sqlDB, mock
 }
 
@@ -379,7 +379,7 @@ func newTestWorkerWithBroker(t *testing.T, sqlDB *sql.DB, broker *sarama.MockBro
 
 	producer, err := sarama.NewSyncProducer([]string{broker.Addr()}, saraCfg)
 	require.NoError(t, err)
-	t.Cleanup(func() { producer.Close() })
+	t.Cleanup(func() { _ = producer.Close() })
 
 	return newTestWorkerWithProducer(t, sqlDB, producer)
 }

@@ -14,7 +14,7 @@ func newTestCache(t *testing.T) cert.Cache {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 	return cert.NewRedisCache(rdb)
 }
 
@@ -49,7 +49,7 @@ func TestCache_RedisDown_Degrades(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	cache := cert.NewRedisCache(rdb)
-	rdb.Close() // 关闭连接
+	_ = rdb.Close() // 关闭连接
 
 	ctx := t.Context()
 
@@ -67,7 +67,7 @@ func TestCache_AddRevoked_Error(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	cache := cert.NewRedisCache(rdb)
-	rdb.Close() // 关闭连接
+	_ = rdb.Close() // 关闭连接
 
 	ctx := t.Context()
 

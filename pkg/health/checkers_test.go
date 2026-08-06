@@ -18,7 +18,7 @@ import (
 func TestMySQLChecker_Healthy(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	mock.ExpectPing()
 
@@ -31,7 +31,7 @@ func TestMySQLChecker_Healthy(t *testing.T) {
 func TestMySQLChecker_Unhealthy(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	mock.ExpectPing().WillReturnError(errors.New("connection refused"))
 
@@ -44,7 +44,7 @@ func TestMySQLChecker_Unhealthy(t *testing.T) {
 func TestMySQLChecker_Name(t *testing.T) {
 	db, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	checker := health.NewMySQLChecker(db)
 	assert.Equal(t, "mysql", checker.Name())
@@ -54,7 +54,7 @@ func TestRedisChecker_Healthy(t *testing.T) {
 	s := miniredis.RunT(t)
 
 	client := redis.NewClient(&redis.Options{Addr: s.Addr()})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	checker := health.NewRedisChecker(client)
 	err := checker.Check(context.Background())
@@ -67,7 +67,7 @@ func TestRedisChecker_Unhealthy(t *testing.T) {
 	s.Close()
 
 	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	checker := health.NewRedisChecker(client)
 	err := checker.Check(context.Background())
@@ -79,7 +79,7 @@ func TestRedisChecker_Name(t *testing.T) {
 	defer s.Close()
 
 	client := redis.NewClient(&redis.Options{Addr: s.Addr()})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	checker := health.NewRedisChecker(client)
 	assert.Equal(t, "redis", checker.Name())
@@ -102,7 +102,7 @@ func TestKafkaChecker_Healthy(t *testing.T) {
 	cfg.Net.WriteTimeout = 2 * time.Second
 	err := broker.Open(cfg)
 	require.NoError(t, err)
-	defer broker.Close()
+	defer func() { _ = broker.Close() }()
 
 	client := &mockKafkaClient{brokers: []*sarama.Broker{broker}}
 	checker := health.NewKafkaChecker(client)
@@ -129,7 +129,7 @@ func TestKafkaChecker_Disconnected(t *testing.T) {
 	cfg.Net.WriteTimeout = 2 * time.Second
 	err := broker.Open(cfg)
 	require.NoError(t, err)
-	defer broker.Close()
+	defer func() { _ = broker.Close() }()
 
 	client := &mockKafkaClient{brokers: []*sarama.Broker{broker}}
 	checker := health.NewKafkaChecker(client)

@@ -117,7 +117,7 @@ func main() {
 	if err != nil {
 		CALogger.Fatal(fmt.Sprintf("ca-svc: db.NewMySQL: %s", err.Error()))
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	// =========================================================================
 	// 7. Redis — CRL Set 缓存（SADD/SISMEMBER）

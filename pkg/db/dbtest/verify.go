@@ -48,7 +48,7 @@ func VerifyColumns[T any](db *sql.DB, table string) (missing, extra []string, er
 	if err != nil {
 		return nil, nil, fmt.Errorf("dbtest: VerifyColumns: query: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	tableCols := make(map[string]bool)
 	for rows.Next() {
