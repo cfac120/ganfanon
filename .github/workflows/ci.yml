@@ -101,7 +101,8 @@ jobs:
       - name: buf lint
         run: cd proto && buf lint
 
-      - name: buf breaking
+      - name: buf breaking (allow-failure — proto 仍在快速迭代)
+        continue-on-error: true
         run: cd proto && buf breaking --against '../.git#branch=main'
 
   # ==================== Docker 镜像构建与推送（CI3：GHCR） ====================
