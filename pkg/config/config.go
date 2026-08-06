@@ -111,6 +111,11 @@ type RedisConfig struct {
 	Port int    `mapstructure:"port"`
 }
 
+// Addr returns the Redis server address in "host:port" format.
+func (r RedisConfig) Addr() string {
+	return fmt.Sprintf("%s:%d", r.Host, r.Port)
+}
+
 // KafkaConfig holds the Kafka broker settings.
 type KafkaConfig struct {
 	Brokers string `mapstructure:"brokers"`

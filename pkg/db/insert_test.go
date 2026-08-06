@@ -3,6 +3,7 @@ package db_test
 import (
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -122,7 +123,7 @@ func TestInsertRow_NoTaggedFieldsReturnsError(t *testing.T) {
 	ctx := t.Context()
 	_, err := db.InsertRow(ctx, sqlDB, "t", &u)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no db:-tagged fields")
+	assert.Contains(t, err.Error(), "no db:-tagged non-zero fields")
 }
 
 // 边界条件: table 为空字符串 → 返回 error。
@@ -145,4 +146,50 @@ func TestInsertRow_InvalidTableNameReturnsError(t *testing.T) {
 	_, err := db.InsertRow(ctx, sqlDB, "users; DROP TABLE users", &u)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid table name")
+}
+
+// 零值跳过: 零值字段（零值 time.Time / nil 指针 / 空串）不出现在 SQL 中，
+// 对应列交由数据库默认值填充（如 TIMESTAMP DEFAULT CURRENT_TIMESTAMP）。
+func TestInsertRow_SkipsZeroValueFields(t *testing.T) {
+	sqlDB, mock := newMock(t)
+
+	type Cert struct {
+		CertID    string     `db:"cert_id"`
+		Status    string     `db:"status"`
+		Reason    *string    `db:"reason"`     // nil → 跳过
+		RevokedAt *time.Time `db:"revoked_at"` // nil → 跳过
+		IssuedAt  time.Time  `db:"issued_at"`
+		CreatedAt time.Time  `db:"created_at"`
+		UpdatedAt time.Time  `db:"updated_at"` // time.Time 零值 → 跳过
+	}
+
+	now := time.Now()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO certificates (cert_id, status, issued_at, created_at) VALUES (?,?,?,?)")).
+		WithArgs("CERT-x", "active", now, now).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	c := Cert{CertID: "CERT-x", Status: "active", IssuedAt: now, CreatedAt: now}
+	ctx := t.Context()
+	res, err := db.InsertRow(ctx, sqlDB, "certificates", &c)
+	require.NoError(t, err)
+	assert.NotNil(t, res)
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}
+
+// 零值跳过边界: 所有 db: 标签字段均为零值 → 无列可插 → 返回 error。
+func TestInsertRow_AllZeroFieldsReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	type AllZero struct {
+		A string    `db:"a"`
+		B time.Time `db:"b"`
+	}
+	u := AllZero{}
+	ctx := t.Context()
+	_, err := db.InsertRow(ctx, sqlDB, "t", &u)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no db:-tagged non-zero fields")
 }

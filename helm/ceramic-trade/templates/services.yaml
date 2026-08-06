@@ -16,6 +16,13 @@ spec:
       targetPort: {{ $svc.port }}  # 转发到 Pod 的实际端口（与服务配置保持一致）
       protocol: TCP
       name: {{ if $svc.grpc }}grpc{{ else }}http{{ end }}  # 端口名；影响 K8s Service 发现和 Istio 路由
+    {{- if $svc.metricsPort }}
+    # 纯 gRPC 服务（如 ca-svc）无业务 HTTP 端口，指标由独立 HTTP 监听器暴露供 Prometheus 抓取
+    - port: {{ $svc.metricsPort }}
+      targetPort: {{ $svc.metricsPort }}
+      protocol: TCP
+      name: metrics
+    {{- end }}
   selector:
     # 匹配 Deployment template 中同名 label 的 Pod；服务网格/监控依赖此 label
     app.kubernetes.io/component: {{ $name }}

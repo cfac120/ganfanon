@@ -18,7 +18,11 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
+    env_file:
+      - .env
+      - services/gateway/.env
     environment:
+      SERVICE_NAME: gateway
       GIN_MODE: release
     depends_on:
       mysql:
@@ -37,6 +41,11 @@ services:
       dockerfile: services/user-svc/Dockerfile
     container_name: ceramic-user-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/user-svc/.env
+    environment:
+      SERVICE_NAME: user-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -52,6 +61,11 @@ services:
       dockerfile: services/product-svc/Dockerfile
     container_name: ceramic-product-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/product-svc/.env
+    environment:
+      SERVICE_NAME: product-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -67,6 +81,11 @@ services:
       dockerfile: services/order-svc/Dockerfile
     container_name: ceramic-order-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/order-svc/.env
+    environment:
+      SERVICE_NAME: order-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -82,6 +101,11 @@ services:
       dockerfile: services/contract-svc/Dockerfile
     container_name: ceramic-contract-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/contract-svc/.env
+    environment:
+      SERVICE_NAME: contract-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -97,6 +121,11 @@ services:
       dockerfile: services/sourcing-svc/Dockerfile
     container_name: ceramic-sourcing-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/sourcing-svc/.env
+    environment:
+      SERVICE_NAME: sourcing-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -112,6 +141,11 @@ services:
       dockerfile: services/payment-svc/Dockerfile
     container_name: ceramic-payment-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/payment-svc/.env
+    environment:
+      SERVICE_NAME: payment-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -129,6 +163,11 @@ services:
       dockerfile: services/ca-svc/Dockerfile
     container_name: ceramic-ca-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/ca-svc/.env
+    environment:
+      SERVICE_NAME: ca-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -144,6 +183,11 @@ services:
       dockerfile: services/coupon-svc/Dockerfile
     container_name: ceramic-coupon-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/coupon-svc/.env
+    environment:
+      SERVICE_NAME: coupon-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -159,6 +203,11 @@ services:
       dockerfile: services/review-svc/Dockerfile
     container_name: ceramic-review-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/review-svc/.env
+    environment:
+      SERVICE_NAME: review-svc
     depends_on:
       mysql:
         condition: service_healthy
@@ -174,6 +223,11 @@ services:
       dockerfile: services/notify-svc/Dockerfile
     container_name: ceramic-notify-svc
     restart: unless-stopped
+    env_file:
+      - .env
+      - services/notify-svc/.env
+    environment:
+      SERVICE_NAME: notify-svc
     depends_on:
       mongodb:
         condition: service_healthy

@@ -128,11 +128,13 @@ services:
 
   ca-svc:
     port: 8086
+    metricsPort: 9086 # 纯 gRPC 服务的指标 HTTP 端点（/metrics，Prometheus 抓取）
     db: ca_db
-    redis: true       # 证书缓存与吊销列表
+    redis: true       # CRL 吊销列表（ca:crl Set，TOCTOU 收窄层；权威源为 MySQL）
     kafka: false      # CA 是同步证书签发服务，不消费也不生产领域事件
     grpc: true        # 提供 gRPC server（供 contract-svc 调用）
     pureGrpc: true    # 纯 gRPC 服务，无 HTTP server → 用 K8s 原生 gRPC 探针（GC1）
+    masterKey: ""     # CA 根证书私钥加密主密钥（32 字节 base64，生成: openssl rand -base64 32）
     replicaCount: 1
     resources:
       requests: { cpu: 100m, memory: 128Mi }

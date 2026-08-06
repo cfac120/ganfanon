@@ -36,8 +36,22 @@ jobs:
       - name: Generate proto code
         run: cd proto && buf lint && buf generate
 
-      - name: Run tests
-        run: go test ./pkg/... ./services/... -race -count=1
+      - name: Run tests (services — each in own module context)
+        run: |
+          set -e
+          for svc in services/*/; do
+            name=$(basename "$svc")
+            # 骨架阶段 cmd/ 无 Go 代码的服务自动跳过
+            if ! find "$svc/cmd" -name '*.go' -print -quit 2>/dev/null | grep -q .; then
+              echo "Skipping $name (no Go code in cmd/ yet)"
+              continue
+            fi
+            echo "Testing $name..."
+            (cd "$svc" && go test ./... -race -count=1)
+          done
+
+      - name: Run tests (shared packages)
+        run: go test ./pkg/... -race -count=1
 
   # ==================== 静态检查（CI2：golangci-lint） ====================
   lint:
@@ -201,8 +215,21 @@ jobs:
       - name: Run migrations
         run: make migrate-up
 
-      - name: Run integration tests
-        run: go test ./pkg/... ./services/... -tags=integration -count=1
+      - name: Run integration tests (services)
+        run: |
+          set -e
+          for svc in services/*/; do
+            name=$(basename "$svc")
+            if ! find "$svc/cmd" -name '*.go' -print -quit 2>/dev/null | grep -q .; then
+              echo "Skipping $name (no Go code in cmd/ yet)"
+              continue
+            fi
+            echo "Integration testing $name..."
+            (cd "$svc" && go test ./... -tags=integration -count=1)
+          done
+
+      - name: Run integration tests (shared packages)
+        run: go test ./pkg/... -tags=integration -count=1
 
   # ==================== E2E 测试（骨架，Phase 4 实现后自动生效） ====================
   e2e:
@@ -210,7 +237,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     steps:
-      - uses: actions/checkout@v4
+      # # - uses: actions/checkout@v4
 
       # e2e/ 目录尚无测试时整体跳过，避免门禁长期红灯（审查 P0#5）
       - name: Check e2e tests exist

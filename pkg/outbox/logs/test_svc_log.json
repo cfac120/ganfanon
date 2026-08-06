@@ -43,3 +43,18 @@
 {"level":"warn","ts":1785076273.9233031,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
 {"level":"warn","ts":1785076273.9254327,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
 {"level":"warn","ts":1785076273.9342673,"msg":"kafka consume retry exhausted","service":"test_svc","attempts":2,"error":"persistent failure"}
+{"level":"warn","ts":1785912840.253835,"msg":"outbox publish failed","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","attempt":4,"error":"kafka timeout"}
+{"level":"warn","ts":1785912840.255125,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1785912840.256127,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1785912840.2571638,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1785912840.2585473,"msg":"kafka consume retry exhausted","service":"test_svc","attempts":2,"error":"persistent failure"}
+{"level":"warn","ts":1785914043.0728817,"msg":"outbox publish failed","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","attempt":4,"error":"kafka timeout"}
+{"level":"warn","ts":1785914043.0758402,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1785914043.079687,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1785914043.0819929,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1785914043.0896125,"msg":"kafka consume retry exhausted","service":"test_svc","attempts":2,"error":"persistent failure"}
+{"level":"warn","ts":1786001425.8195155,"msg":"outbox publish failed","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","attempt":4,"error":"kafka timeout"}
+{"level":"warn","ts":1786001425.8208528,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1786001425.821774,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1786001425.822737,"msg":"outbox message moved to dead letter","service":"test_svc","id":"evt-1","event_type":"OrderConfirmed","error":"kafka timeout"}
+{"level":"warn","ts":1786001425.8240862,"msg":"kafka consume retry exhausted","service":"test_svc","attempts":2,"error":"persistent failure"}

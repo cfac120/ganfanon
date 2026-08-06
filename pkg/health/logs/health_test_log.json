@@ -38,3 +38,15 @@
 {"level":"warn","ts":1785076277.7350564,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
 {"level":"warn","ts":1785076282.7369626,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
 {"level":"warn","ts":1785076282.8888686,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}
+{"level":"warn","ts":1785912844.0282824,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"refused"}
+{"level":"warn","ts":1785912844.1288326,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
+{"level":"warn","ts":1785912849.229893,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
+{"level":"warn","ts":1785912849.3806763,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}
+{"level":"warn","ts":1785914044.4061403,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"refused"}
+{"level":"warn","ts":1785914049.5082147,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
+{"level":"warn","ts":1785914054.508659,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
+{"level":"warn","ts":1785914054.660025,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}
+{"level":"warn","ts":1786001429.9473085,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"refused"}
+{"level":"warn","ts":1786001430.0479429,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
+{"level":"warn","ts":1786001435.149261,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
+{"level":"warn","ts":1786001435.300023,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}

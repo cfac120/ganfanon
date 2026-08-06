@@ -310,7 +310,7 @@ func TestMoveToDeadLetter_LogsWarning(t *testing.T) {
 	err := w.moveToDeadLetter(context.Background(), record, errors.New("kafka timeout"))
 	require.NoError(t, err)
 
-	logger.L().Sync()
+	_ = logger.L().Sync()
 
 	logPath := filepath.Join(".", "logs", "test_svc_log.json") // logger.New defaults: logDir="./logs", service="test_svc"
 	data, err := os.ReadFile(logPath)

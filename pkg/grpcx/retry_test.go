@@ -155,7 +155,7 @@ func TestRetryInterceptor_ExhaustionLogs(t *testing.T) {
 	assert.Equal(t, 3, invokeN, "initial + 2 retries = 3 total calls before exhaustion")
 
 	// Flush logs to disk before reading.
-	logger.L().Sync()
+	_ = logger.L().Sync()
 
 	entries, readErr := os.ReadDir(tmpDir)
 	require.NoError(t, readErr)

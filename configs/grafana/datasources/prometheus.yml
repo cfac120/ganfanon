@@ -1,0 +1,11 @@
+# Grafana 13.x 预置数据源 — Prometheus 指标
+# 自动挂载到 docker-compose，启动后无需手动配置
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true

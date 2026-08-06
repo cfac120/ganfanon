@@ -16,5 +16,5 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 COPY --from=builder /out/ca-svc /usr/local/bin/ca-svc
 USER app
-EXPOSE 8086
+EXPOSE 8086 9086
 ENTRYPOINT ["ca-svc"]

@@ -154,6 +154,32 @@ Phase 4: 通信层
 Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ```
 
+### 2.5 服务间 gRPC 认证（Phase 4+）
+
+当前阶段 gRPC 调用基于平面信任模型，无调用方身份校验。Phase 4+ 通过 `pkg/grpcx` 的 `ServiceAuthInterceptor` / `CallerServiceClientInterceptor` 实现服务间认证。
+
+**Metadata 约定：** 调用方注入 `x-caller-service`（常量 `grpcx.MDKeyCallerService`），被调方校验白名单。拦截器实现参见 `pkg/grpcx/auth.go`。
+
+| 服务（被调方） | 白名单 | 服务（调用方） | metadata 注入 |
+|---------------|--------|---------------|--------------|
+| ca-svc | user-svc, contract-svc | user-svc → ca-svc | `CallerServiceClientInterceptor("user-svc")` |
+| | | contract-svc → ca-svc | `CallerServiceClientInterceptor("contract-svc")` |
+| payment-svc | order-svc, gateway | order-svc → payment-svc | `CallerServiceClientInterceptor("order-svc")` |
+| | | gateway → payment-svc | `CallerServiceClientInterceptor("gateway")` |
+| contract-svc | order-svc | order-svc → contract-svc | `CallerServiceClientInterceptor("order-svc")` |
+| coupon-svc | order-svc | order-svc → coupon-svc | 同上 |
+| user-svc | notify-svc, gateway | notify-svc → user-svc | `CallerServiceClientInterceptor("notify-svc")` |
+| | | gateway → user-svc | `CallerServiceClientInterceptor("gateway")` |
+| product-svc | order-svc, gateway | order-svc → product-svc | `CallerServiceClientInterceptor("order-svc")` |
+| | | gateway → product-svc | `CallerServiceClientInterceptor("gateway")` |
+| sourcing-svc | order-svc, gateway | order-svc → sourcing-svc | `CallerServiceClientInterceptor("order-svc")` |
+| | | gateway → sourcing-svc | `CallerServiceClientInterceptor("gateway")` |
+| order-svc | gateway | gateway → order-svc | `CallerServiceClientInterceptor("gateway")` |
+| review-svc | — (纯 Kafka + REST，RV7 无 gRPC 入站) | — | — |
+| notify-svc | — (WebSocket + Kafka，无 gRPC server 被调) | — | — |
+
+各服务具体职责描述见 §四对应小节。
+
 ---
 
 ## 三、共享包 pkg/
@@ -265,7 +291,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | D4 | 仅平铺列→平铺 struct，不支持嵌套/关联。不引入 ORM |
 | D5 🆕 | `Paginate(page, pageSize int) (limit, offset int, error)` — 分页参数标准化：默认 pageSize=20，最大 100，超限返回 error（400）。响应须含 `total`/`page`/`page_size`（调用方负责 COUNT 查询获取 total） |
 | D6 🆕 | `InClause(prefix string, values []any) (query string, args []any, err error)` — IN 子句展开：自动生成 `?` 占位符并拼接 args，消除占位符数量不匹配 bug。空 values 返回 error |
-| D7 🆕 | `InsertRow(ctx context.Context, db *sql.DB, table string, src any) (sql.Result, error)` — 基于 `db:` tag 反射生成 `INSERT INTO table (cols) VALUES (?,...)`，与 D2 共享 colIndex 构建逻辑。返回 `sql.Result` 供调用方取 `LastInsertId()` |
+| D7 🆕 | `InsertRow[T any](ctx context.Context, db *sql.DB, table string, src *T) (sql.Result, error)` — 基于 `db:` tag 反射生成 `INSERT INTO table (cols) VALUES (?,...)`。**零值字段（0 / "" / false / nil 指针 / 零值 time.Time）跳过不写入**，交由数据库默认值（如 `TIMESTAMP DEFAULT CURRENT_TIMESTAMP`）填充，避免严格模式下零值时间 INSERT 失败；NOT NULL 且无默认值的列调用方必须显式赋非零值。返回 `sql.Result` 供调用方取 `LastInsertId()` |
 | D8 🆕 | `WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error` — 事务辅助：自动 Begin/Commit/Rollback，fn 返回 nil 才 Commit，否则 Rollback 并传播 error。panic 时仍 Rollback |
 | D9 🆕 | `UpdateWithVersion(ctx context.Context, db *sql.DB, opt UpdateVersionOpt, args ...any) (bool, error)` — 乐观锁更新：`UpdateVersionOpt{Table, Set, Where, Version}` 显式组装 SQL，自动注入 `SET version = version + 1` 和 `AND version = ?`。`RowsAffected==0` 返回 `(false, nil)`（版本冲突，非错误） |
 
@@ -325,10 +351,10 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 | # | 需求 |
 |---|------|
-| U1 | 数据库迁移：users / roles / user_roles / supplier_tags / regions / outbox / outbox_dead_letter 表 |
+| U1 | 数据库迁移：users / roles / user_roles / supplier_tags / regions / outbox / outbox_dead_letter 表。users 表含证书冗余字段 `cert_id` / `cert_status`(`active`/`revoked`,NULL=未签发）/ `cert_issued_at`(NULL=未签发），作为管理后台证书列表的权威查询源（GC20 禁止跨库查 ca_db） |
 | U2 | 注册：邮箱 OTP 验证码，选择区域（区域列表引用 product-svc PR13 定义的固定区域划分，存入 `region_id`），bcrypt 密码哈希，默认角色分配 |
 | U3 | 注册时可选填销售工号：填了→直接绑定，没填→自动分配引擎 |
-| U4 | 注册时调用 ca-svc gRPC 签发证书（`IssueCertificate`，传入 user_id/email/public_key），签发成功返回 cert_id+证书，写 user 记录（仅存 cert_id）；user 写入失败须 Saga 补偿：调 ca-svc `RevokeCertificate` 吊销 |
+| U4 | 注册时调用 ca-svc gRPC 签发证书（`IssueCertificate`，传入 user_id/email/public_key），签发成功返回 cert_id+证书，写 user 记录（存 `cert_id` + `cert_status='active'` + `cert_issued_at`）；user 写入失败须 Saga 补偿：调 ca-svc `RevokeCertificate` 吊销。吊销成功（含管理后台吊销与补偿吊销）须同步更新 users 记录 `cert_status='revoked'`；补发视为新一次签发，覆盖三个证书字段 |
 | U5 | 登录：邮箱+密码验证，返回 access token(15min) + refresh token(7d)。遵从 **J0**：从 `viper.GetString("jwt.secret")` 读取密钥，禁止字面量 |
 | U6 | Token 刷新 `POST /api/v1/auth/refresh`，rotation + 复用检测 + 异常吊销。遵从 **J0** 密钥注入约定 |
 | U7 | RBAC：**7 角色**（客户/销售/跟单员/驻场监造/管理/高级管理/供应商），权限中间件 |
@@ -337,7 +363,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | U10 | gRPC：`GetUser`（含 `sales_id` 字段，供 notify-svc 查询客户绑定的销售）/`GetUserStats` |
 | U11 | 审计日志：登录/注册/角色变更/权限变更/销售分配/账号管理 |
 | U12 | Kafka（Outbox）：`user.name.changed {user_id, new_name}` → order-svc 同步冗余字段 |
-| U13 | 管理后台证书管理（补发/吊销/调试验签）通过 user-svc REST 间接完成，内部持有 ca-svc gRPC client |
+| U13 | 管理后台证书管理（补发/吊销/调试验签）通过 user-svc REST 间接完成，内部持有 ca-svc gRPC client。**证书列表不调用 ca-svc**（ca-svc 不提供 List/Get RPC）：直接分页查询 user_db 的 users 表冗余字段，返回 cert_id / 所属 user / cert_status / cert_issued_at 等关键信息 |
 | U14 | gRPC `GetUserStats` — Dashboard 聚合（用户数/角色分布） |
 | U15 | Kafka（Outbox）：`user.supplier_tag.changed` → sourcing-svc 同步标签副本。变更仅对新寻源生效，进行中竞价使用快照 |
 | U16 | 客户管理 REST：列表（搜索/筛选/分页）+ 详情（基础信息+订单统计） |
@@ -345,15 +371,18 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | U18 | 员工管理 REST：列表+详情+创建+编辑+禁用/启用 |
 | U19 | 供应商管理 REST：列表（搜索/筛选，含能力标签）+ 详情 |
 | U20 | 供应商账号创建 REST：管理员创建（邮箱+密码+supplier 角色），供应商端仅登录/改密 |
+| U21 | **证书管理 REST**（管理/高级管理，落地 U13）：① 证书列表 `GET /api/v1/admin/certificates` —— 分页查询 users 表冗余字段（见 U1），仅列出 `cert_id IS NOT NULL` 的记录，返回 `cert_id`/`cert_status`/`cert_issued_at` + 所属 user 邮箱/姓名，支持按 cert_status 筛选；分页遵守 GC23（默认 `page_size=20`、上限 100、响应含 `total`/`page`/`page_size`、SQL `LIMIT OFFSET`，使用 `pkg/db.Paginate`）。② 吊销/补发/调试验签为 REST 端点对 ca-svc gRPC 的编排：ca-svc client 连接见 §2.5、签发/吊销后 users 表同步逻辑见 U4、审计日志见 U11；属敏感操作，按 GC8 校验操作者角色（管理/高级管理） |
 
 > **进程崩溃边界：** 若 user-svc 在 ca-svc 签发成功后、写 user 记录前崩溃，Saga 补偿无法执行，ca-svc MySQL 中留下孤儿证书。可通过定时扫描清理（二期考虑）。
 
 > **gRPC 调用方连接管理**：
 > - 下游服务：**ca-svc**（`IssueCertificate` 写操作，非幂等，**永不重试**）
 > - 连接方式：在 `main` 中为 ca-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接（gRPC 连接创建含 TLS 握手 + HTTP/2 协商，必须复用而非每次请求新建）
-> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s))`（**无 Retry 拦截器**——`IssueCertificate`/`RevokeCertificate` 非幂等不重试；**无熔断器**——非幂等写操作熔断无意义）
+> - **调用方认证：** gRPC client 拦截器链含 `grpcx.CallerServiceClientInterceptor("user-svc")`，自动注入 `x-caller-service` metadata
+> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("user-svc"), grpcx.TimeoutInterceptor(3s))`（**无 Retry 拦截器**——`IssueCertificate`/`RevokeCertificate` 非幂等不重试；**无熔断器**——非幂等写操作熔断无意义）
 > - K8s 部署：ca-svc 配 headless Service + `dns://ca-svc.ceramic-trade.svc.cluster.local:8086` scheme 启用客户端负载均衡
 > - 超时：错误传递——3s 固定超时（ca-svc 内部沿用 propagated deadline）
+> - **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[notify-svc, gateway]`。提供 `GetUser`/`GetUserStats`。
 
 ### 4.2 product-svc — 产品（:8082）
 
@@ -372,21 +401,31 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | PR11 | 审计日志：产品创建/修改/删除/区域定价变更 |
 | PR13 | 区域种子数据：全球按地理区域划分为固定区域（东亚/东南亚/中东/西欧/中东欧/北美/南美/非洲/大洋洲），每区域含价格系数（`coefficient DECIMAL(5,2)`）。随 migration 初始化写入 `regions` 表，product-svc 为区域定义和价格系数的权威数据源 |
 
+> **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[order-svc, gateway]`。提供 `GetProduct`/`ListProducts`/`GetProductPrice`/`GetProductStats`。
+
 ### 4.3 ca-svc — 模拟 CA 证书（:8086，纯 gRPC）
 
 不直接面对客户端。注册/吊销由 user-svc 编排，验签由 contract-svc 编排。
 
 | # | 需求 |
 |---|------|
-| CA1 | 启动时自签 CA 根证书（RSA 2048），存 Redis（缓存）+ MySQL（持久化） |
-| CA2 | gRPC `IssueCertificate` — 签发 X.509，接收 PEM 公钥，写 MySQL + Redis，返回 cert_id+证书 |
-| CA3 | gRPC `VerifySignature` — 接收 cert_id+document_hash+signature，实时检查 CRL（Redis+MySQL fallback），已吊销直接拒绝 |
+| CA1 | 启动时自签 CA 根证书（RSA 2048），证书 + AES-256-GCM 加密私钥持久化于 MySQL `ca_root` 表（权威源），启动时解密加载到进程内存；不设 Redis 缓存（每进程生命周期仅启动时读取一次，缓存无收益） |
+| CA2 | gRPC `IssueCertificate` — 签发 X.509，接收 PEM 公钥，写 MySQL（不写 Redis 证书缓存，验签热路径 MySQL-first），返回 cert_id+证书 |
+| CA3 | gRPC `VerifySignature` — 接收 cert_id+document_hash+signature，查 MySQL 证书记录后实时检查 CRL（Redis `ca:crl` Set 优先 + MySQL status 兜底），已吊销直接拒绝 |
 | CA4 | gRPC `RevokeCertificate` — 更新 MySQL status=revoked + 同步 Redis CRL（Set），仅对未来生效 |
-| CA5 | CRL 不可用时 `VerifySignature` 拒绝并返回临时不可用错误（fail-closed） |
+| CA5 | **CRL fail-closed 安全模型**：MySQL 不可用时 `VerifySignature` 拒绝并返回 gRPC `Unavailable`（绝不伪装成 `valid=false` 业务否定）；Redis CRL 不可用但 MySQL 正常时降级为纯 MySQL status 检查（WARN + `ca_crl_fallback_total` 递增）；两者均不可用 → 拒绝，不降级放行 |
 | CA6 | 审计日志：证书签发/验证/吊销 |
-| CA7 | MySQL 持久化：cert_id/user_id/public_key/status/issued_at/revoked_at/reason，Redis 为热缓存（Cache-Aside）。验签时 Redis miss → 查本地 MySQL |
+| CA7 | MySQL 持久化：cert_id/user_id/public_key/status/issued_at/revoked_at/reason；Redis 仅承载 `ca:crl` 吊销集合（TOCTOU 窗口收窄，非性能加速，无 TTL），验签直接查 MySQL |
+| CA8 | **gRPC 被调方认证：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[user-svc, contract-svc]`。不在白名单的调用方收到 `PermissionDenied` |
 
-存储 MySQL+Redis（MySQL 权威源）。不参与 Kafka。gRPC Health Checking Protocol。读操作（VerifySignature）可重试 2 次，写操作永不重试。
+存储 MySQL+Redis（MySQL 权威源）。不参与 Kafka。gRPC Health Checking Protocol——**健康检查仅将 MySQL 作为硬依赖**：CA5 允许 Redis 故障时降级继续服务，Redis checker 不得纳入 gRPC 健康状态（否则 Redis 故障会导致 NOT_SERVING 甚至被 liveness 探针重启，与降级模型矛盾）。读操作（VerifySignature）可重试 2 次，写操作永不重试。
+
+> **证书列表归属：** ca-svc 不提供 List/Get 类 RPC。管理后台"证书管理"页面的证书列表由 user-svc users 表冗余字段（`cert_id`/`cert_status`/`cert_issued_at`，见 U1/U4/U13/U21）直接查询支撑，ca-svc 仅负责签发/验签/吊销三个写读原语。
+>
+> **user-svc 侧配套落地项（Phase 2 实现 user-svc 时执行）：**
+> 1. 迁移：users 表按 U1 新增 `cert_id` / `cert_status` / `cert_issued_at` 三列；
+> 2. 同步逻辑：注册签发（U4）、管理后台吊销/补发（U21）在 ca-svc 调用成功后同步更新 users 表对应字段；
+> 3. 证书列表 REST：按 U21 实现，分页查 users 表（GC23），不调用 ca-svc。
 
 ### 4.4 payment-svc — 模拟支付（:8085，纯 gRPC）
 
@@ -410,6 +449,8 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 gRPC Health Checking Protocol。超时 3s/5s。独立熔断器（5 次→30s）。永不重试（非幂等）。
 
+> **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[order-svc, gateway]`。提供 `Pay`/`Refund`/`QueryPayment`/`QueryRefund`/`GetPaymentStats`。
+
 ### 4.5 coupon-svc — 优惠券（:8087）
 
 | # | 需求 |
@@ -427,6 +468,8 @@ gRPC Health Checking Protocol。超时 3s/5s。独立熔断器（5 次→30s）�
 | CO11 | 审计日志：创建/发放/核销 |
 
 不使用 Outbox，但需 processed_events 表用于消费端幂等。
+
+> **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[order-svc]`。
 
 ### 4.6 contract-svc — 合同与签章（:8090）
 
@@ -447,10 +490,12 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 > **gRPC 调用方连接管理**：
 > - 下游服务：**ca-svc**（`VerifySignature` 只读可重试，`CoordinateSignature` 内部调用验签）
 > - 连接方式：在 `main` 中为 ca-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接
-> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(0), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（**TimeoutInterceptor 传 0** 触发 propagated deadline 模式——上游 deadline 透传，contract-svc 不固定超时；**Retry**——VerifySignature 只读可重试 2 次；**CB**——每下游独立实例）
+> - **调用方认证：** gRPC client 拦截器链含 `grpcx.CallerServiceClientInterceptor("contract-svc")`，自动注入 `x-caller-service` metadata
+> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("contract-svc"), grpcx.TimeoutInterceptor(0), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（**TimeoutInterceptor 传 0** 触发 propagated deadline 模式——上游 deadline 透传，contract-svc 不固定超时；**Retry**——VerifySignature 只读可重试 2 次；**CB**——每下游独立实例）
 > - 调用前 `ctx = grpcx.WithRetryable(ctx)` 标记只读操作可重试
 > - K8s 部署：ca-svc 配 headless Service + `dns://ca-svc.ceramic-trade.svc.cluster.local:8086` scheme 启用客户端负载均衡
 > - 与自身 gRPC server（`RenderContract`/`CoordinateSignature`/`VoidContract`）共用 `*grpc.Server`，无需额外连接管理
+> - **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[order-svc]`
 
 ### 4.7 sourcing-svc — 采购寻源竞价（:8084）
 
@@ -478,6 +523,8 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 | S20 | gRPC `GetSourcingStats` — Dashboard 聚合接口（竞价状态概览 / 供应商参与度 / 完成质量 / 供应商分布） |
 | S21 | REST `GET /api/v1/sourcing/suppliers/stats` — 供应商个体竞标成功率（supplier_id / total_bids / wins / win_rate），前端管理后台供应商管理模块展示。数据来源为 sourcing-svc 本地 bids 表 + `sourcing.supplier.selected` 事件，无需跨库 |
 
+> **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[order-svc, gateway]`。提供 `GetSourcingStats`。
+
 ### 4.8 review-svc — 评价（:8088）
 
 | # | 需求 |
@@ -493,6 +540,8 @@ PDF 在浏览器端生成（jsPDF/window.print()）。超时传播：order 设 3
 | RV9 | Kafka（直接发布）：评价待审核(#24) / 审核通过(#28) / 审核驳回(#29) → notify-svc |
 
 `order.completed` 事件须携带 `product_ids` 列表，供拆分为逐行购买记录。
+
+> **gRPC 被调方：** review-svc 纯 Kafka 通信（RV7），无同步 gRPC 入站——暂不适用服务间认证拦截器。
 
 ### 4.9 order-svc — 订单编排核心（:8083）
 
@@ -575,12 +624,14 @@ SUPPLIER_SELECTED 之后的物理流程：生产跟踪、质检、出货、尾�
 > - 连接方式：在 `main` 中为**每个下游**各创建**独立长连接** `*grpc.ClientConn`，`defer Close()`，服务生命周期内复用——4 个独立连接（不能共享——熔断器按下游隔离，且 K8s pod 路由可能不同）
 > - **各下游独立熔断器实例**（`grpcx.NewCircuitBreaker(5, 30*time.Second)`，按 service name 标识）
 > - 拦截器链配置（**各下游不同**）：
->   - `payment-svc`：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s))`（**无 Retry 无 CB**——`Pay`/`Refund` 非幂等，**永不可重试**且熔断器会让前端拿不到 idempotency_key 查询结果；关键路径 `Pay(BALANCE)` 用 5s 覆盖——通过 `ctx, cancel = context.WithTimeout(parent, 5*time.Second)` 在调用前手动覆盖 deadline，`TimeoutInterceptor` 取 `min` 即生效）
->   - `contract-svc`：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（**`RenderContract` 可重试，`CoordinateSignature` + `VoidContract` 永不**——调用方按方法标记 `WithRetryable(ctx)` 区分）
+>   - `payment-svc`：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("order-svc"), grpcx.TimeoutInterceptor(3s))`（**无 Retry 无 CB**——`Pay`/`Refund` 非幂等，**永不可重试**且熔断器会让前端拿不到 idempotency_key 查询结果；关键路径 `Pay(BALANCE)` 用 5s 覆盖——通过 `ctx, cancel = context.WithTimeout(parent, 5*time.Second)` 在调用前手动覆盖 deadline，`TimeoutInterceptor` 取 `min` 即生效）
+>   - `contract-svc`：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("order-svc"), grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（**`RenderContract` 可重试，`CoordinateSignature` + `VoidContract` 永不**——调用方按方法标记 `WithRetryable(ctx)` 区分）
 >   - `coupon-svc`：同 contract-svc 配置（**`ValidateCoupon` 可重试，`RedeemCoupon` + `RollbackCoupon` 永不**）
->   - `product-svc`：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2))`（**无 CB**——product-svc 按弹性策略表不设熔断；只读操作全可重试）
+>   - `product-svc`：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("order-svc"), grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2))`（**无 CB**——product-svc 按弹性策略表不设熔断；只读操作全可重试）
 > - K8s 部署：每个下游配 headless Service + `dns://<svc>.ceramic-trade.svc.cluster.local:<port>` scheme 启用客户端负载均衡
+> - **调用方认证：** 4 个 gRPC client 各含 `grpcx.CallerServiceClientInterceptor("order-svc")`，自动注入 `x-caller-service` metadata
 > - 与自身 gRPC server（`GetOrderStats`）共用 `*grpc.Server`，无需额外连接管理
+> - **gRPC 被调方：** 拦截器链含 `grpcx.ServiceAuthInterceptor`，白名单 `[gateway]`。提供 `GetOrderStats`。
 
 ### 4.10 notify-svc — 通知与实时通信（:8089）
 
@@ -624,10 +675,12 @@ MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂�
 > **gRPC 调用方连接管理**：
 > - 下游服务：**user-svc**（N5 WebSocket 连接时调 `GetUser` 查询 sales_id；只读操作）
 > - 连接方式：在 `main` 中为 user-svc 创建**独立长连接** `*grpc.ClientConn`（`grpc.Dial`），`defer Close()`，服务生命周期内复用同一连接
-> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（只读操作全可重试 2 次；CB 独立实例；3s 固定超时）
+> - **调用方认证：** gRPC client 拦截器链含 `grpcx.CallerServiceClientInterceptor("notify-svc")`，自动注入 `x-caller-service` metadata
+> - 拦截器链：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("notify-svc"), grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))`（只读操作全可重试 2 次；CB 独立实例；3s 固定超时）
 > - 调用前 `ctx = grpcx.WithRetryable(ctx)` 标记可重试
 > - K8s 部署：user-svc 配 headless Service + `dns://user-svc.ceramic-trade.svc.cluster.local:8081` scheme 启用客户端负载均衡
 > - 注：N5 明确"仅连接时查询一次"——gRPC 调用低频（每个 WebSocket 连接 1 次），连接复用与查询频率解耦
+> - **gRPC 被调方：** notify-svc 无 gRPC server 入站（仅 WebSocket + Kafka + SMTP），不适用服务间认证拦截器
 
 ---
 
@@ -668,7 +721,7 @@ MongoDB 集合含 processed_events（event_id 唯一索引，Kafka 消费端幂�
 > **gRPC 调用方连接管理**（Dashboard 聚合专用）：
 > - 下游服务：**5 个 Dashboard 统计接口**——order-svc `GetOrderStats`、user-svc `GetUserStats`、product-svc `GetProductStats`、payment-svc `GetPaymentStats`、sourcing-svc `GetSourcingStats`（GW6）
 > - 连接方式：在 `main` 中为**每个下游**各创建**独立长连接** `*grpc.ClientConn`，`defer Close()`，服务生命周期内复用——5 个独立连接（Dashboard 聚合并行调用，每服务独立熔断）
-> - 拦截器链配置：5 个下游均为只读统计接口，**统一配置**：`grpcx.ChainUnaryClient(grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))` + `ctx = grpcx.WithRetryable(ctx)` 标记
+> - 拦截器链配置：5 个下游均为只读统计接口，**统一配置**：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("gateway"), grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))` + `ctx = grpcx.WithRetryable(ctx)` 标记
 > - 各服务独立熔断器实例（`grpcx.NewCircuitBreaker(5, 30*time.Second)`，按 service name 标识）——GW8 部分降级依赖：单服务熔断不影响其他服务卡片
 > - K8s 部署：每个下游配 headless Service + `dns://<svc>.ceramic-trade.svc.cluster.local:<port>` scheme 启用客户端负载均衡
 > - 注：GW6 errgroup 并行 5 个 gRPC 调用时，**每个调用共享 3s 超时**（总耗时 ≤ 3s 而非 15s）——因 `TimeoutInterceptor` 注入 ctx deadline 后，5 个调用各自独立计时
@@ -780,7 +833,7 @@ WebSocket 不处理（notify-svc 独立管理）。TLS 不配置（K8s Ingress �
 | 评价审核 | 管理 | 待审评价/回答列表+通过/驳回 | RV4-RV5 |
 | 用户管理 | 高级管理 | 员工账号CRUD+角色分配 | U7-U8, U18 |
 | 审计日志 | 高级管理 | gateway代理ES查询+只读展示+HTMX分页 | §13.12 |
-| 证书管理 | 管理/高级管理 | 证书列表+补发+吊销+调试验签 | U13, CA2-CA5 |
+| 证书管理 | 管理/高级管理 | 证书列表+补发+吊销+调试验签 | U13, U21, CA2-CA5 |
 | 通知中心 | 全部 | Header角标+通知列表+WebSocket实时。销售收 #1/#3/#4/#18/#21/#30；跟单员收 #4/#9/#10/#13/#14/#15/#18；驻场监造收 #11/#15；高级管理收 #18/#20/#22/#23；管理收 #18/#24/#28/#29 | N12-N15 |
 
 ### 6.4 供应商 Web Portal — 功能优先

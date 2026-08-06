@@ -1,0 +1,68 @@
+{"level":"debug","ts":1786001420.3785014,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-001","email":"test@example.com","key_len":451}
+{"level":"info","ts":1786001420.379665,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-0b409943-a630-4ee7-88fa-d9cc493f8a22","serial":"226701728556364521282907921981393065348","user_id":"user-001"}
+{"level":"info","ts":1786001420.379716,"msg":"audit","service":"ca-svc-test","user_id":"user-001","action":"issue_cert","resource":"cert:CERT-0b409943-a630-4ee7-88fa-d9cc493f8a22","result":"issued"}
+{"level":"debug","ts":1786001420.493346,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-001","email":"test@example.com","key_len":16}
+{"level":"warn","ts":1786001420.4934568,"msg":"IssueCertificate: invalid public key","service":"ca-svc-test","error":"invalid PEM"}
+{"level":"debug","ts":1786001420.4935322,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-001","email":"test@example.com","key_len":920}
+{"level":"warn","ts":1786001420.4936135,"msg":"IssueCertificate: invalid public key","service":"ca-svc-test","error":"unsupported public key format: asn1: structure error: tags don't match (2 vs {class:0 tag:16 length:353 isCompound:true}) {optional:false explicit:false application:false private:false defaultValue:<nil> tag:<nil> stringType:0 timeType:0 set:false omitEmpty:false}  @4"}
+{"level":"debug","ts":1786001420.4937065,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-001","email":"test@example.com","key_len":52}
+{"level":"warn","ts":1786001420.493744,"msg":"IssueCertificate: invalid public key","service":"ca-svc-test","error":"unsupported public key format: asn1: syntax error: sequence truncated"}
+{"level":"debug","ts":1786001420.603931,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-001","email":"test@example.com","key_len":451}
+{"level":"error","ts":1786001420.6049237,"msg":"IssueCertificate: store.Insert failed","service":"ca-svc-test","cert_id":"CERT-13565982-e472-431a-91fe-50894782cc77","user_id":"user-001","error":"simulated DB write failure"}
+{"level":"warn","ts":1786001420.6049886,"msg":"audit_failure","service":"ca-svc-test","user_id":"user-001","action":"issue_cert","resource":"cert:CERT-13565982-e472-431a-91fe-50894782cc77","result":"failed"}
+{"level":"debug","ts":1786001420.7064133,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-pkcs1","email":"pkcs1@example.com","key_len":426}
+{"level":"warn","ts":1786001420.7065475,"msg":"PKCS#1 public key format is deprecated, use PKIX (SubjectPublicKeyInfo)","service":"ca-svc-test"}
+{"level":"info","ts":1786001420.7074544,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-0d6f8ef9-5ab9-48f4-a4b0-25cf87da1c02","serial":"111637459415287632231286890615713026478","user_id":"user-pkcs1"}
+{"level":"info","ts":1786001420.7075057,"msg":"audit","service":"ca-svc-test","user_id":"user-pkcs1","action":"issue_cert","resource":"cert:CERT-0d6f8ef9-5ab9-48f4-a4b0-25cf87da1c02","result":"issued"}
+{"level":"debug","ts":1786001420.8076944,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-weak","email":"weak@example.com","key_len":272}
+{"level":"debug","ts":1786001420.874632,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-001","email":"test@example.com","key_len":451}
+{"level":"info","ts":1786001420.8755991,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-991d5fb6-c78f-4fd9-8f51-ab1ca96801f2","serial":"93252495581292842291987237661087207046","user_id":"user-001"}
+{"level":"info","ts":1786001420.8756456,"msg":"audit","service":"ca-svc-test","user_id":"user-001","action":"issue_cert","resource":"cert:CERT-991d5fb6-c78f-4fd9-8f51-ab1ca96801f2","result":"issued"}
+{"level":"info","ts":1786001420.8783424,"msg":"RevokeCertificate: success","service":"ca-svc-test","cert_id":"CERT-991d5fb6-c78f-4fd9-8f51-ab1ca96801f2","serial":"93252495581292842291987237661087207046","reason":"user requested"}
+{"level":"info","ts":1786001420.878417,"msg":"audit","service":"ca-svc-test","user_id":"user-001","action":"revoke_cert","resource":"cert:CERT-991d5fb6-c78f-4fd9-8f51-ab1ca96801f2","result":"revoked","operator_id":"admin-001","caller_service":"unknown"}
+{"level":"info","ts":1786001420.9184637,"msg":"RevokeCertificate: CertRecord not found","service":"ca-svc-test","cert_id":"CERT-nonexistent"}
+{"level":"warn","ts":1786001420.9185584,"msg":"audit_failure","service":"ca-svc-test","user_id":"","action":"revoke_cert","resource":"cert:CERT-nonexistent","result":"not_found"}
+{"level":"debug","ts":1786001421.04849,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-002","email":"test2@example.com","key_len":451}
+{"level":"info","ts":1786001421.0494745,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-6786f9fe-f493-4483-a454-73e967356f40","serial":"44082609364638552675018844489370165456","user_id":"user-002"}
+{"level":"info","ts":1786001421.049526,"msg":"audit","service":"ca-svc-test","user_id":"user-002","action":"issue_cert","resource":"cert:CERT-6786f9fe-f493-4483-a454-73e967356f40","result":"issued"}
+{"level":"info","ts":1786001421.05141,"msg":"RevokeCertificate: success","service":"ca-svc-test","cert_id":"CERT-6786f9fe-f493-4483-a454-73e967356f40","serial":"44082609364638552675018844489370165456","reason":"first revoke"}
+{"level":"info","ts":1786001421.0514948,"msg":"audit","service":"ca-svc-test","user_id":"user-002","action":"revoke_cert","resource":"cert:CERT-6786f9fe-f493-4483-a454-73e967356f40","result":"revoked","operator_id":"unknown","caller_service":"unknown"}
+{"level":"warn","ts":1786001421.0515144,"msg":"RevokeCertificate: already revoked","service":"ca-svc-test","cert_id":"CERT-6786f9fe-f493-4483-a454-73e967356f40"}
+{"level":"info","ts":1786001421.051521,"msg":"audit","service":"ca-svc-test","user_id":"user-002","action":"revoke_cert","resource":"cert:CERT-6786f9fe-f493-4483-a454-73e967356f40","result":"already_revoked","operator_id":"unknown","caller_service":"unknown"}
+{"level":"debug","ts":1786001421.1807244,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-verify-001","email":"verify@example.com","key_len":451}
+{"level":"info","ts":1786001421.181862,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-4cb46ff2-82ad-492d-86d3-8e4d56672789","serial":"199785879082091228090144000876012761853","user_id":"user-verify-001"}
+{"level":"info","ts":1786001421.181922,"msg":"audit","service":"ca-svc-test","user_id":"user-verify-001","action":"issue_cert","resource":"cert:CERT-4cb46ff2-82ad-492d-86d3-8e4d56672789","result":"issued"}
+{"level":"info","ts":1786001421.184993,"msg":"audit","service":"ca-svc-test","user_id":"user-verify-001","action":"verify_sign","resource":"cert:CERT-4cb46ff2-82ad-492d-86d3-8e4d56672789","result":"valid"}
+{"level":"info","ts":1786001421.2540042,"msg":"VerifySignature: CertRecord not found","service":"ca-svc-test","cert_id":"CERT-nonexistent"}
+{"level":"info","ts":1786001421.2541113,"msg":"audit","service":"ca-svc-test","user_id":"","action":"verify_sign","resource":"cert:CERT-nonexistent","result":"not_found"}
+{"level":"debug","ts":1786001421.4041908,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-revoked-mysql","email":"revoked-mysql@example.com","key_len":451}
+{"level":"info","ts":1786001421.405174,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-8e0a3ada-ec24-4815-ac35-573bd8562a25","serial":"234137550144129884162869050946771874460","user_id":"user-revoked-mysql"}
+{"level":"info","ts":1786001421.4052236,"msg":"audit","service":"ca-svc-test","user_id":"user-revoked-mysql","action":"issue_cert","resource":"cert:CERT-8e0a3ada-ec24-4815-ac35-573bd8562a25","result":"issued"}
+{"level":"info","ts":1786001421.4077673,"msg":"RevokeCertificate: success","service":"ca-svc-test","cert_id":"CERT-8e0a3ada-ec24-4815-ac35-573bd8562a25","serial":"234137550144129884162869050946771874460","reason":"test revoke for MySQL check"}
+{"level":"info","ts":1786001421.407874,"msg":"audit","service":"ca-svc-test","user_id":"user-revoked-mysql","action":"revoke_cert","resource":"cert:CERT-8e0a3ada-ec24-4815-ac35-573bd8562a25","result":"revoked","operator_id":"unknown","caller_service":"unknown"}
+{"level":"info","ts":1786001421.4090695,"msg":"VerifySignature: certificate revoked (CRL)","service":"ca-svc-test","cert_id":"CERT-8e0a3ada-ec24-4815-ac35-573bd8562a25"}
+{"level":"info","ts":1786001421.4091332,"msg":"audit","service":"ca-svc-test","user_id":"user-revoked-mysql","action":"verify_sign","resource":"cert:CERT-8e0a3ada-ec24-4815-ac35-573bd8562a25","result":"revoked"}
+{"level":"debug","ts":1786001421.6042805,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-revoked-redis","email":"revoked-redis@example.com","key_len":451}
+{"level":"info","ts":1786001421.605372,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-1f94c7ef-93f3-4304-b957-ed8fcb207220","serial":"59590298999911794252672783486370964634","user_id":"user-revoked-redis"}
+{"level":"info","ts":1786001421.6054316,"msg":"audit","service":"ca-svc-test","user_id":"user-revoked-redis","action":"issue_cert","resource":"cert:CERT-1f94c7ef-93f3-4304-b957-ed8fcb207220","result":"issued"}
+{"level":"info","ts":1786001421.6092672,"msg":"VerifySignature: certificate revoked (CRL)","service":"ca-svc-test","cert_id":"CERT-1f94c7ef-93f3-4304-b957-ed8fcb207220"}
+{"level":"info","ts":1786001421.6093762,"msg":"audit","service":"ca-svc-test","user_id":"user-revoked-redis","action":"verify_sign","resource":"cert:CERT-1f94c7ef-93f3-4304-b957-ed8fcb207220","result":"revoked"}
+{"level":"debug","ts":1786001421.6805072,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-bad-sig","email":"bad-sig@example.com","key_len":451}
+{"level":"info","ts":1786001421.681607,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-f8b4133a-2015-4b41-ad5f-0943777f9536","serial":"259873669981947385498955591799389112516","user_id":"user-bad-sig"}
+{"level":"info","ts":1786001421.6816595,"msg":"audit","service":"ca-svc-test","user_id":"user-bad-sig","action":"issue_cert","resource":"cert:CERT-f8b4133a-2015-4b41-ad5f-0943777f9536","result":"issued"}
+{"level":"warn","ts":1786001421.6847363,"msg":"VerifySignature: signature verification failed","service":"ca-svc-test","cert_id":"CERT-f8b4133a-2015-4b41-ad5f-0943777f9536"}
+{"level":"info","ts":1786001421.684808,"msg":"audit","service":"ca-svc-test","user_id":"user-bad-sig","action":"verify_sign","resource":"cert:CERT-f8b4133a-2015-4b41-ad5f-0943777f9536","result":"invalid"}
+{"level":"debug","ts":1786001421.7448955,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-wrong-key","email":"wrong-key@example.com","key_len":451}
+{"level":"info","ts":1786001421.7459772,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-36d56a82-fd1b-4556-9680-46808222f7e4","serial":"80194893475528926715203905196202193290","user_id":"user-wrong-key"}
+{"level":"info","ts":1786001421.7460258,"msg":"audit","service":"ca-svc-test","user_id":"user-wrong-key","action":"issue_cert","resource":"cert:CERT-36d56a82-fd1b-4556-9680-46808222f7e4","result":"issued"}
+{"level":"warn","ts":1786001421.8237371,"msg":"VerifySignature: signature verification failed","service":"ca-svc-test","cert_id":"CERT-36d56a82-fd1b-4556-9680-46808222f7e4"}
+{"level":"info","ts":1786001421.8238575,"msg":"audit","service":"ca-svc-test","user_id":"user-wrong-key","action":"verify_sign","resource":"cert:CERT-36d56a82-fd1b-4556-9680-46808222f7e4","result":"invalid"}
+{"level":"error","ts":1786001421.9269273,"msg":"findCertRecord: FindByCertID failed","service":"ca-svc-test","cert_id":"CERT-any","error":"mysql connection refused"}
+{"level":"warn","ts":1786001421.9270332,"msg":"audit_failure","service":"ca-svc-test","user_id":"","action":"verify_sign","resource":"cert:CERT-any","result":"unavailable"}
+{"level":"info","ts":1786001422.0134785,"msg":"VerifySignature: invalid_certificate","service":"ca-svc-test","cert_id":"CERT-corrupt"}
+{"level":"info","ts":1786001422.0135655,"msg":"audit","service":"ca-svc-test","user_id":"user-corrupt","action":"verify_sign","resource":"cert:CERT-corrupt","result":"invalid_certificate"}
+{"level":"debug","ts":1786001422.0708609,"msg":"IssueCertificate: start","service":"ca-svc-test","user_id":"user-expired","email":"expired@example.com","key_len":451}
+{"level":"info","ts":1786001422.0719492,"msg":"IssueCertificate: success","service":"ca-svc-test","cert_id":"CERT-5a0531fe-8eeb-42ee-ac6a-264388848266","serial":"3174751150340759135290862686082070080","user_id":"user-expired"}
+{"level":"info","ts":1786001422.0720017,"msg":"audit","service":"ca-svc-test","user_id":"user-expired","action":"issue_cert","resource":"cert:CERT-5a0531fe-8eeb-42ee-ac6a-264388848266","result":"issued"}
+{"level":"info","ts":1786001422.0980954,"msg":"VerifySignature: expired","service":"ca-svc-test","cert_id":"CERT-5a0531fe-8eeb-42ee-ac6a-264388848266"}
+{"level":"info","ts":1786001422.0981755,"msg":"audit","service":"ca-svc-test","user_id":"user-expired","action":"verify_sign","resource":"cert:CERT-5a0531fe-8eeb-42ee-ac6a-264388848266","result":"expired"}

@@ -7,7 +7,7 @@ services:
   # ============================================================
   mysql:
     image: mysql:8.4
-    container_name: ceramic-mysql
+    # # container_name: ceramic-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
@@ -246,6 +246,7 @@ services:
       - "3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./configs/grafana/datasources:/etc/grafana/provisioning/datasources:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:3000/api/health"]
       interval: 10s

@@ -21,8 +21,11 @@ enum CertificateStatus {
 // IssueCertificateRequest — 签发证书请求
 // 非幂等操作，不可重试
 message IssueCertificateRequest {
-  string user_id = 1 [(buf.validate.field).string.min_len = 1];  // 用户 ID
-  string email = 2 [(buf.validate.field).string.email = true];   // 用户邮箱（写入证书 Subject）
+  // max_len 与 certificates 表列宽对齐（user_id VARCHAR(255) / email VARCHAR(320)），
+  // 超长输入在 protovalidate 阶段以 InvalidArgument 拒绝，避免穿透到 DB 报 "Data too long"
+  // 后被误映射为 Unavailable（瞬时错误语义）
+  string user_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 255];  // 用户 ID
+  string email = 2 [(buf.validate.field).string.email = true, (buf.validate.field).string.max_len = 320];   // 用户邮箱（写入证书 Subject）
 
   // PEM 格式的 RSA 公钥，来自浏览器端 window.crypto.subtle.generateKey()
   // 大小上限 4KB，防止恶意超大输入消耗 CPU/内存
@@ -39,7 +42,8 @@ message IssueCertificateResponse {
 // VerifySignatureRequest — 验签请求
 // 只读操作，可重试 2 次
 message VerifySignatureRequest {
-  string cert_id = 1 [(buf.validate.field).string.min_len = 1];     // 证书 ID
+  // cert_id 格式为 "CERT-"+UUID（41 字符），与 certificates.cert_id VARCHAR(41) 对齐
+  string cert_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 41];  // 证书 ID
   bytes document_hash = 2 [(buf.validate.field).bytes.len = 32];    // 文档哈希（SHA-256，固定 32 字节）
   bytes signature = 3 [(buf.validate.field).bytes.max_len = 4096];  // 数字签名
 }
@@ -55,7 +59,7 @@ message VerifySignatureResponse {
 // RevokeCertificateRequest — 吊销证书请求
 // 非幂等操作，不可重试（已吊销证书重复调用幂等返回 success）
 message RevokeCertificateRequest {
-  string cert_id = 1 [(buf.validate.field).string.min_len = 1];
+  string cert_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 41];
   // 吊销原因（可选），落库 certificates.reason 列，供审计与事后追溯
   string reason = 2 [(buf.validate.field).string.max_len = 512];
   // 操作发起者用户 ID（可选，如管理员工号），用于审计日志区分 operator 与证书属主

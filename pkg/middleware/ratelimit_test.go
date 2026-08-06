@@ -477,7 +477,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 	}
-	logger.L().Sync()
+	_ = logger.L().Sync()
 
 	// 验证 IP 审计日志。
 	entries, _ := os.ReadDir(dir)
@@ -488,7 +488,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			var m map[string]any
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			if m["msg"] == "audit_failure" && m["action"] == "rate_limit_exceeded" {
 				assert.Equal(t, "warn", m["level"])
 				assert.Equal(t, "blocked", m["result"])
@@ -532,7 +532,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		w := httptest.NewRecorder()
 		router2.ServeHTTP(w, req)
 	}
-	logger.L().Sync()
+	_ = logger.L().Sync()
 
 	entries2, _ := os.ReadDir(dir2)
 	require.NotEmpty(t, entries2)
@@ -542,7 +542,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			var m map[string]any
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			if m["msg"] == "audit_failure" && m["action"] == "rate_limit_exceeded" {
 				assert.Equal(t, "warn", m["level"])
 				assert.Equal(t, "blocked", m["result"])

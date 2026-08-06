@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking  proto-docs lint test build clean dev-up dev-down migrate-up migrate-down docker-build docker-push helm-sync-migrations
+.PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down docker-build docker-push helm-sync-migrations
 
 help: ## 显示帮助
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -24,8 +24,17 @@ proto-docs:
 lint: ## 运行 lint
 	golangci-lint run ./...
 
-test: ## 运行所有测试
-	go test ./... -count=1 -short -race
+test: ## 运行所有测试（各服务在自身模块上下文执行；无 Go 代码的服务自动跳过）
+	@set -e; \
+	for svc in services/*/; do \
+		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
+			echo "Skipping $$svc (no Go code yet)"; continue; \
+		fi; \
+		echo "Testing $$svc..."; \
+		(cd $$svc && go test ./... -count=1 -short -race) || exit 1; \
+	done
+	@echo "Testing pkg/..."
+	go test ./pkg/... -count=1 -short -race
 
 # 本地 Go 编译（生成 services/<svc>/<svc> 可执行文件，供本地 `go run`/调试）
 # 注意：与 docker-build 不同 —— `build` 不产出 Docker 镜像，仅生成二进制；
@@ -43,6 +52,15 @@ clean: ## 清理构建产物
 	@find services -name '*.exe' -delete
 	@find services -name '*.test' -delete
 	@find services -type f -executable -not -name '*.sh' -not -name '*.js' -path '*/cmd/*' -delete 2>/dev/null || true
+
+setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已有文件）
+	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env"; else echo ".env already exists, skipping"; fi
+	@for svc in services/*/.env.example; do \
+		dir=$$(dirname $$svc); \
+		if [ ! -f "$$dir/.env" ]; then cp "$$svc" "$$dir/.env" && echo "Created $$dir/.env"; \
+		else echo "$$dir/.env already exists, skipping"; fi; \
+	done
+	@echo "Setup complete. Edit .env files for secrets before running docker compose up."
 
 # === 基础设施（docker-compose.infra.yml） ===
 

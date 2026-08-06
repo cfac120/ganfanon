@@ -11,9 +11,10 @@ scrape_configs:
       - targets: ["localhost:9090"]
 
   # 微服务指标端点（Docker Compose 网络内通过服务名发现）
-  # 各 REST 服务在 /metrics 暴露指标
-  # payment-svc 与 ca-svc 为纯 gRPC 服务，使用 gRPC Health Checking Protocol，
-  # 指标端点待实现时通过独立 HTTP listener 暴露（需求 §3.4 / §3.3）
+  # 各服务通过独立的 HTTP listener 暴露 /metrics 端点：
+  #   - REST 服务：指标端口 = gRPC 端口（与业务接口共用 HTTP server）
+  #   - 纯 gRPC 服务（payment-svc / ca-svc）：独立 HTTP server 暴露指标，
+  #     使用 gRPC Health Checking Protocol 做健康检查
   - job_name: "ceramic-services"
     static_configs:
       - targets:
@@ -22,7 +23,9 @@ scrape_configs:
           - "product-svc:8082"
           - "order-svc:8083"
           - "sourcing-svc:8084"
+          - "ca-svc:9086"
           - "coupon-svc:8087"
           - "review-svc:8088"
           - "notify-svc:8089"
           - "contract-svc:8090"
+          - "payment-svc:9087"

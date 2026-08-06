@@ -29,12 +29,16 @@ spec:
           ports:
             - containerPort: {{ $svc.port }}
               protocol: TCP
-          # 三层注入：ConfigMap（host/port）→ Secret（password）→ 逐服务变量（SERVICE_PORT/DB_NAME）
+          # 三层注入：ConfigMap → 共享 Secret → 服务专属 Secret
           envFrom:
             - configMapRef:
                 name: {{ $.Release.Name }}-config
             - secretRef:
                 name: {{ $.Release.Name }}-secrets
+            {{- if eq $name "ca-svc" }}
+            - secretRef:
+                name: {{ $.Release.Name }}-ca-svc-secrets
+            {{- end }}
           env:
             - name: SERVICE_NAME
               value: "{{ $name }}"

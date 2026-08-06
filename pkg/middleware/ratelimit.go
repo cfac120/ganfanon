@@ -129,7 +129,7 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 			ipEntry.lastAccess.Store(m.cfg.now().Unix())
 			if !ipEntry.limiter.Allow() {
 				traceID := apperr.TraceIDFromCtx(ctx.Request.Context())
-				logger.AuditFailure(ctx.Request.Context(), "", "rate_limit_exceeded", "ip:"+ip, "blocked")
+				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), "", "rate_limit_exceeded", "ip:"+ip, "blocked")
 				ctx.Header("Retry-After", "1")
 				ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 					"code":     apperr.ErrRateLimitExceeded.Code,
@@ -159,7 +159,7 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 		roleEntry.lastAccess.Store(m.cfg.now().Unix())
 		if !roleEntry.limiter.Allow() {
 			traceID := apperr.TraceIDFromCtx(ctx.Request.Context())
-			logger.AuditFailure(ctx.Request.Context(), userID, "rate_limit_exceeded", "role:"+role, "blocked")
+			logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), userID, "rate_limit_exceeded", "role:"+role, "blocked")
 			ctx.Header("Retry-After", "1")
 			ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"code":     apperr.ErrRateLimitExceeded.Code,

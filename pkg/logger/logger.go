@@ -71,6 +71,9 @@ func New(options ...WithOption) (func(), error) {
 	return func() {
 		once.Do(func() {
 			if err := logger.Sync(); err != nil {
+				if strings.Contains(err.Error(), "invalid argument") {
+					return // /dev/stderr 不支持 fsync，忽略
+				}
 				fmt.Fprintf(os.Stderr, "logger sync failed: %v\n", err)
 			}
 		})
@@ -82,6 +85,17 @@ func MustNew(options ...WithOption) func() {
 	cleanup, err := New(options...)
 	if err != nil {
 		panic(fmt.Sprintf("logger init failed: %v", err))
+	}
+	return cleanup
+}
+
+// MustNewFromEnv creates a logger configured from environment variables.
+// It panics on error (e.g., SERVICE_NAME is missing), which is appropriate
+// during startup before any logger is available.
+func MustNewFromEnv() func() {
+	cleanup, err := NewFromEnv()
+	if err != nil {
+		panic(fmt.Sprintf("logger init from env failed: %v", err))
 	}
 	return cleanup
 }

@@ -79,7 +79,7 @@ func TestFromContext_WithValidSpan(t *testing.T) {
 	l := logger.LFromContext(ctx)
 	require.NotNil(t, l)
 	l.Info("log_with_spanctx")
-	l.Sync()
+	_ = l.Sync()
 
 	entries, _ := os.ReadDir(tmpdir)
 	require.NotEmpty(t, entries)
@@ -88,7 +88,7 @@ func TestFromContext_WithValidSpan(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			assert.NotEmpty(t, m["trace_id"], "每条日志应包含 trace_id 字段")
 			assert.NotEmpty(t, m["span_id"], "每条日志应包含 span_id 字段")
 		}
@@ -108,7 +108,7 @@ func TestFromContext_NoSpan(t *testing.T) {
 	l := logger.LFromContext(context.Background())
 	require.NotNil(t, l) // logger不为nil就意味着LFromContext()没有panic
 	l.Info("log_with_nospanctx")
-	l.Sync()
+	_ = l.Sync()
 
 	entries, err := os.ReadDir(tmpdir)
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestFromContext_NilContext(t *testing.T) {
 	l := logger.LFromContext(ctx) // nil context — 需要优雅降级
 	require.NotNil(t, l)          // logger不为nil就意味着LFromContext()没有panic
 	l.Info("log_with_nilctx")
-	l.Sync()
+	_ = l.Sync()
 
 	entries, err := os.ReadDir(tmpdir)
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestNew_FileOutput(t *testing.T) {
 
 	l := logger.L()
 	l.Info("log_to_file")
-	logger.L().Sync()
+	_ = logger.L().Sync()
 
 	entries, _ := os.ReadDir(tmpdir)
 	require.NotEmpty(t, entries)
@@ -184,7 +184,7 @@ func TestNew_ServiceName(t *testing.T) {
 
 	l := logger.L()
 	l.Info("log_to_file")
-	logger.L().Sync()
+	_ = logger.L().Sync()
 
 	entries, _ := os.ReadDir(tmpdir)
 	require.NotEmpty(t, entries)
@@ -193,7 +193,7 @@ func TestNew_ServiceName(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			assert.Equal(t, "level-test", m["service"], "每条日志应包含 service 字段")
 		}
 		assert.NoError(t, scanner.Err())
@@ -216,7 +216,7 @@ func TestNew_LevelControl(t *testing.T) {
 		l := logger.L()
 		l.Debug("debug should not appear")
 		l.Error("error should appear")
-		l.Sync()
+		_ = l.Sync()
 
 		entries, _ := os.ReadDir(tmpdir)
 		require.NotEmpty(t, entries)
@@ -224,7 +224,7 @@ func TestNew_LevelControl(t *testing.T) {
 		lines := bytes.Split(bytes.TrimSpace(content), []byte("\n"))
 		for _, line := range lines {
 			var m map[string]any
-			json.Unmarshal(line, &m)
+			_ = json.Unmarshal(line, &m)
 			assert.NotEqual(t, "debug should not appear", m["msg"])
 		}
 		assert.Contains(t, string(content), "error should appear")
@@ -244,7 +244,7 @@ func TestNew_LevelControl(t *testing.T) {
 		l := logger.L()
 		l.Debug("debug should not appear")
 		l.Info("info should appear")
-		l.Sync()
+		_ = l.Sync()
 
 		entries, _ := os.ReadDir(tmpdir)
 		require.NotEmpty(t, entries)
@@ -252,7 +252,7 @@ func TestNew_LevelControl(t *testing.T) {
 		lines := bytes.Split(bytes.TrimSpace(content), []byte("\n"))
 		for _, line := range lines {
 			var m map[string]any
-			json.Unmarshal(line, &m)
+			_ = json.Unmarshal(line, &m)
 			assert.NotEqual(t, "debug should not appear", m["msg"])
 		}
 		assert.Contains(t, string(content), "info should appear")
@@ -289,12 +289,12 @@ func TestNew_DevMode_DualOutput(t *testing.T) {
 	defer cleanup()
 
 	logger.L().Info("dual_output_test")
-	logger.L().Sync()
+	_ = logger.L().Sync()
 	w.Close()
 	os.Stderr = origStderr
 
 	var buf bytes.Buffer
-	io.Copy(&buf, r)
+	_, _ = io.Copy(&buf, r)
 	stderrOut := strings.TrimSpace(buf.String())
 	assert.Contains(t, stderrOut, "dual_output_test")
 	assert.False(t, strings.HasPrefix(stderrOut, "{")) // console 格式不是 JSON
@@ -318,12 +318,12 @@ func TestNew_ProductMode_OnlyFile(t *testing.T) {
 	defer cleanup()
 
 	logger.L().Info("dual_output_test")
-	logger.L().Sync()
+	_ = logger.L().Sync()
 	w.Close()
 	os.Stderr = origStderr
 
 	var buf bytes.Buffer
-	io.Copy(&buf, r)
+	_, _ = io.Copy(&buf, r)
 	assert.Empty(t, strings.TrimSpace(buf.String()))
 }
 
@@ -360,7 +360,7 @@ func TestNewFromEnv_ValidEnv(t *testing.T) {
 
 	l := logger.L()
 	l.Warn("from_env")
-	l.Sync()
+	_ = l.Sync()
 
 	entries, _ := os.ReadDir(os.Getenv("LOG_DIR"))
 	require.NotEmpty(t, entries)
@@ -370,7 +370,7 @@ func TestNewFromEnv_ValidEnv(t *testing.T) {
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		m := make(map[string]any)
-		json.Unmarshal(scanner.Bytes(), &m)
+		_ = json.Unmarshal(scanner.Bytes(), &m)
 		assert.Equal(t, "env-svc", m["service"], "每条日志应包含 service 字段")
 	}
 	assert.NoError(t, scanner.Err())
@@ -398,7 +398,7 @@ func TestNewFromEnv_NoEnv(t *testing.T) {
 	// level默认为development模式对应的debug
 	l := logger.L()
 	l.Debug("debug should appear")
-	l.Sync()
+	_ = l.Sync()
 
 	entries, _ := os.ReadDir(os.Getenv("LOG_DIR"))
 	require.NotEmpty(t, entries)
@@ -406,7 +406,7 @@ func TestNewFromEnv_NoEnv(t *testing.T) {
 	lines := bytes.Split(bytes.TrimSpace(content), []byte("\n"))
 	for _, line := range lines {
 		var m map[string]any
-		json.Unmarshal(line, &m)
+		_ = json.Unmarshal(line, &m)
 		assert.Equal(t, "debug should appear", m["msg"])
 	}
 

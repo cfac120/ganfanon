@@ -37,8 +37,8 @@ func TestAudit_WritesAllFields(t *testing.T) {
 		TraceFlags: trace.FlagsSampled,
 	})
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
-	logger.Audit(ctx, "user-42", "sign_contract", "order:ORD-001", "signed")
-	logger.L().Sync()
+	logger.Audit(logger.LFromContext(ctx), "user-42", "sign_contract", "order:ORD-001", "signed")
+	_ = logger.L().Sync()
 
 	require.FileExists(t, filepath.Join(dir, "audit-svc_log.json"))
 	entries, _ := os.ReadDir(dir)
@@ -49,7 +49,7 @@ func TestAudit_WritesAllFields(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			assert.Equal(t, "info", m["level"])
 			assert.Equal(t, "audit-svc", m["service"])
 			assert.NotEmpty(t, m["trace_id"])
@@ -84,8 +84,8 @@ func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 		TraceFlags: trace.FlagsSampled,
 	})
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
-	logger.AuditFailure(ctx, "user-42", "sign_contract", "order:ORD-001", "failed")
-	logger.L().Sync()
+	logger.AuditFailure(logger.LFromContext(ctx), "user-42", "sign_contract", "order:ORD-001", "failed")
+	_ = logger.L().Sync()
 
 	entries, _ := os.ReadDir(dir)
 	require.NotEmpty(t, entries)
@@ -95,7 +95,7 @@ func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			assert.Equal(t, "warn", m["level"])
 			assert.Equal(t, "failed", m["result"])
 		}
@@ -125,8 +125,8 @@ func TestAuditWithFields_ExtraFields(t *testing.T) {
 		TraceFlags: trace.FlagsSampled,
 	})
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
-	logger.AuditWithFields(ctx, "user-42", "sign_contract", "order:ORD-001", "success", zap.String("reason", "JWT expired"))
-	logger.L().Sync()
+	logger.AuditWithFields(logger.LFromContext(ctx), "user-42", "sign_contract", "order:ORD-001", "success", zap.String("reason", "JWT expired"))
+	_ = logger.L().Sync()
 
 	require.FileExists(t, filepath.Join(dir, "auditwithfields-svc_log.json"))
 	entries, _ := os.ReadDir(dir)
@@ -137,7 +137,7 @@ func TestAuditWithFields_ExtraFields(t *testing.T) {
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
 			m := make(map[string]any)
-			json.Unmarshal(scanner.Bytes(), &m)
+			_ = json.Unmarshal(scanner.Bytes(), &m)
 			assert.Equal(t, "info", m["level"])
 			assert.Equal(t, "success", m["result"])
 			assert.Equal(t, "JWT expired", m["reason"])
