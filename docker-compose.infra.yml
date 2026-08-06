@@ -69,10 +69,10 @@ services:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
       # kafka-topics.sh --list 比 TCP check 更精确，能确认 broker 已选举 controller 并接受元数据请求
-      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
       interval: 10s
       timeout: 10s
-      retries: 15  # KRaft 首次启动需选举 controller + 创建内部 topic，可能较慢
+      retries: 30  # CI 2CPU 环境下 KRaft 首次启动较慢，需更多重试
 
   # Kafka topic 预创建 — 8 个 topic（需求 GC19）
   # ============================================================
