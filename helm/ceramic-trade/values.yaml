@@ -6,7 +6,7 @@
 # 全局配置 — 所有服务共享
 global:
   image:
-    registry: ghcr.io/ceramic-trade
+    registry: ghcr.io/cfac120
     tag: latest
     pullPolicy: IfNotPresent
 

@@ -174,8 +174,8 @@ jobs:
           file: services/${{ matrix.service }}/Dockerfile
           push: true
           tags: |
-            ghcr.io/ceramic-trade/${{ matrix.service }}:${{ github.sha }}
-            ghcr.io/ceramic-trade/${{ matrix.service }}:latest
+            ghcr.io/cfac120/${{ matrix.service }}:${{ github.sha }}
+            ghcr.io/cfac120/${{ matrix.service }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
