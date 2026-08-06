@@ -200,6 +200,9 @@ jobs:
       - name: Generate proto code
         run: cd proto && buf generate
 
+      - name: Create .env from template
+        run: cp .env.example .env
+
       - name: Start infrastructure
         run: make dev-up
 
