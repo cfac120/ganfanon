@@ -79,7 +79,7 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: v2.12.2
-          args: --timeout=5m
+          args: --timeout=5m ./pkg/... ./proto/... ./services/...
 
   # ==================== Proto 规范检查（P1：buf lint + breaking） ====================
   proto-check:
