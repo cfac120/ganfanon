@@ -102,7 +102,7 @@ jobs:
         run: cd proto && buf lint
 
       - name: buf breaking
-        run: cd proto && buf breaking --against '.git#branch=main'
+        run: cd proto && buf breaking --against '../.git#branch=main'
 
   # ==================== Docker 镜像构建与推送（CI3：GHCR） ====================
   docker-build:
