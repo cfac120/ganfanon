@@ -64,10 +64,10 @@ func TestRedisChecker_Healthy(t *testing.T) {
 func TestRedisChecker_Unhealthy(t *testing.T) {
 	s := miniredis.RunT(t)
 	addr := s.Addr()
-	_ = s.Close()
+	s.Close()
 
 	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer func() { _ = client.Close() }()
+	defer client.Close()
 
 	checker := health.NewRedisChecker(client)
 	err := checker.Check(context.Background())
@@ -76,7 +76,7 @@ func TestRedisChecker_Unhealthy(t *testing.T) {
 
 func TestRedisChecker_Name(t *testing.T) {
 	s := miniredis.RunT(t)
-	defer func() { _ = s.Close() }()
+	defer s.Close()
 
 	client := redis.NewClient(&redis.Options{Addr: s.Addr()})
 	defer func() { _ = client.Close() }()
@@ -93,8 +93,7 @@ func (m *mockKafkaClient) Brokers() []*sarama.Broker { return m.brokers }
 
 func TestKafkaChecker_Healthy(t *testing.T) {
 	mockBroker := sarama.NewMockBroker(t, 0)
-	defer func() { _ = mockBroker.Close() }()
-
+	defer mockBroker.Close()
 	broker := sarama.NewBroker(mockBroker.Addr())
 	cfg := sarama.NewConfig()
 	cfg.Net.DialTimeout = 2 * time.Second
@@ -120,7 +119,7 @@ func TestKafkaChecker_NoBrokers(t *testing.T) {
 func TestKafkaChecker_Disconnected(t *testing.T) {
 	mockBroker := sarama.NewMockBroker(t, 0)
 	addr := mockBroker.Addr()
-	_ = mockBroker.Close()
+	mockBroker.Close()
 
 	broker := sarama.NewBroker(addr)
 	cfg := sarama.NewConfig()
