@@ -67,7 +67,7 @@ func TestRedisChecker_Unhealthy(t *testing.T) {
 	s.Close()
 
 	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	checker := health.NewRedisChecker(client)
 	err := checker.Check(context.Background())
