@@ -93,7 +93,7 @@ func TestFromContext_WithValidSpan(t *testing.T) {
 			assert.NotEmpty(t, m["span_id"], "每条日志应包含 span_id 字段")
 		}
 		assert.NoError(t, scanner.Err())
-		f.Close()
+		_ = f.Close()
 	}
 }
 
@@ -164,7 +164,7 @@ func TestNew_FileOutput(t *testing.T) {
 			assert.True(t, json.Valid([]byte(line)), "每行应是合法JSON: %s", line)
 		}
 		assert.NoError(t, scanner.Err())
-		f.Close()
+		_ = f.Close()
 	}
 
 }
@@ -197,7 +197,7 @@ func TestNew_ServiceName(t *testing.T) {
 			assert.Equal(t, "level-test", m["service"], "每条日志应包含 service 字段")
 		}
 		assert.NoError(t, scanner.Err())
-		f.Close()
+		_ = f.Close()
 	}
 }
 
@@ -290,7 +290,7 @@ func TestNew_DevMode_DualOutput(t *testing.T) {
 
 	logger.L().Info("dual_output_test")
 	_ = logger.L().Sync()
-	w.Close()
+	_ = w.Close()
 	os.Stderr = origStderr
 
 	var buf bytes.Buffer
@@ -319,7 +319,7 @@ func TestNew_ProductMode_OnlyFile(t *testing.T) {
 
 	logger.L().Info("dual_output_test")
 	_ = logger.L().Sync()
-	w.Close()
+	_ = w.Close()
 	os.Stderr = origStderr
 
 	var buf bytes.Buffer
@@ -342,15 +342,15 @@ func TestNew_Cleanup(t *testing.T) {
 // TestNewFromEnv_ValidEnv verifies NewFromEnv reads and applies all env vars correctly.
 func TestNewFromEnv_ValidEnv(t *testing.T) {
 	logger.Reset()
-	os.Setenv("LOG_MODE", "production")
-	os.Setenv("LOG_LEVEL", "warn")
-	os.Setenv("LOG_DIR", t.TempDir())
-	os.Setenv("SERVICE_NAME", "env-svc")
+	_ = os.Setenv("LOG_MODE", "production")
+	_ = os.Setenv("LOG_LEVEL", "warn")
+	_ = os.Setenv("LOG_DIR", t.TempDir())
+	_ = os.Setenv("SERVICE_NAME", "env-svc")
 	t.Cleanup(func() {
-		os.Unsetenv("LOG_MODE")
-		os.Unsetenv("LOG_LEVEL")
-		os.Unsetenv("LOG_DIR")
-		os.Unsetenv("SERVICE_NAME")
+		_ = os.Unsetenv("LOG_MODE")
+		_ = os.Unsetenv("LOG_LEVEL")
+		_ = os.Unsetenv("LOG_DIR")
+		_ = os.Unsetenv("SERVICE_NAME")
 	})
 
 	cleanup, err := logger.NewFromEnv()
@@ -366,7 +366,7 @@ func TestNewFromEnv_ValidEnv(t *testing.T) {
 	require.NotEmpty(t, entries)
 	entry := entries[0]
 	f, _ := os.Open(filepath.Join(os.Getenv("LOG_DIR"), entry.Name()))
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		m := make(map[string]any)
@@ -380,14 +380,14 @@ func TestNewFromEnv_ValidEnv(t *testing.T) {
 // TestNewFromEnv_NoEnv verifies NewFromEnv falls back to defaults when optional env vars are unset.
 func TestNewFromEnv_NoEnv(t *testing.T) {
 	logger.Reset()
-	os.Setenv("SERVICE_NAME", "env-svc") // SERVICE_NAME为必须设置项(否则报错),不设默认值,没有意义
-	os.Setenv("LOG_DIR", t.TempDir())
+	_ = os.Setenv("SERVICE_NAME", "env-svc") // SERVICE_NAME为必须设置项(否则报错),不设默认值,没有意义
+	_ = os.Setenv("LOG_DIR", t.TempDir())
 
-	os.Unsetenv("LOG_MODE")
-	os.Unsetenv("LOG_LEVEL")
+	_ = os.Unsetenv("LOG_MODE")
+	_ = os.Unsetenv("LOG_LEVEL")
 	t.Cleanup(func() {
-		os.Unsetenv("SERVICE_NAME")
-		os.Unsetenv("LOG_DIR")
+		_ = os.Unsetenv("SERVICE_NAME")
+		_ = os.Unsetenv("LOG_DIR")
 	})
 
 	cleanup, err := logger.NewFromEnv()

@@ -143,7 +143,7 @@ func TestIssueCertificate_DuplicateUserID(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 	cache := certpkg.NewRedisCache(rdb)
 
 	svc := certpkg.NewService(store, cache, cert, private)
@@ -342,7 +342,7 @@ func initSvcWithStore(t *testing.T) (*certpkg.Service, *mockStore, *redis.Client
 	}
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 	cache := certpkg.NewRedisCache(rdb)
 
 	return certpkg.NewService(store, cache, cert, private), store, rdb, cert
@@ -628,7 +628,7 @@ func TestVerifySignature_CorruptedPublicKeyPEM(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 	cache := certpkg.NewRedisCache(rdb)
 
 	svc := certpkg.NewService(store, cache, cert, private)
@@ -722,7 +722,7 @@ func initServiceWithStoreForDBError(t *testing.T) (*certpkg.Service, *mockStore,
 	}
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 	cache := certpkg.NewRedisCache(rdb)
 
 	return certpkg.NewService(store, cache, cert, private), store, rdb
@@ -737,11 +737,11 @@ func initAuditLogger(t *testing.T, serviceName string) (cleanup func(), logDir s
 	t.Helper()
 	logger.Reset()
 	dir := t.TempDir()
-	os.Setenv("LOG_DIR", dir)
-	os.Setenv("SERVICE_NAME", serviceName)
+	_ = os.Setenv("LOG_DIR", dir)
+	_ = os.Setenv("SERVICE_NAME", serviceName)
 	t.Cleanup(func() {
-		os.Unsetenv("LOG_DIR")
-		os.Unsetenv("SERVICE_NAME")
+		_ = os.Unsetenv("LOG_DIR")
+		_ = os.Unsetenv("SERVICE_NAME")
 	})
 	c, _ := logger.NewFromEnv()
 	return c, dir
@@ -787,7 +787,7 @@ func readAuditEntries(t *testing.T, logDir string) []auditEntry {
 			audits = append(audits, ae)
 		}
 		require.NoError(t, scanner.Err())
-		f.Close()
+		_ = f.Close()
 	}
 	return audits
 }
@@ -850,7 +850,7 @@ func TestAudit_IssueCertificate_Failure(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { rdb.Close() })
+	t.Cleanup(func() { _ = rdb.Close() })
 	cache := certpkg.NewRedisCache(rdb)
 	svc := certpkg.NewService(store, cache, cert, private)
 

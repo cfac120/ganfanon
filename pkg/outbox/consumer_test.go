@@ -19,7 +19,7 @@ import (
 func TestNewProcessedEvents_DefaultTable(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB)
 	require.NotNil(t, pe)
@@ -28,7 +28,7 @@ func TestNewProcessedEvents_DefaultTable(t *testing.T) {
 func TestNewProcessedEvents_CustomTable(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed"))
 	require.NotNil(t, pe)
@@ -41,7 +41,7 @@ func TestNewProcessedEvents_CustomTable(t *testing.T) {
 func TestIsProcessed_True(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -58,7 +58,7 @@ func TestIsProcessed_True(t *testing.T) {
 func TestIsProcessed_False(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -75,7 +75,7 @@ func TestIsProcessed_False(t *testing.T) {
 func TestIsProcessed_DBError(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -93,7 +93,7 @@ func TestIsProcessed_DBError(t *testing.T) {
 func TestIsProcessed_CustomTable(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("my_custom_events"))
 
@@ -114,7 +114,7 @@ func TestIsProcessed_CustomTable(t *testing.T) {
 func TestMarkProcessed_Success(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -134,7 +134,7 @@ func TestMarkProcessed_Success(t *testing.T) {
 func TestMarkProcessed_EmptyEventID(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -150,7 +150,7 @@ func TestMarkProcessed_EmptyEventID(t *testing.T) {
 func TestMarkProcessed_EmptyEventType(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -166,7 +166,7 @@ func TestMarkProcessed_EmptyEventType(t *testing.T) {
 func TestMarkProcessed_DBError(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -188,7 +188,7 @@ func TestMarkProcessed_DBError(t *testing.T) {
 func TestMarkProcessed_DuplicateIgnored(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -208,7 +208,7 @@ func TestMarkProcessed_DuplicateIgnored(t *testing.T) {
 func TestMarkProcessed_CustomTable(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed_events"))
 
@@ -232,7 +232,7 @@ func TestMarkProcessed_CustomTable(t *testing.T) {
 func TestProcessedEvents_AcceptsStdLibInterfaces(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("events"))
 
@@ -262,7 +262,7 @@ func TestProcessedEvents_AcceptsStdLibInterfaces(t *testing.T) {
 func TestIsProcessed_EmptyEventID(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -283,7 +283,7 @@ func TestIsProcessed_EmptyEventID(t *testing.T) {
 func TestRetry_SuccessFirstAttempt(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -301,7 +301,7 @@ func TestRetry_SuccessFirstAttempt(t *testing.T) {
 func TestRetry_SuccessAfterRetries(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	cfg, err := outbox.NewConsumerRetryConfig(
 		outbox.WithRetryMaxAttempts(3),
@@ -332,7 +332,7 @@ func TestRetry_SuccessAfterRetries(t *testing.T) {
 func TestRetry_ExhaustedReturnsRetryExhaustedError(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	cfg, err := outbox.NewConsumerRetryConfig(
 		outbox.WithRetryMaxAttempts(2),
@@ -362,7 +362,7 @@ func TestRetry_ExhaustedReturnsRetryExhaustedError(t *testing.T) {
 func TestRetry_ContextCanceled(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	cfg, err := outbox.NewConsumerRetryConfig(
 		outbox.WithRetryMaxAttempts(5),
@@ -394,7 +394,7 @@ func TestRetry_ContextCanceled(t *testing.T) {
 func TestMoveToDeadLetter_Success(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
@@ -422,7 +422,7 @@ func TestMoveToDeadLetter_Success(t *testing.T) {
 func TestMoveToDeadLetter_NilLastErr(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
@@ -453,7 +453,7 @@ func TestMoveToDeadLetter_NilLastErr(t *testing.T) {
 func TestNewProcessedEvents_WithDLQTable(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("pe"),
@@ -479,7 +479,7 @@ func TestNewProcessedEvents_WithDLQTable(t *testing.T) {
 func TestNewProcessedEvents_PanicsOnInvalidDLQTable(t *testing.T) {
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	assert.Panics(t, func() {
 		outbox.NewProcessedEvents(sqlDB, outbox.WithDLQTable("bad;DROP users"))
@@ -493,7 +493,7 @@ func TestNewProcessedEvents_PanicsOnInvalidDLQTable(t *testing.T) {
 func TestCleanupProcessedEvents_Success(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 
@@ -510,7 +510,7 @@ func TestCleanupProcessedEvents_Success(t *testing.T) {
 func TestCleanupProcessedEvents_DBError(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
 

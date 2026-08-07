@@ -371,7 +371,7 @@ func TestCBInterceptor_RecordsTransient(t *testing.T) {
 		} else {
 			assert.False(t, cb.Allow(), tc.errcode.String()+" should trip circuit after failCount reaches threshold")
 		}
-		conn.Close()
+		_ = conn.Close()
 	}
 }
 
@@ -412,7 +412,7 @@ func TestCBInterceptor_IgnoresCallerError(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, tc.errcode, status.Code(err))
 		assert.True(t, cb.Allow(), tc.errcode.String()+" not transient error, should allow ")
-		conn.Close()
+		_ = conn.Close()
 	}
 	assert.True(t, cb.Allow())
 }
@@ -430,7 +430,7 @@ func TestCBInterceptor_OpenCircuit(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(t.Context(), "", nil, nil, conn, invoker)
 	require.Error(t, err)
@@ -448,7 +448,7 @@ func TestCBInterceptor_NoCBPropagation(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(t.Context(), "", nil, nil, conn, invoker)
 	assert.ErrorIs(t, err, grpcx.ErrCircuitOpen)
