@@ -344,8 +344,8 @@ func TestMoveToDeadLetter_LogsWarning(t *testing.T) {
 func initTestLogger(t *testing.T) {
 	t.Helper()
 	logger.Reset()
-	os.Setenv("LOG_DIR", t.TempDir())
-	os.Setenv("SERVICE_NAME", "test")
+	_ = os.Setenv("LOG_DIR", t.TempDir())
+	_ = os.Setenv("SERVICE_NAME", "test")
 	cleanup, err := logger.New(logger.WithMode("development"))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)

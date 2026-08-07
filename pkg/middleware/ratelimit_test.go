@@ -450,11 +450,11 @@ func TestConfig_InvalidRoleLimit(t *testing.T) {
 func TestRateLimit_LogsAudit(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
-	os.Setenv("LOG_DIR", dir)
-	os.Setenv("SERVICE_NAME", "ratelimit-audit")
+	_ = os.Setenv("LOG_DIR", dir)
+	_ = os.Setenv("SERVICE_NAME", "ratelimit-audit")
 	t.Cleanup(func() {
-		os.Unsetenv("LOG_DIR")
-		os.Unsetenv("SERVICE_NAME")
+		_ = os.Unsetenv("LOG_DIR")
+		_ = os.Unsetenv("SERVICE_NAME")
 		logger.Reset()
 	})
 	cleanup, err := logger.NewFromEnv()
@@ -498,7 +498,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 				}
 			}
 		}
-		f.Close()
+		_ = f.Close()
 		assert.NoError(t, scanner.Err())
 	}
 	assert.True(t, foundIP, "IP audit log entry not found")
@@ -507,7 +507,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 	// 重建 logger（场景 ① 的日志保留在旧文件中，避免混淆）。
 	logger.Reset()
 	dir2 := t.TempDir()
-	os.Setenv("LOG_DIR", dir2)
+	_ = os.Setenv("LOG_DIR", dir2)
 	cleanup2, err := logger.NewFromEnv()
 	require.NoError(t, err)
 	defer cleanup2()
@@ -552,7 +552,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 				}
 			}
 		}
-		f.Close()
+		_ = f.Close()
 		assert.NoError(t, scanner.Err())
 	}
 	assert.True(t, foundRole, "role audit log entry not found")

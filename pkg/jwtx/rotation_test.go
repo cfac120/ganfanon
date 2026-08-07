@@ -243,7 +243,7 @@ func TestRotateRefreshToken_ReuseLogsWarn(t *testing.T) {
 				found = true
 			}
 		}
-		f.Close()
+		_ = f.Close()
 		assert.NoError(t, scanner.Err())
 	}
 	assert.True(t, found, "WARN log entry must be present with correct user_id and token_id")
@@ -309,7 +309,7 @@ func TestDetectAnomaly_ThresholdExceeded(t *testing.T) {
 				found = true
 			}
 		}
-		f.Close()
+		_ = f.Close()
 	}
 	assert.True(t, found, "ERROR log entry must be present when anomaly detected")
 }

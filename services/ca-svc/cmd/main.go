@@ -126,10 +126,10 @@ func main() {
 	// =========================================================================
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr()})
 	if _, err := rdb.Ping(ctx).Result(); err != nil {
-		rdb.Close()
+		_ = rdb.Close()
 		CALogger.Fatal(fmt.Sprintf("ca-svc: redis ping: %s", err.Error()))
 	}
-	defer rdb.Close()
+	defer func() { _ = rdb.Close() }()
 
 	// =========================================================================
 	// 8. Store & Cache — 注入持久层和缓存层

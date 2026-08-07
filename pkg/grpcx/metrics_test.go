@@ -75,7 +75,7 @@ func TestMetrics_RetryAttemptsCounter(t *testing.T) {
 
 	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	initial := testutil.ToFloat64(
 		grpcx.RetryAttemptsTotal.WithLabelValues("payment-svc", "/payment.PaymentService/Pay"),

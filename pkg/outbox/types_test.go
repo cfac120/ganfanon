@@ -76,7 +76,7 @@ func TestDefaultSerializer_SerializeNilTraceContext(t *testing.T) {
 func TestInsertRecord_Success(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -105,7 +105,7 @@ func TestInsertRecord_Success(t *testing.T) {
 func TestInsertRecord_CustomID(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -133,7 +133,7 @@ func TestInsertRecord_CustomID(t *testing.T) {
 func TestInsertRecord_ExplicitTraceContext(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -163,7 +163,7 @@ func TestInsertRecord_ExplicitTraceContext(t *testing.T) {
 func TestInsertRecord_EmptyTable(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -181,7 +181,7 @@ func TestInsertRecord_EmptyTable(t *testing.T) {
 func TestInsertRecord_NilRecord(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()

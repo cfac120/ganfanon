@@ -49,7 +49,7 @@ func TestRetryInterceptor_RetriesOnTransient(t *testing.T) {
 
 	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	interceptor := grpcx.RetryInterceptor("test", 2)
 	err = interceptor(ctx, "", nil, nil, conn, invoker)
@@ -70,7 +70,7 @@ func TestRetryInterceptor_SkipsCircuitOpen(t *testing.T) {
 
 	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	interceptor := grpcx.RetryInterceptor("test", 2)
 	err = interceptor(ctx, "", nil, nil, conn, invoker)
@@ -89,7 +89,7 @@ func TestRetryInterceptor_NoRetryWithoutMarker(t *testing.T) {
 
 	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// t.Context() is NOT marked retryable, so no retry should occur.
 	interceptor := grpcx.RetryInterceptor("test", 2)
@@ -115,7 +115,7 @@ func TestRetryInterceptor_CtxCancelled(t *testing.T) {
 
 	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	interceptor := grpcx.RetryInterceptor("test", 2)
 	err = interceptor(ctx, "", nil, nil, conn, invoker)
@@ -146,7 +146,7 @@ func TestRetryInterceptor_ExhaustionLogs(t *testing.T) {
 
 	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	interceptor := grpcx.RetryInterceptor("test", 2)
 	err = interceptor(ctx, "", nil, nil, conn, invoker)
@@ -176,7 +176,7 @@ func TestRetryInterceptor_ExhaustionLogs(t *testing.T) {
 				found = true
 			}
 		}
-		f.Close()
+		_ = f.Close()
 	}
 	assert.True(t, found, "retry exhaustion must emit a WARN-level log with 'retry' in message")
 }
@@ -221,7 +221,7 @@ func TestRetryInterceptor_ErrorCodeDecisions(t *testing.T) {
 
 			conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
 			require.NoError(t, err)
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 
 			interceptor := grpcx.RetryInterceptor("test", 2)
 			err = interceptor(ctx, "", nil, nil, conn, invoker)
