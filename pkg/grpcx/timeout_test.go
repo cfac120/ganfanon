@@ -21,7 +21,7 @@ func TestTimeoutInterceptor_NoDeadline(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
@@ -41,7 +41,7 @@ func TestTimeoutInterceptor_ExistingShorterDeadline(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestTimeoutInterceptor_ExistingLongerDeadline(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestTimeoutInterceptor_AlreadyExpired(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
@@ -98,7 +98,7 @@ func TestTimeoutInterceptor_CancelCalled(t *testing.T) {
 	}
 	conn, _ := grpc.NewClient("test")
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	err := interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
