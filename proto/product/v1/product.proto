@@ -9,6 +9,7 @@ package ceramic_trade.product.v1;
 option go_package = "github.com/cfac120/ganfanon/proto/gen/go/product/v1;product";
 
 import "common/v1/common.proto";
+import "buf/validate/validate.proto";
 
 // Product — 产品信息
 // status: "draft" / "active" / "discontinued"（使用 string 而非 enum，
@@ -23,7 +24,7 @@ message Product {
 
 // GetProductRequest — 按 ID 查产品
 message GetProductRequest {
-  string product_id = 1;
+  string product_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
 }
 
 // GetProductResponse — 产品查询响应
@@ -34,7 +35,7 @@ message GetProductResponse {
 // ListProductsRequest — 产品列表查询
 message ListProductsRequest {
   string category_id = 1;                        // 分类筛选（可选）
-  string keyword = 2;                            // 名称/描述搜索关键词（可选）
+  string keyword = 2 [(buf.validate.field).string.max_len = 100];  // 名称/描述搜索关键词（可选，限长防滥用 LIKE）
   common.v1.Pagination pagination = 3;
 }
 
@@ -47,8 +48,8 @@ message ListProductsResponse {
 // GetProductPriceRequest — 查询产品区域价格
 // order-svc 下单前调用验证实时价格
 message GetProductPriceRequest {
-  string product_id = 1;
-  string region = 2;  // product-svc 固定区域之一
+  string product_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
+  string region = 2 [(buf.validate.field).string.min_len = 1];  // product-svc 固定区域之一
 }
 
 // GetProductPriceResponse — 区域价格响应

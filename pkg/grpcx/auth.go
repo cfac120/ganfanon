@@ -2,6 +2,7 @@ package grpcx
 
 import (
 	"context"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -12,6 +13,11 @@ import (
 // MDKeyCallerService 是 gRPC metadata 中调用方服务身份的 key。
 // 调用方通过 CallerServiceClientInterceptor 自动注入，被调方通过 ServiceAuthInterceptor 校验。
 const MDKeyCallerService = "x-caller-service"
+
+// healthMethodPrefix 是 gRPC Health Checking Protocol 的方法路径前缀。
+// K8s 原生 gRPC 探针与 grpc_health_probe 都不会携带 x-caller-service metadata，
+// 健康检查必须豁免服务间认证，否则探针恒返 PermissionDenied，Pod 被误判 NotReady。
+const healthMethodPrefix = "/grpc.health.v1.Health/"
 
 // ServiceAuthInterceptor 返回一个 gRPC 一元服务端拦截器，校验调用方身份。
 //
@@ -35,6 +41,10 @@ func ServiceAuthInterceptor(allowedServices []string) grpc.UnaryServerIntercepto
 	}
 
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		// 健康检查豁免：探针无调用方身份，见 healthMethodPrefix 注释。
+		if strings.HasPrefix(info.FullMethod, healthMethodPrefix) {
+			return handler(ctx, req)
+		}
 		caller := ""
 		if md, ok := metadata.FromIncomingContext(ctx); ok {
 			if vals := md.Get(MDKeyCallerService); len(vals) > 0 {

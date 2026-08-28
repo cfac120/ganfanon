@@ -100,8 +100,8 @@ func TestValidateAccessToken_RejectsNoneAlgorithm(t *testing.T) {
 
 	_, err := jwtx.ValidateAccessToken(maliciousToken, "any_secret")
 	require.Error(t, err, "alg=none token must be rejected")
-	assert.Contains(t, err.Error(), "signing method",
-		"error should mention signing method rejection, got: %v", err)
+	assert.ErrorIs(t, err, jwtx.ErrTokenMalformed,
+		"算法不匹配应归入 ErrTokenMalformed 哨兵（客户端伪造输入 → 调用方映射 401，不得落入 503 分支）")
 }
 
 func GenerateExpiredToken(secret, tokenType string) string {

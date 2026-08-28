@@ -193,3 +193,28 @@ func TestInsertRow_AllZeroFieldsReturnsError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no db:-tagged non-zero fields")
 }
+
+// 事务内写入: InsertRow 接受 *sql.Tx（Execer 接口，配合 WithTx 用于
+// 多表事务插入场景，如注册同事务写 users + user_roles）。
+func TestInsertRow_WorksWithinTx(t *testing.T) {
+	sqlDB, mock := newMock(t)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO users (id, name) VALUES (?,?)")).
+		WithArgs(int64(1), "Alice").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	u := User{ID: 1, Name: "Alice"}
+	res, err := db.InsertRow(t.Context(), tx, "users", &u)
+	require.NoError(t, err)
+	assert.NotNil(t, res)
+	require.NoError(t, tx.Commit())
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}

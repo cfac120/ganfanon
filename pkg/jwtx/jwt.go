@@ -107,12 +107,15 @@ func ValidateRefreshToken(tokenString, secret string) (*CustomClaims, error) {
 
 // validateToken 解析并验证 JWT token 字符串，返回 claims。
 // 内置 algorithm confusion 防护：仅接受 HMAC 系列签名算法，拒绝 alg=none / RS256 / ES256。
+// 错误分类约定：一切"客户端可构造的无效输入"（格式错/签名错/算法不符/claims 类型不符）
+// 均归入 ErrTokenMalformed/ErrTokenInvalidSignature 哨兵——调用方据此映射 401；
+// 不得返回裸 error 让调用方误判为服务端故障（503）。
 func validateToken(tokenString, secret string) (*CustomClaims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &CustomClaims{}, func(t *jwt.Token) (any, error) {
 		// 拒绝 algorithm confusion 攻击：必须使用 HMAC 系列签名方法。
 		// 不接受 alg=none / RS256 / ES256 等非对称算法。
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+			return nil, fmt.Errorf("unexpected signing method %v: %w", t.Header["alg"], ErrTokenMalformed)
 		}
 		return []byte(secret), nil
 	})
@@ -131,7 +134,7 @@ func validateToken(tokenString, secret string) (*CustomClaims, error) {
 
 	claims, ok := token.Claims.(*CustomClaims)
 	if !ok {
-		return nil, fmt.Errorf("unexpected claims type in token")
+		return nil, fmt.Errorf("unexpected claims type in token: %w", ErrTokenMalformed)
 	}
 	return claims, nil
 }

@@ -24,6 +24,14 @@ data:
   S3_BUCKET_PREFIX: "{{ .Values.global.minio.bucketPrefix }}"  # 桶名前缀（实际名：<prefix>-<bucket>）
   # OpenTelemetry OTLP 端点（Jaeger 4317 gRPC 端口）
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ tpl .Values.global.otel.endpoint . | quote }}
+  # CA 服务拨号地址 — user-svc/contract-svc 经 dns:// + headless Service 客户端负载均衡；
+  # port 取 values.yaml services.ca-svc.port 单一事实源，namespace 经模板渲染不硬编码；
+  # 经 envFrom 注入全部 Pod（非敏感，仅地址）
+  CA_ADDRESS: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "ca-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.services.ca-svc.port }}"
+  # SMTP 非敏感连接配置（凭证分离到 Secret）：user-svc OTP 直发（U2）+ notify-svc 纯邮件事件（N19）
+  SMTP_HOST: "{{ .Values.global.smtp.host }}"
+  SMTP_PORT: "{{ .Values.global.smtp.port }}"
+  SMTP_FROM: "{{ .Values.global.smtp.from }}"
   # Logger — 共享基线；SERVICE_NAME 和 LOG_LEVEL 由 deployments.yaml 逐服务注入
   LOG_MODE: "{{ .Values.global.logging.mode }}"
   LOG_DIR: "{{ .Values.global.logging.dir }}"

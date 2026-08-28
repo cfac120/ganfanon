@@ -48,6 +48,14 @@ spec:
             {{- end }}
             - name: SERVICE_PORT
               value: "{{ $svc.port }}"
+            # 监听端口显式注入：代码侧缺省值（8081/9081 等）与 values 对齐，
+            # 防止 values 改端口而代码默认值未同步导致探针失效；未读取该 env 的服务不受影响
+            - name: HTTP_PORT
+              value: "{{ $svc.port }}"
+            {{- if $svc.metricsPort }}
+            - name: METRICS_PORT
+              value: "{{ $svc.metricsPort }}"
+            {{- end }}
             {{- if $svc.db }}
             - name: DB_NAME
               value: "{{ $svc.db }}"

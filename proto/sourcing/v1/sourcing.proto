@@ -10,6 +10,7 @@ package ceramic_trade.sourcing.v1;
 option go_package = "github.com/cfac120/ganfanon/proto/gen/go/sourcing/v1;sourcing";
 
 import "common/v1/common.proto";
+import "buf/validate/validate.proto";
 
 // SupplierDistribution — 供应商分布统计
 // dimension: "region" 或 "capability"；value: 具体区域名或能力标签
@@ -25,7 +26,7 @@ message GetSourcingStatsRequest {
   common.v1.TimeRange time_range = 1;
   // 限制 supplier_distribution 返回条数
   // 0 = 不限（MVP）；生产建议设 50~100，防止维度爆炸
-  int32 top_n = 2;
+  int32 top_n = 2 [(buf.validate.field).int32.gte = 0];
 }
 
 // GetSourcingStatsResponse — Dashboard 统计响应

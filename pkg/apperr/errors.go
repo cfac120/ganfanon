@@ -76,6 +76,11 @@ var (
 		Message:    "service unavailable",
 		HTTPStatus: 503,
 	}
+	ErrStatusGatewayTimeout = &AppError{
+		Code:       50400,
+		Message:    "service gateway timeout",
+		HTTPStatus: 504,
+	}
 )
 
 // Error 实现 error 接口，返回 "[错误码] 错误消息" 格式的字符串。
@@ -97,7 +102,7 @@ func (e *AppError) WithMessage(msg string) *AppError {
 // The mapping uses integer division by 100; unknown segments default to 500.
 func HTTPStatus(code int) int {
 	switch h := code / 100; h {
-	case 400, 401, 403, 404, 409, 429, 500, 503:
+	case 400, 401, 403, 404, 409, 429, 500, 503, 504:
 		return h
 	default:
 		return 500

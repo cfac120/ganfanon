@@ -10,6 +10,7 @@ package ceramic_trade.order.v1;
 option go_package = "github.com/cfac120/ganfanon/proto/gen/go/order/v1;order";
 
 import "common/v1/common.proto";
+import "buf/validate/validate.proto";
 
 // OrderExternalStatus — Dashboard 聚合用外部可见状态
 // 不暴露内部 12 状态细分（SOURCING/SOURCING_REVIEW 等）给其他服务
@@ -67,7 +68,7 @@ message GetOrderStatsRequest {
   common.v1.TimeRange time_range = 1;
   // 限制 by_region/by_sales/by_supplier/by_category 各维度返回条数
   // 0 = 不限（MVP）；生产建议设 50~100，防止全量 GROUP BY 返回过大响应
-  int32 top_n = 2;
+  int32 top_n = 2 [(buf.validate.field).int32.gte = 0];
 }
 
 // GetOrderStatsResponse — Dashboard 统计响应

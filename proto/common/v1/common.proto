@@ -27,18 +27,22 @@ import "buf/validate/validate.proto";
 // 所有 List* RPC 的请求和响应均使用此消息。REST API 通过 query params 传入
 // (page, page_size)，gRPC 在 request message 中嵌入 Pagination。
 //
-// 约束（由各服务 Go 代码实现，proto 层无运行时校验）：
-//   - page 为 1-based，默认 1（<=0 视为 1）
+// 约束：
+//   - page 为 1-based，默认 1（<=0 视为 1，由各服务 Go 代码钳制）
 //   - page_size 默认 20，最大 100（超限返回 InvalidArgument / HTTP 400）
 //   - total 仅在 List 响应中由服务端填充，请求消息中保持零值
 //   - 对外 API 统一 page/page_size 语义，SQL 层内部用 LIMIT OFFSET
 //
+// 注：proto 层不对 page/page_size 加 buf.validate 注解——proto3 标量无 presence，
+// protovalidate 对零值也执行规则，若加 gte 约束会把“未设置（0）走默认值钳制”
+// 的合法语义误拒为 InvalidArgument；边界校验由各服务 Go 代码完成（上限返 400）。
+//
 message Pagination {
   // 页码，1-based，默认 1（<=0 视为 1）
-  int32 page = 1 [(buf.validate.field).int32.gte = 1];
+  int32 page = 1;
 
   // 每页条数，默认 20，最大 100
-  int32 page_size = 2 [(buf.validate.field).int32 = {gte: 1, lte: 100}];
+  int32 page_size = 2;
 
   // 总记录数（仅响应中填充，请求消息保持 0）
   int64 total = 3;

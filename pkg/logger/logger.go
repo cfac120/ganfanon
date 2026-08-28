@@ -333,6 +333,13 @@ func getEnvIntOrDefault(key string, defaultVal int) (int, error) {
 	return v, nil
 }
 
+// SetTestLogger replaces the global logger with the given one. Intended for
+// tests only (e.g. injecting a zaptest observer core for audit assertions);
+// pair with Reset in test cleanup.
+func SetTestLogger(l *zap.Logger) {
+	logger = l
+}
+
 // Reset clears the global logger. Intended for tests only.
 func Reset() {
 	logger = nil

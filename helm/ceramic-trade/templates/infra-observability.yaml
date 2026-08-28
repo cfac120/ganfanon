@@ -121,7 +121,7 @@ data:
         static_configs:
           - targets:
             {{- range $name, $svc := .Values.services }}
-            {{- if not $svc.pureGrpc }}
+            {{- if and (not $svc.pureGrpc) (not $svc.metricsPort) }}
             - "{{ $.Release.Name }}-{{ $name }}:{{ $svc.port }}"
             {{- end }}
             {{- end }}

@@ -9,6 +9,7 @@ package ceramic_trade.user.v1;
 
 option go_package = "github.com/cfac120/ganfanon/proto/gen/go/user/v1;user";
 
+import "buf/validate/validate.proto";
 import "common/v1/common.proto";
 
 // User — 用户信息（gRPC 内部通信最小字段集）
@@ -21,14 +22,14 @@ message User {
   string role = 4;       // 角色名（customer/admin/sales 等）
   string country = 5;    // ISO 3166-1 alpha-2
   string region = 6;     // 区域名称
-  string status = 7;     // 账号状态（active/disabled）
-  string cert_id = 8;    // 证书 ID（仅 customer 角色非空）
+  string status = 7;     // 账号状态（pending_review/active/disabled）
+  string cert_id = 8;    // 证书 ID（customer/supplier 注册时即时签发；员工为 NULL，见 requirements.md U2/U4）
   string sales_id = 9;   // 绑定销售 user_id（仅 customer 角色非空，notify-svc 路由用）
 }
 
 // GetUserRequest — 按 ID 查用户
 message GetUserRequest {
-  string user_id = 1;
+  string user_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 255];
 }
 
 // GetUserResponse — 用户查询响应
@@ -46,9 +47,9 @@ message GetUserStatsRequest {
 message GetUserStatsResponse {
   int64 total_users = 1;                       // 总用户数
   map<string, int64> role_distribution = 2;    // 按角色分布（key: 角色名）
-  int64 active_customers = 3;                  // 活跃客户数
+  int64 active_customers = 3;                  // 活跃客户数（role=customer 且 status=active）
   int64 total_suppliers = 4;                   // 供应商总数
-  map<string, int64> region_distribution = 5;  // 按区域分布（key: 区域名，value: 客户数）
+  map<string, int64> region_distribution = 5;  // 按区域分布（key: 区域名，value: customer 角色用户数）
 }
 
 // UserService — 用户服务

@@ -25,16 +25,16 @@ enum ContractStatus {
 
 // ContractParty — 合同甲方/乙方信息
 message ContractParty {
-  string name = 1;
-  string address = 2;
+  string name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
+  string address = 2 [(buf.validate.field).string.max_len = 512];
 }
 
 // ContractProductLine — 合同产品明细行
 message ContractProductLine {
-  string product_name = 1;
-  string specification = 2;
+  string product_name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
+  string specification = 2 [(buf.validate.field).string.max_len = 512];
   common.v1.Money unit_price = 3;
-  int32 quantity = 4;
+  int32 quantity = 4 [(buf.validate.field).int32.gte = 1];
   common.v1.Money subtotal = 5;
 }
 
@@ -42,14 +42,14 @@ message ContractProductLine {
 // 不回查任何服务——调用方携带渲染所需全部数据
 message RenderContractRequest {
   string order_id = 1 [(buf.validate.field).string.min_len = 1];
-  ContractParty buyer = 2;
-  ContractParty seller = 3;
-  repeated ContractProductLine items = 4;
-  common.v1.Money total_amount = 5;
-  string payment_terms = 6;    // 付款条款
-  string delivery_terms = 7;   // 交货条款
+  ContractParty buyer = 2 [(buf.validate.field).required = true];
+  ContractParty seller = 3 [(buf.validate.field).required = true];
+  repeated ContractProductLine items = 4 [(buf.validate.field).repeated.min_items = 1];
+  common.v1.Money total_amount = 5 [(buf.validate.field).required = true];
+  string payment_terms = 6 [(buf.validate.field).string.max_len = 1024];    // 付款条款
+  string delivery_terms = 7 [(buf.validate.field).string.max_len = 1024];   // 交货条款
   // 合同日期（UTC 零点，仅取日期语义；contract-svc 不做时区转换）
-  google.protobuf.Timestamp contract_date = 8;
+  google.protobuf.Timestamp contract_date = 8 [(buf.validate.field).required = true];
 }
 
 message RenderContractResponse {
@@ -73,9 +73,9 @@ message CoordinateSignatureRequest {
   bytes signature = 4 [(buf.validate.field).bytes.max_len = 4096];
 
   // 签章者 IP 地址（IPv4 或 IPv6 格式）
-  // 实现层必须通过 net.ParseIP() 校验，防止非法值写入审计日志
+  // proto 层 protovalidate 拦截非法值；实现层保留 net.ParseIP() 双重校验，防止非法值写入审计日志
   // 隐私合规（GDPR）：审计日志长期存储建议脱敏（IPv4 保留前 3 段 / IPv6 保留前 4 组）或哈希化
-  string signer_ip = 5;
+  string signer_ip = 5 [(buf.validate.field).string.ip = true];
 }
 
 // CoordinateSignatureResponse — 签章协调响应

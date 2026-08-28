@@ -27,3 +27,28 @@ spec:
     # 匹配 Deployment template 中同名 label 的 Pod；服务网格/监控依赖此 label
     app.kubernetes.io/component: {{ $name }}
 {{- end }}
+
+# headless Service（clusterIP: None）——values.yaml `headless: true` 的 gRPC 被调服务：
+# dns://{name}-headless 解析返回 Pod IP 列表，gRPC dns resolver 据此做客户端负载均衡
+# （requirements.md §2.5/§4.1）。ClusterIP 版保留给 REST 转发与 Prometheus 静态抓取，
+# 故本 Service 仅暴露业务端口、不含 metrics 端口（避免 Prometheus 重复抓取）。
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.headless }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ceramic.serviceName" (dict "Release" $.Release "name" $name) }}-headless
+  labels:
+    {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 4 }}
+spec:
+  clusterIP: None
+  ports:
+    - port: {{ $svc.port }}
+      targetPort: {{ $svc.port }}
+      protocol: TCP
+      name: {{ if $svc.grpc }}grpc{{ else }}http{{ end }}
+  selector:
+    app.kubernetes.io/component: {{ $name }}
+{{- end }}
+{{- end }}

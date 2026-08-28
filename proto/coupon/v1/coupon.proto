@@ -38,7 +38,7 @@ enum RedeemResult {
 // order_amount 在 AND 门编排前已计算，coupon-svc 不需要回查订单
 message ValidateCouponRequest {
   string coupon_code = 1 [(buf.validate.field).string.min_len = 1];
-  common.v1.Money order_amount = 2;  // 订单金额（供百分比券计算实际抵扣额）
+  common.v1.Money order_amount = 2 [(buf.validate.field).required = true];  // 订单金额（供百分比券计算实际抵扣额）
   string region = 3;                 // 区域（检查区域限制）
 }
 
@@ -56,7 +56,7 @@ message RedeemCouponRequest {
   string coupon_code = 1 [(buf.validate.field).string.min_len = 1];
   string order_id = 2 [(buf.validate.field).string.min_len = 1];
   string user_id = 3 [(buf.validate.field).string.min_len = 1];
-  common.v1.Money order_amount = 4;  // 订单金额（供百分比券计算实际抵扣额）
+  common.v1.Money order_amount = 4 [(buf.validate.field).required = true];  // 订单金额（供百分比券计算实际抵扣额）
 }
 
 // RedeemCouponResponse — 核销响应
@@ -67,8 +67,8 @@ message RedeemCouponResponse {
 
 // RollbackCouponRequest — 回滚优惠券（order-svc Saga 补偿中调用）
 message RollbackCouponRequest {
-  string coupon_code = 1;
-  string order_id = 2;
+  string coupon_code = 1 [(buf.validate.field).string.min_len = 1];
+  string order_id = 2 [(buf.validate.field).string.min_len = 1];
 }
 
 // RollbackCouponResponse — 回滚响应
@@ -78,7 +78,7 @@ message RollbackCouponResponse {
 
 // QueryCouponOperationRequest — 超时后幂等查询核销结果
 message QueryCouponOperationRequest {
-  string order_id = 1;  // 用 order_id 查询（区分“超时但已核销”与“超时且未核销”）
+  string order_id = 1 [(buf.validate.field).string.min_len = 1];  // 用 order_id 查询（区分“超时但已核销”与“超时且未核销”）
 }
 
 // QueryCouponOperationResponse — 查询响应

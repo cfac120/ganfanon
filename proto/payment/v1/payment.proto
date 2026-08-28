@@ -40,7 +40,7 @@ enum TransactionStatus {
 message PayRequest {
   string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 幂等键（Redis pay:idem:{key} TTL 24h）
   string order_id = 2 [(buf.validate.field).string.min_len = 1];
-  common.v1.Money amount = 3;
+  common.v1.Money amount = 3 [(buf.validate.field).required = true];
   PaymentType payment_type = 4 [(buf.validate.field).enum.defined_only = true];
   PaymentMethod payment_method = 5 [(buf.validate.field).enum.defined_only = true];
 }
@@ -59,7 +59,7 @@ message RefundRequest {
   string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 见上方格式约定
   string original_transaction_id = 2 [(buf.validate.field).string.min_len = 1];  // 原交易 ID
   string order_id = 3 [(buf.validate.field).string.min_len = 1];
-  common.v1.Money amount = 4;
+  common.v1.Money amount = 4 [(buf.validate.field).required = true];
 }
 
 // RefundResponse — 退款响应
@@ -70,7 +70,7 @@ message RefundResponse {
 
 // QueryPaymentRequest — 超时后幂等查询支付结果
 message QueryPaymentRequest {
-  string idempotency_key = 1;  // 用原幂等键查询（区分“超时但已成功”与“超时且未成功”）
+  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 用原幂等键查询（区分“超时但已成功”与“超时且未成功”）
 }
 
 // QueryPaymentResponse — 支付查询响应
@@ -81,7 +81,7 @@ message QueryPaymentResponse {
 
 // QueryRefundRequest — 超时后幂等查询退款结果
 message QueryRefundRequest {
-  string idempotency_key = 1;
+  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];
 }
 
 // QueryRefundResponse — 退款查询响应

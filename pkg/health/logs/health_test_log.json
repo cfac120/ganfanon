@@ -50,3 +50,11 @@
 {"level":"warn","ts":1786001430.0479429,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
 {"level":"warn","ts":1786001435.149261,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
 {"level":"warn","ts":1786001435.300023,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}
+{"level":"warn","ts":1786281352.4231546,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"refused"}
+{"level":"warn","ts":1786281352.5236301,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
+{"level":"warn","ts":1786281357.5251458,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
+{"level":"warn","ts":1786281357.6759207,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}
+{"level":"warn","ts":1787898432.1421947,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"refused"}
+{"level":"warn","ts":1787898432.2427442,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"timeout"}
+{"level":"warn","ts":1787898437.3438659,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"mysql","error":"boom"}
+{"level":"warn","ts":1787898437.4949336,"msg":"grpc health: dependency check failed","service":"health_test","dependency":"slow","error":"context canceled"}

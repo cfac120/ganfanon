@@ -1,0 +1,74 @@
+# networkpolicy.yaml — 服务间最小放行（requirements.md DP1）
+#
+# 放行矩阵来源：requirements.md §2.1（同步 gRPC 依赖）+ §五 GW2（gateway REST 路由）+
+# §六（WebSocket 经 Ingress 直连 notify-svc，不经过 gateway）。
+# 凡被本策略选中的 Pod 默认拒绝未列出的入站流量（NetworkPolicy 语义），
+# 因此 user-svc :8081 仅 gateway/notify-svc 可达——header 信任模型的身份防伪生产边界（GW1/FW9）。
+#
+# 约束说明：
+# - k3s 默认 Flannel CNI 不强制执行 NetworkPolicy（Calico/Cilium/kube-router 等支持）；
+#   本策略为声明式基线，部署到强制执行 CNI 时生效。
+# - 强制执行 CNI 下 kubelet 的 /health /ready 探针流量同样受策略约束，届时需为本模板
+#   追加放行 kubelet 网段的 ipBlock 规则（k3s 可按节点 PodCIDR 取值，经 values 注入）。
+# - gateway/notify-svc 业务端口放行全部 namespace（"ingress-all"）：Ingress 控制器
+#   （如 ingress-nginx）位于独立 namespace，经 namespaceSelector: {} 匹配；WebSocket
+#   亦由 Ingress 直连 notify-svc（§六），不经过 gateway。
+# - metrics：REST 服务 /metrics 与业务端口同端口（Prometheus 一并放行业务端口）；
+#   独立 metricsPort（ca-svc :9086 / user-svc :9081）单独放行 Prometheus。
+# - 基础设施（MySQL/Redis/Kafka/MongoDB/MinIO/ES）与迁移 Job 不设策略（DP1 未要求），
+#   避免误伤 Helm hook Job 与 Init 容器的连通性。
+{{- if .Values.networkPolicy.enabled }}
+{{- range $name, $svc := .Values.services }}
+{{- $sources := list }}
+{{- if hasKey $.Values.networkPolicy.ingress $name }}
+{{- $sources = index $.Values.networkPolicy.ingress $name }}
+{{- end }}
+{{- if $sources }}
+{{- $hasAll := has "ingress-all" $sources }}
+{{- $podSources := without $sources "ingress-all" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ceramic.serviceName" (dict "Release" $.Release "name" $name) }}-netpol
+  labels:
+    {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: {{ $name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    # 业务端口（REST/gRPC；无独立 metricsPort 的 REST 服务 /metrics 与业务端口同端口，
+    # Prometheus 一并放行——有 metricsPort 的服务走下方独立规则）
+    - ports:
+        - port: {{ $svc.port }}
+          protocol: TCP
+      from:
+        {{- if $hasAll }}
+        - namespaceSelector: {}          # Ingress 控制器（跨 namespace）
+        {{- end }}
+        {{- range $podSources }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
+        {{- if and (not $svc.pureGrpc) (not $svc.metricsPort) }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: prometheus
+        {{- end }}
+    {{- if $svc.metricsPort }}
+    # 独立 metrics 端口：仅 Prometheus（DP1 "各服务 metrics 端口仅放行 Prometheus"）
+    - ports:
+        - port: {{ $svc.metricsPort }}
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: prometheus
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
