@@ -24,7 +24,8 @@ docs/grpc/
 *.log
 tmp/
 
-# Test logs — pkg/logger（WithLogDir）测试运行产物，不入版本控制
-**/logs/*.json
+# Test logs — pkg/logger（WithLogDir）测试运行产物，不入版本控制。
+# 忽略整个 logs 目录：产物落在 logs/<service>/ 子层，单层 glob 匹配不到。
+**/logs/
 
 docs/superpowers/plans/
