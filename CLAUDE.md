@@ -67,3 +67,34 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，11 微服务，g
 - **Kafka 事件须携带 `target_user_ids`，** 由发布方在发布前完成用户解析。notify-svc 仅做路由推送，不反向查询其他服务。—— §七
 - **gRPC 嵌套调用必须传播 deadline。** 调下游前取 `time.Until(deadline)` 作为子超时，禁止每个服务各自设固定超时。—— §十一 (11.4)
 - **事件命名双轨制：** Outbox 表内 `event_type` 用 PascalCase（`ProductNameChanged`），Kafka topic 用 dot.case（`product.name.changed`），Outbox worker 内做映射。—— §十二 (12.3)
+- **分层架构（user-svc 范式）：model 纯领域模型、不依赖 service/store/handler 等上层包（可引用 pkg 共享词汇，见下文服务模板节），store 纯持久化不含业务规则，handler/grpc 入站薄壳只做参数绑定与错误码映射，client 出站适配——业务逻辑与事务编排只允许出现在 service 层。**—— 实施计划 §4.2
+
+## 服务模板与共享基础设施
+
+user-svc 是第一个要素齐全的参考实现，后续服务以它为模板。**权威约定见 `docs/service-template.md`**，本节只列必须遵守的硬规则。核心原则：**服务无关的横切件一律从 pkg 取、不得复制；领域相关的代码留在服务 internal 内。**
+
+### pkg 取用表（禁止自行复制实现）
+
+| 能力 | 位置 |
+|---|---|
+| REST 身份/角色门禁（`AuthFromHeaders`/`RequireRole`/`CtxUserID`/`CtxUserRole`）、分页参数（`PagingQuery`）、限流 | `pkg/middleware` |
+| 角色词汇（7 角色单一事实源，禁散落硬编码 `"sales"` 等字符串） | `pkg/jwtx/roles.go` |
+| 地域词汇（国家码 ISO 3166-1 全集 249 / 9 区域 / 语言 ISO 639-1 子集 13） | `pkg/locale` |
+| OTel 三件套（`InitTracer`/`InitMeter`/`StartMetricsServer`） | `pkg/otelx` |
+| 探针（REST `HealthHandler`/`ReadyHandler`；gRPC `RegisterGRPCHealth`） | `pkg/health` |
+| 纯技术测试 helper（`JSONContext`/`QueryContext`/`ObserverLogger`） | `pkg/testutil` |
+| 事件投递（Outbox worker/信封）、错误映射、限流、DB/Redis/gRPC 基建 | `pkg/outbox`、`pkg/apperr`、`pkg/db`、`pkg/grpcx` |
+
+补充规则：
+
+- **region_id 入参必须先按 int 值域校验**（`locale.ValidRegionIDInt`）再收窄 int8——int8() 位截断存在绕过（`int8(264)=8` 会命中合法区域）。
+- 纯持久化组件归 store 层，含 Redis 实现（如 user-svc 的 `internal/store/token_store.go`——jwtx.TokenStore 实现，不挂 MySQL 聚合接口 `store.Store`）；service 层只做业务编排。
+- 服务内引用 pkg 共享词汇时，用常量别名/单行转发保持本包调用方稳定（user-svc `internal/model` 的角色/地域转发层即范式）。
+
+### 服务专项配置（svcConfig 约定）
+
+- 每个服务在 `cmd/config.go` 定义 **`svcConfig` struct + `loadSvcConfig()`**：服务专属 env 的 BindEnv、缺省值、解码（如 base64 master key）全部集中于此，**禁止 `viper.GetString` 散落 main**。
+- env 键名与 helm `deployments.yaml` 注入保持一致：统一用 `HTTP_PORT`/`METRICS_PORT`/`DB_NAME`——**纯 gRPC 服务同用 `HTTP_PORT`，勿另造 `GRPC_PORT`**；缺省值与 `values.yaml` 对齐仅供本地裸跑。
+- 敏感项（密钥/密码）可入 svcConfig；但**调用方白名单等安全边界是拓扑契约，留代码内，不进 env**。
+- 一次性 Job（seed/迁移辅助）用独立 `cmd/<job>/main.go` binary，**禁止主 main 的 `os.Args` 分支**；Dockerfile 与 Makefile 需同步构建（`-o` 目标在多 main 包下必须逐包构建）。
+- main.go 只做显式依赖组装与生命周期，**不上 DI 框架**（wire/fx）；关停顺序：主服务 graceful → outbox worker → metrics 最后停。

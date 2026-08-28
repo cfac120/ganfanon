@@ -45,7 +45,7 @@ build: ## 构建所有服务（本地 Go 编译；cmd/ 尚无 Go 代码的服务
 			echo "Skipping $$svc (no Go code in cmd/ yet)"; continue; \
 		fi; \
 		echo "Building $$svc..."; \
-		(cd $$svc && go build ./cmd/) || exit 1; \
+		(cd $$svc && go build ./cmd/...) || exit 1; \
 	done
 
 clean: ## 清理构建产物
