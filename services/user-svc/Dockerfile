@@ -9,12 +9,14 @@ COPY pkg/ pkg/
 COPY proto/ proto/
 COPY services/ services/
 RUN cd services/user-svc && go mod download
-RUN cd services/user-svc && CGO_ENABLED=0 GOOS=linux go build -o /out/user-svc ./cmd/...
+RUN cd services/user-svc && CGO_ENABLED=0 GOOS=linux go build -o /out/user-svc ./cmd/ \
+    && CGO_ENABLED=0 GOOS=linux go build -o /out/user-svc-seedadmin ./cmd/seedadmin/
 
 # ---------- run stage ----------
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 COPY --from=builder /out/user-svc /usr/local/bin/user-svc
+COPY --from=builder /out/user-svc-seedadmin /usr/local/bin/user-svc-seedadmin
 USER app
 EXPOSE 8081
 ENTRYPOINT ["user-svc"]

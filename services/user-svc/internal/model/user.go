@@ -1,10 +1,15 @@
 // Package model 定义 user-svc 纯领域模型：表结构体、固定常量与校验白名单。
-// 零依赖（不 import 项目内部包），可被服务内各层安全引用。
+// 不依赖本项目 service/store/handler 等上层包；角色/地域词汇别名自
+// pkg/jwtx、pkg/locale（跨服务共享词汇的单一事实源）。
 package model
 
 import (
-	"fmt"
+	"strings"
 	"time"
+	"unicode"
+
+	"github.com/cfac120/ganfanon/pkg/jwtx"
+	"github.com/cfac120/ganfanon/pkg/locale"
 )
 
 // 用户状态枚举（users.status）。
@@ -14,29 +19,56 @@ const (
 	UserStatusDisabled      = "disabled"
 )
 
-// 7 角色常量（与 ganfanon.md GW3b 限流角色名、AD2 权限矩阵一致）。
+// 7 角色常量——pkg/jwtx/roles.go 是跨服务共享词汇的单一事实源（users.role 列、
+// JWT claims、gateway X-User-Role header 同值；单角色模型，多角色 MVP 不支持），
+// 此处别名转发保持本包调用方稳定，各服务不应再散落硬编码角色字符串。
 const (
-	RoleCustomer     = "customer"
-	RoleSales        = "sales"
-	RoleOrderTracker = "order_tracker"
-	RoleInspector    = "inspector"
-	RoleAdmin        = "admin"
-	RoleSeniorAdmin  = "senior_admin"
-	RoleSupplier     = "supplier"
+	RoleCustomer     = jwtx.RoleCustomer
+	RoleSales        = jwtx.RoleSales
+	RoleOrderTracker = jwtx.RoleOrderTracker
+	RoleInspector    = jwtx.RoleInspector
+	RoleAdmin        = jwtx.RoleAdmin
+	RoleSeniorAdmin  = jwtx.RoleSeniorAdmin
+	RoleSupplier     = jwtx.RoleSupplier
 )
 
-// LanguageEnglish 英语——销售分配语言两级匹配的回退语言（U8，国际通用语言）。
-const LanguageEnglish = "en"
+// ValidRole 校验角色名是否在固定 7 角色白名单内（转发 pkg/jwtx 单一事实源，
+// 与语言/国家白名单同口径）。
+func ValidRole(role string) bool { return jwtx.ValidRole(role) }
 
-// OTP 与发送限频常量（U2）。
-const (
-	OTPTTL            = 5 * time.Minute  // OTP 有效期
-	OTPMaxVerifyTries = 3                // 同一 OTP 最多验证失败次数，超限作废该码
-	OTPSendInterval   = 60 * time.Second // 同一邮箱发送闸门（60s 仅可发送一次）
-	OTPDailySendLimit = 10               // 每日发送上限（滚动 24h 窗口）
-)
+// MaxNameLen users.name 列宽上限（VARCHAR(128)），注册/本人改名/员工创建共用（GC6）。
+const MaxNameLen = 128
 
-// User 对应 users 表（17 列）。可空列用指针承载 NULL 语义
+// NormalizeEmail 邮箱归一化：trim 空白 + 全小写（RFC 5321 域名大小写不敏感，
+// 本地部分按站点惯例视为不敏感——与注册/登录/OTP/员工创建/唯一键查找同一口径）。
+// 不归一化时 "Foo@X.com" 与 "foo@x.com" 会绕过 uk_email 形成双账号，
+// 且登录/限频键与存储行不匹配。所有邮箱入口必须先经本函数。
+func NormalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// ValidPassword 密码强度校验（注册/员工创建/前端 CL1 同款）：min 8 位且含字母+数字。
+// service 层与 handler binding 层共用此单一事实源，禁止各层另写同规则副本。
+func ValidPassword(pw string) bool {
+	if len(pw) < 8 {
+		return false
+	}
+	hasLetter, hasDigit := false, false
+	for _, r := range pw {
+		switch {
+		case unicode.IsLetter(r):
+			hasLetter = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		}
+	}
+	return hasLetter && hasDigit
+}
+
+// OTP 与发送限频常量的唯一事实源在 service/otp.go 私有常量（sendGateTTL/
+// sendDailyMax/otpTTL/otpMaxTries）；model 层不再重复定义，避免双事实源漂移。
+
+// User 对应 users 表（18 列）。可空列用指针承载 NULL 语义
 // （pkg/db.ScanRows 原生支持指针扫描，ca-svc 先例）。
 type User struct {
 	ID                 string     `db:"id"`
@@ -46,6 +78,7 @@ type User struct {
 	RegionID           int8       `db:"region_id"`
 	Country            string     `db:"country"`
 	Language           string     `db:"language"`
+	Role               string     `db:"role"`
 	Status             string     `db:"status"`
 	SalesID            *string    `db:"sales_id"`
 	EmployeeNo         *string    `db:"employee_no"`
@@ -58,34 +91,13 @@ type User struct {
 	UpdatedAt          time.Time  `db:"updated_at"`
 }
 
-// UserRole 对应 user_roles 表（复合主键 user_id + role_name，单角色替换语义）。
-type UserRole struct {
-	UserID   string `db:"user_id"`
-	RoleName string `db:"role_name"`
-}
+// ValidRegionID 校验 region_id 是否在固定 9 区域范围内（转发 pkg/locale）。
+func ValidRegionID(id int8) bool { return locale.ValidRegionID(id) }
 
-// regionNames 固定 9 区域 ID→名称映射（1-9）。
-// 顺序与 product-svc PR13 种子数据对齐（东亚/东南亚/中东/西欧/中东欧/北美/南美/非洲/大洋洲）；
-// product-svc 是区域价格系数的权威源，user-svc 仅做注册/员工创建的 region_id 常量校验。
-var regionNames = [10]string{
-	1: "East Asia",
-	2: "Southeast Asia",
-	3: "Middle East",
-	4: "Western Europe",
-	5: "Central Eastern Europe",
-	6: "North America",
-	7: "South America",
-	8: "Africa",
-	9: "Oceania",
-}
+// ValidRegionIDInt 校验 int 入参形式的 region_id（JSON/env 来源值域不受控）。
+// 必须先按 int 值域校验再收窄为 int8 落库——直接 int8() 位截断存在绕过：
+// 任何 ≡1..9 (mod 256) 的值（如 264、-248）截断后都会命中某合法区域。
+func ValidRegionIDInt(id int) bool { return locale.ValidRegionIDInt(id) }
 
-// ValidRegionID 校验 region_id 是否在固定 9 区域范围内。
-func ValidRegionID(id int8) bool { return id >= 1 && id <= 9 }
-
-// RegionName 返回 region_id 对应的区域名称，非法 id 返回错误。
-func RegionName(id int8) (string, error) {
-	if !ValidRegionID(id) {
-		return "", fmt.Errorf("model: invalid region id %d", id)
-	}
-	return regionNames[id], nil
-}
+// RegionName 返回 region_id 对应的区域名称，非法 id 返回错误（转发 pkg/locale）。
+func RegionName(id int8) (string, error) { return locale.RegionName(id) }

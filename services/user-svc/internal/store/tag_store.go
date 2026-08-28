@@ -18,9 +18,26 @@ func isMySQLDuplicate(err error) bool {
 	return errors.As(err, &me) && me.Number == 1062
 }
 
+// tagQueryer 抽象可执行查询的数据库句柄，*sql.DB 与 *sql.Tx 均实现该接口
+// （GetSupplierTags 与 GetSupplierTagsTx 共用 querySupplierTags 核心）。
+type tagQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // GetSupplierTags 查供应商全部能力标签，按品类名排序。
 func (s *mysqlStore) GetSupplierTags(ctx context.Context, supplierID string) ([]model.SupplierTag, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return querySupplierTags(ctx, s.db, supplierID)
+}
+
+// GetSupplierTagsTx 事务内查供应商全部能力标签（U9 upsert/delete 同事务读
+// "变更后全量"供事件 payload 与响应；事务外读会因 REPEATABLE READ 看不到未提交变更）。
+func (s *mysqlStore) GetSupplierTagsTx(ctx context.Context, tx *sql.Tx, supplierID string) ([]model.SupplierTag, error) {
+	return querySupplierTags(ctx, tx, supplierID)
+}
+
+// querySupplierTags 是 GetSupplierTags/GetSupplierTagsTx 的共用核心。
+func querySupplierTags(ctx context.Context, q tagQueryer, supplierID string) ([]model.SupplierTag, error) {
+	rows, err := q.QueryContext(ctx,
 		"SELECT "+tagCols+" FROM supplier_tags WHERE supplier_id = ? ORDER BY category ASC",
 		supplierID)
 	if err != nil {

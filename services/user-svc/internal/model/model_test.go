@@ -4,44 +4,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 )
 
-func TestRegionName(t *testing.T) {
-	tests := []struct {
-		name    string
-		id      int8
-		want    string
-		wantErr bool
-	}{
-		{name: "东亚", id: 1, want: "East Asia"},
-		{name: "中东欧", id: 5, want: "Central Eastern Europe"},
-		{name: "大洋洲", id: 9, want: "Oceania"},
-		{name: "非法 0", id: 0, wantErr: true},
-		{name: "非法 10", id: 10, wantErr: true},
-		{name: "负数", id: -1, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := model.RegionName(tt.id)
-			if tt.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestValidRegionID(t *testing.T) {
-	assert.True(t, model.ValidRegionID(1))
-	assert.True(t, model.ValidRegionID(9))
-	assert.False(t, model.ValidRegionID(0))
-	assert.False(t, model.ValidRegionID(10))
-}
+// 国家/区域/语言/角色词汇的用例已随实现迁至 pkg/locale、pkg/jwtx（全量覆盖，
+// 含 int8 截断防护用例）；model 侧为编译期常量别名与单行转发，不重复测试。
+// 本文件仅保留 user-svc 自有词汇（质量标准/品类）的用例。
 
 func TestValidQualityStandard(t *testing.T) {
 	for v := model.QualityStandardNone; v <= model.QualityStandardLFGB; v++ {
@@ -69,11 +38,14 @@ func TestQualityStandardName(t *testing.T) {
 	}
 }
 
-func TestValidCountry(t *testing.T) {
-	for _, code := range []string{"CN", "US", "DE", "AX", "SS", "BQ"} {
-		assert.True(t, model.ValidCountry(code), "code=%s", code)
+func TestValidCategory(t *testing.T) {
+	for _, category := range []string{
+		model.CategoryBoneChina, model.CategoryPorcelain, model.CategoryStoneware,
+		model.CategoryEarthenware, model.CategoryGlass,
+	} {
+		assert.True(t, model.ValidCategory(category), "category=%s", category)
 	}
-	for _, code := range []string{"XX", "cn", ""} {
-		assert.False(t, model.ValidCountry(code), "code=%s", code)
+	for _, category := range []string{"", "bowls", "porcelain.plates", "Porcelain", "骨瓷"} {
+		assert.False(t, model.ValidCategory(category), "category=%s", category)
 	}
 }
