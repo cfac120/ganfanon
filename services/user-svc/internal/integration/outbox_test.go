@@ -61,10 +61,12 @@ func (h collectHandler) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sar
 	return nil
 }
 
-// startKafka 启动 bitnami/kafka 3.6 KRaft 单节点容器，返回宿主侧 broker 地址。
+// startKafka 启动 apache/kafka 4.2 KRaft 单节点容器，返回宿主侧 broker 地址。
 // 不用 testcontainers modules/kafka：其默认 confluent/local 镜像在国内镜像源不可达；
-// bitnami 镜像可拉。advertised listener 必须指向宿主映射端口（客户端从 metadata 取回），
-// 因此预先占一个宿主空闲端口并经 PortBindings 固定映射。
+// 不用 bitnami/kafka：2025-08-28 起 Bitnami 从 Docker Hub 下架全部历史 tag（manifest
+// unknown），旧镜像迁至 bitnamilegacy 且已停更。apache/kafka 为官方镜像，
+// 与 docker-compose.infra.yml 的 Kafka 4.2 口径一致。advertised listener 必须指向宿主
+// 映射端口（客户端从 metadata 取回），因此预先占一个宿主空闲端口并经 PortBindings 固定映射。
 func startKafka(t *testing.T) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -75,19 +77,22 @@ func startKafka(t *testing.T) []string {
 	hostPort := l.Addr().(*net.TCPAddr).Port
 	require.NoError(t, l.Close())
 
+	// 官方镜像 env 前缀为 KAFKA_（bitnami 为 KAFKA_CFG_）；单节点 KRaft 下
+	// offsets/事务日志副本因子默认 1 即可，auto.create.topics 默认开启无需显式设置。
 	req := testcontainers.ContainerRequest{
-		Image:        "bitnami/kafka:3.6",
+		Image:        "apache/kafka:4.2.0",
 		ExposedPorts: []string{"9092/tcp"},
 		Env: map[string]string{
-			"KAFKA_CFG_NODE_ID":                        "0",
-			"KAFKA_CFG_PROCESS_ROLES":                  "controller,broker",
-			"KAFKA_CFG_CONTROLLER_QUORUM_VOTERS":       "0@localhost:9093",
-			"KAFKA_CFG_LISTENERS":                      "PLAINTEXT://:9092,CONTROLLER://:9093",
-			"KAFKA_CFG_ADVERTISED_LISTENERS":           fmt.Sprintf("PLAINTEXT://localhost:%d", hostPort),
-			"KAFKA_CFG_CONTROLLER_LISTENER_NAMES":      "CONTROLLER",
-			"KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP": "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
-			"KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE":      "true",
-			"ALLOW_PLAINTEXT_LISTENER":                 "yes",
+			"KAFKA_NODE_ID":                                  "0",
+			"KAFKA_PROCESS_ROLES":                            "broker,controller",
+			"KAFKA_CONTROLLER_QUORUM_VOTERS":                 "0@localhost:9093",
+			"KAFKA_LISTENERS":                                "PLAINTEXT://:9092,CONTROLLER://:9093",
+			"KAFKA_ADVERTISED_LISTENERS":                     fmt.Sprintf("PLAINTEXT://localhost:%d", hostPort),
+			"KAFKA_LISTENER_SECURITY_PROTOCOL_MAP":           "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+			"KAFKA_CONTROLLER_LISTENER_NAMES":                "CONTROLLER",
+			"KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR":         "1",
+			"KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR": "1",
+			"KAFKA_TRANSACTION_STATE_LOG_MIN_ISR":            "1",
 		},
 		HostConfigModifier: func(hc *container.HostConfig) {
 			hc.PortBindings = network.PortMap{
@@ -112,7 +117,7 @@ func TestIntegration_OutboxWorker_PublishesEvents(t *testing.T) {
 	skipIfShort(t)
 	ctx := t.Context()
 
-	// --- Kafka 容器（bitnami 3.6 KRaft 单节点，见 startKafka 选型说明）---
+	// --- Kafka 容器（apache/kafka 4.2 KRaft 单节点，见 startKafka 选型说明）---
 	brokers := startKafka(t)
 
 	// --- 真实 MySQL：用户种子 + 改名事件经 service 同事务落 outbox ---
@@ -159,7 +164,8 @@ func TestIntegration_OutboxWorker_PublishesEvents(t *testing.T) {
 	serializer.SetTraceInjector(outbox.InjectTraceHeader)
 	workerCfg, err := outbox.NewWorkerConfig(
 		outbox.WithKafkaBrokers(brokers...),
-		outbox.WithKafkaVersion("3.6.0"), // 与 bitnami/kafka:3.6 broker 版本对齐，避免高版本协议协商失败
+		// 默认 KafkaVersion "4.2.0" 与 apache/kafka:4.2.0 broker 对齐，无需显式设置；
+		// sarama 协议协商向下兼容，低版本客户端连高版本 broker 亦安全。
 		outbox.WithTableName("outbox"),
 		outbox.WithPollInterval(200*time.Millisecond),
 	)
