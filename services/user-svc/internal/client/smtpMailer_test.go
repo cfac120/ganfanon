@@ -326,7 +326,7 @@ func TestSend_CancelDuringHello(t *testing.T) {
 	accepted := make(chan struct{}, 1)
 	host, port := startFakeSMTP(t, func(conn net.Conn) {
 		accepted <- struct{}{}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		var buf [1]byte
 		_, _ = conn.Read(buf[:]) // 不发 greeting，阻塞至客户端关闭连接
 	})

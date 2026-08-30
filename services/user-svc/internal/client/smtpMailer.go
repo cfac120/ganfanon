@@ -65,7 +65,7 @@ func (m *SMTPMailer) Send(ctx context.Context, to, code string) error {
 	}
 	// 兜底关闭：StartTLS 失败路径 net/smtp 不关连接（AUTH 失败它自关、sendCode 有
 	// 自己的 defer，双关均无害），保证任何前置阶段失败都不泄漏。
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	if ok, _ := c.Extension("STARTTLS"); ok {
 		if err := c.StartTLS(&tls.Config{ServerName: m.host}); err != nil {
@@ -106,7 +106,7 @@ func cancelOrErr(ctx context.Context, err error) error {
 // DATA 必须自带完整头部（From/To/Subject/MIME）：裸正文邮件会被多数
 // 收件方判为格式异常或直接进垃圾箱，OTP 时效性不允许依赖对端宽容。
 func sendCode(client *smtp.Client, from, to, code string) error {
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.Mail(from); err != nil {
 		return fmt.Errorf("smtp mail from: %w", err)

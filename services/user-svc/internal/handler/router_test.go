@@ -52,12 +52,12 @@ func TestHealth(t *testing.T) {
 func TestReady_RouterWiringFailingMySQL(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectPing().WillReturnError(errors.New("mysql down"))
 
 	m := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
-	defer rdb.Close()
+	defer func() { _ = rdb.Close() }()
 
 	engine := handler.NewRouter(handler.Deps{
 		TracerProvider: trace.NewTracerProvider(),
