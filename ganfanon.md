@@ -1,11 +1,11 @@
 # 陶瓷餐具外贸管理系统 — 初步方案
 
 > **项目代号：** CeramicTrade  
-> **文档版本：** v3.0  
-> **日期：** 2026-06-10  
+> **文档版本：** v4.6  
+> **日期：** 2026-09-10  
 > **定位：** 贴近生产实际的微服务全栈练习项目  
-
-> **关联文档：** `CLAUDE.md`（AI 工作上下文摘要），`docs/adr/001-architecture-decisions.md`（架构决策记录），`docs/adr/002-technical-decisions.md`（技术决策记录）。本方案反映最终决定，ADR 记录决策理由和否决过的替代方案。  
+> **关联文档：** `CLAUDE.md`（历史 ADR 001 / 002 已删除，本文只保留规范性结论）  
+> **粒度定位：** 本文为**纲领性 / 原则性方案**，只定口径与边界；实现步骤与可执行约束下沉到 `docs/superpowers/requirements.md`（后端）与 `requirements-frontend.md`（前端）。
 
 ---
 
@@ -26,7 +26,7 @@
   - [三、业务流程（按角色视角）](#三业务流程按角色视角)
     - [3.1 客户注册 \& 销售绑定](#31-客户注册--销售绑定)
     - [3.2 客户下单流程（含在线询盘 + 合同签章）](#32-客户下单流程含在线询盘--合同签章)
-    - [3.3 采购寻源竞价流程（核心新增）](#33-采购寻源竞价流程核心新增)
+    - [3.3 采购寻源竞价流程](#33-采购寻源竞价流程)
     - [3.4 生产 \& 质检流程](#34-生产--质检流程)
     - [3.5 出货流程（产地装箱，工厂直发）](#35-出货流程产地装箱工厂直发)
     - [3.6 收货 \& 完结](#36-收货--完结)
@@ -35,52 +35,53 @@
     - [转换类型汇总](#转换类型汇总)
     - [支付状态叠加](#支付状态叠加)
   - [五、在线签章 \& 模拟 CA 流程 \& 模拟支付流程](#五在线签章--模拟-ca-流程--模拟支付流程)
-    - [5.1 密钥生成与证书签发（客户注册时）](#51-密钥生成与证书签发客户注册时)
+    - [5.1 密钥生成与证书签发](#51-密钥生成与证书签发)
     - [5.2 签章流程](#52-签章流程)
-    - [5.3 证书吊销与历史签名](#53-证书吊销与历史签名)
-    - [5.4 模拟支付接口定义](#54-模拟支付接口定义)
+    - [5.3 证书吊销与验签判定](#53-证书吊销与验签判定)
+    - [5.4 模拟支付网关](#54-模拟支付网关)
   - [六、在线询盘（客户 - 销售 WebSocket 通信）](#六在线询盘客户---销售-websocket-通信)
     - [6.1 连接认证](#61-连接认证)
     - [6.2 消息路由](#62-消息路由)
     - [6.3 多副本路由](#63-多副本路由)
+    - [6.4 持久层：先落库再推送与离线补投](#64-持久层先落库再推送与离线补投)
   - [七、关键事件 \& 通知矩阵](#七关键事件--通知矩阵)
+    - [通知矩阵（19 条）](#通知矩阵19-条)
     - [服务间事件（非通知类）](#服务间事件非通知类)
   - [八、前端页面规划](#八前端页面规划)
-    - [8.1 客户 Web（客户用）— 完整产品形态](#81-客户-web客户用-完整产品形态)
-    - [8.2 管理后台 Web（内部用）— 功能优先](#82-管理后台-web内部用-功能优先)
-    - [8.3 供应商 Web Portal（供应商用）— 功能优先，简洁清晰 🆕](#83-供应商-web-portal供应商用-功能优先简洁清晰-)
+    - [8.1 客户 Web（完整产品形态）](#81-客户-web完整产品形态)
+    - [8.2 管理后台 Web（功能优先）](#82-管理后台-web功能优先)
+    - [8.3 供应商 Web Portal（功能优先）](#83-供应商-web-portal功能优先)
   - [九、项目结构（Monorepo）](#九项目结构monorepo)
-  - [十、MVP 范围 \& 后续规划](#十mvp-范围--后续规划)
-    - [10.1 MVP（第一期）](#101-mvp第一期)
-    - [10.2 二期（后续扩展）](#102-二期后续扩展)
   - [十一、分布式事务与最终一致性](#十一分布式事务与最终一致性)
     - [11.1 策略概述](#111-策略概述)
     - [11.2 核心模式](#112-核心模式)
-    - [11.3 支付幂等性](#113-支付幂等性)
+    - [11.3 幂等性（订单创建与支付）](#113-幂等性订单创建与支付)
     - [11.4 gRPC 调用弹性](#114-grpc-调用弹性)
     - [11.5 Kafka 消费端错误处理与幂等](#115-kafka-消费端错误处理与幂等)
   - [十二、跨服务数据查询策略](#十二跨服务数据查询策略)
     - [12.1 原则](#121-原则)
     - [12.2 按场景选择](#122-按场景选择)
-    - [12.3 冗余字段同步示例](#123-冗余字段同步示例)
+    - [12.3 冗余字段同步口径](#123-冗余字段同步口径)
   - [十三、补充设计规范](#十三补充设计规范)
     - [13.1 健康检查](#131-健康检查)
     - [13.2 统一错误响应格式](#132-统一错误响应格式)
     - [13.3 测试策略](#133-测试策略)
     - [13.4 API 版本管理](#134-api-版本管理)
-    - [13.5 JWT Token 管理](#135-jwt-token-管理)
-    - [13.6 输入校验与安全](#136-输入校验与安全)
+    - [13.5 口令与 JWT](#135-口令与-jwt)
+    - [13.6 输入校验与上传安全](#136-输入校验与上传安全)
     - [13.7 Go Workspace](#137-go-workspace)
     - [13.8 基础设施部署策略](#138-基础设施部署策略)
-    - [13.9 本地开发配置策略](#139-本地开发配置策略)
+    - [13.9 配置与环境变量](#139-配置与环境变量)
     - [13.10 数据库迁移编排](#1310-数据库迁移编排)
     - [13.11 API 文档](#1311-api-文档)
     - [13.12 全局审计日志规范](#1312-全局审计日志规范)
     - [13.13 媒体存储策略](#1313-媒体存储策略)
     - [13.14 数据库访问层](#1314-数据库访问层)
-    - [13.15 Redis Key 命名规范](#1315-redis-key-命名规范)
-    - [13.16 CORS 配置](#1316-cors-配置)
-  - [十四、附录：架构审查决议记录](#十四附录架构审查决议记录)
+    - [13.15 Redis 使用规范](#1315-redis-使用规范)
+    - [13.16 CORS 与 CSP](#1316-cors-与-csp)
+    - [13.17 安全基线](#1317-安全基线)
+    - [13.18 指标与告警](#1318-指标与告警)
+    - [13.19 优雅停机与 HTTP 服务器硬化](#1319-优雅停机与-http-服务器硬化)
 
 ---
 
@@ -88,11 +89,11 @@
 
 ### 1.1 项目背景
 
-本项目是一个面向陶瓷餐具外贸企业的综合业务管理系统。企业采用内部驱动的产品设计模式，设计团队根据市场分析和各地区饮食文化审美定期提交设计稿，经内部评审后打样入库。所有产品由外部供应商生产——不同于指定供应商，每个订单需向多家供应商询价竞价，择优选定。公司派驻场监造人员负责进度跟踪和质量检查。
+面向陶瓷餐具外贸企业的综合业务管理系统。企业采用内部驱动的产品设计模式：设计团队根据市场分析与各地区饮食文化审美定期提交设计稿，经内部评审后打样入库。所有产品由外部供应商生产——每个订单需向多家供应商询价竞价，择优选定；公司派驻场监造人员负责进度跟踪与质量检查。
 
 ### 1.2 项目目标
 
-核心目标：完整练习 §1.3 所列技术栈的微服务全栈开发能力。
+完整练习 §1.3 所列技术栈的微服务全栈开发能力。
 
 ### 1.3 主要技术栈
 
@@ -100,13 +101,13 @@
 |------|----------|
 | 后端语言 | Go |
 | Web 框架 | Gin |
-| 服务间通信 | gRPC + Protobuf |
+| 服务间通信 | gRPC + Protobuf（buf 管理） |
 | 消息队列 | Kafka |
-| 主数据库 | MySQL（每服务独立 Database） |
+| 主数据库 | MySQL（每服务独立 Database，共 6 个） |
 | 缓存 | Redis |
 | 日志存储 | Elasticsearch |
 | 消息存储 | MongoDB（notify-svc 专用） |
-| 对象存储 | MinIO（MVP，S3 兼容）→ 阿里云 OSS / AWS S3（二期） |
+| 对象存储 | RustFS（自建单节点，S3 兼容子集） |
 | 日志框架 | zap |
 | 配置管理 | viper |
 | DB 迁移 | golang-migrate |
@@ -117,66 +118,62 @@
 | 编排 | k3s + Helm Charts（云部署） |
 | CI/CD | GitHub Actions |
 | GitOps | ArgoCD |
-| API 网关 | Gin 自建 Gateway（JWT 鉴权 + 路由转发 + 限流 + Dashboard 聚合 + 审计日志查询代理 + SSR 模板渲染） |
-| 前端 MVP — 客户 Web | Go 模板 SSR + HTMX + Alpine.js + Tailwind CSS（完整产品形态，功能 + 视觉 + 美观） |
-| 前端 MVP — 管理后台 | Go 模板 SSR + HTMX + Alpine.js + Tailwind CSS（功能优先，简洁清晰） |
-| 前端 MVP — 供应商 Web | Go 模板 SSR + HTMX + Alpine.js + Tailwind CSS（功能优先） |
-| 前端后期 | Flutter（管理后台 + 供应商端：移动端 iOS/Android + Windows 桌面端，未来可扩展鸿蒙。Web 版保留作为备用） |
+| API 网关 | Gin 自建 Gateway（JWT 验签 + 路由转发 + 限流 + Dashboard 聚合 + 审计日志查询代理 + SSR 模板渲染） |
+| 前端 MVP（三端） | Go 模板 SSR + HTMX + Alpine.js + Tailwind CSS |
+| 前端后期 | Flutter（管理后台 + 供应商端：iOS / Android / Windows，可扩展鸿蒙；Web 版保留备用） |
 
-> **前端策略（§8.1 前言）：** 三个 Web 端均采用 **Go 模板服务端渲染（SSR）**，HTMX 处理局部刷新替代全页跳转，Alpine.js 处理纯客户端 UI 状态（弹窗、下拉、Tab），Tailwind CSS 统一样式。**CDN 引入，零构建步骤，无 npm/webpack。** 后期 Flutter 客户端对接同一套后端 gRPC/REST API，Gateway 对 Web 返回 HTML、对 Flutter 返回 JSON，服务层无需改动。**WebSocket 客户端和 Web Crypto API 签章需要手写原生 JS，不属于 HTMX/Alpine.js 覆盖范围。**
+**前端策略：** 三个 Web 端（客户 Web = 完整产品形态；管理后台、供应商 Portal = 功能优先）均为 Gateway Go 模板 SSR。HTMX 负责"请求服务器 → 替换页面区域"的局部交互（`hx-boost` 实现无刷新导航），Alpine.js 负责纯客户端 UI 状态（弹窗、下拉、Tab），Tailwind CSS 统一样式。vendor 脚本**自托管**：HTMX、Alpine.js（CSP 构建）、Tailwind 3.4.16 预编译 CSS 产物、jsPDF **四个**文件本体存放于 `web/vendor/`，**四者均锁定确切版本**（Tailwind 3.4.16 预编译产物；HTMX / Alpine.js / jsPDF 版本以 `web/vendor/` 提交的文件本体为准，升级须显式替换文件并复核兼容性），随 gateway 二进制 `embed`，对外路径 `/static/vendor/*`；**运行期零构建**（Tailwind 为开发期一次性 CLI 预编译、产物随仓库提交，实现口径见需求 FW1），**无 npm / webpack，无任何第三方 CDN 依赖**（CSP `script-src` 不引入任何外部源——仅 `'self'` 与已登记接受项 `'unsafe-inline'`，§13.16 / 需求 GC49）。WebSocket 客户端与 Web Crypto API 签章为手写原生 JS，不在 HTMX / Alpine.js 覆盖范围内（浏览器端 PDF 渲染与签名可视化依赖 jsPDF，故其一并纳入 vendor 自托管）。后期 Flutter 客户端对接同一套后端 API：gateway 对 Web 返回 HTML、对 Flutter 返回 JSON，服务层无需改动。
+
+**Tailwind 边界：** 采用 **Tailwind CLI 一次性预编译**产出 `web/vendor/tailwind.css` 并提交（**禁止运行时 JIT / Play CDN**——Play CDN 脚本为运行时 JIT、全量 CSS 无 tree-shaking，且与 CSP `script-src` 收紧目标冲突，实现口径见需求 FW1）。禁止引用无版本号的 `cdn.tailwindcss.com`。**版本选择：** 知悉 Tailwind v4 已发布（转向 CSS-first 构建链），本项目零构建策略下**主动停留 v3 + 预编译产物（3.4.16）**，属知悉后的主动取舍而非疏漏；若后续引入完整构建链再评估升级 v4。
 
 ### 1.4 开发 & 部署流程
 
-以下为 CeramicTrade 完整的端到端开发与部署流程概览，端口分配见 §2.2，详细技术规范见 §十三。
-
 **1. 本地开发**
 
-Windows 物理机 → WSL2 (Ubuntu) + VS Code Remote-WSL。`docker compose up` 启动全部依赖（MySQL/Redis/Kafka/MongoDB/MinIO/Filebeat/Elasticsearch/Jaeger/Prometheus/Grafana），服务以 Docker Compose 联调。各服务通过 viper 读取仓库根目录 `.env` 共享环境变量。
+Windows 物理机 → WSL2 (Ubuntu) + VS Code Remote-WSL。`docker compose up` 启动全部依赖（MySQL / Redis / Kafka / MongoDB / RustFS / Mailpit（SMTP 邮件捕获，1025 收信 / 8025 Web 界面） / Filebeat / Elasticsearch / Jaeger / Prometheus / Grafana），服务以 Docker Compose 联调。各服务通过 viper 读取仓库根目录 `.env`。
 
 **2. CI 流水线（GitHub Actions）**
 
-代码 push → GitHub 私有仓库（Monorepo）→ CI 触发流水线：`golangci-lint` + proto lint → 单元测试（`go test`）→ 集成测试（`testcontainers-go`，真实 DB/Kafka/Redis）→ 多阶段构建 Docker 镜像 → 推送 GitHub Container Registry（`ghcr.io/ceramic-trade/<service>`）。
+代码 push → GitHub 私有仓库（Monorepo）→ `golangci-lint` + proto lint → 单元测试（`go test`）→ 集成测试（`testcontainers-go`，真实 DB / Kafka / Redis）→ 多阶段构建 Docker 镜像 → 推送 GHCR（`ghcr.io/cfac120/<service>`）。
 
 **3. CD 流水线（ArgoCD GitOps）**
 
-ArgoCD 监控 Helm Chart 目录变更，自动同步到 k3s 集群。目标状态声明在 Git 仓库 `helm/` 目录，集群实际状态持续向 Git 收敛，手动 `kubectl` 操作会被 ArgoCD 回退。
+ArgoCD 监控 `helm/` 目录变更并自动同步到 k3s。集群实际状态持续向 Git 收敛，手动 `kubectl` 操作会被回退。
 
-**4. K8s 基础设施**
+**4. K8s 基础设施与入口**
 
-MySQL / Redis / Kafka / MongoDB / MinIO / Elasticsearch 以 **StatefulSet** 部署在 k3s 内，Jaeger / Prometheus / Grafana 以 **Deployment** 部署，Filebeat 以 **DaemonSet** 部署。微服务以 **Deployment** 部署。Gateway 以 NodePort/LoadBalancer 暴露 HTTP 入口。详见 §13.8。
+MySQL / Redis / Kafka / MongoDB / RustFS / Elasticsearch 以 **StatefulSet** 部署，Jaeger / Prometheus / Grafana 以 **Deployment** 部署，Filebeat 以 **DaemonSet** 部署，微服务以 **Deployment** 部署。对外入口由 **Ingress** 承担（TLS 终止），gateway 不直接暴露、不配置 TLS（详见 §13.17）。
 
 **5. Helm Chart 部署结构**
 
-单 Helm Chart（`helm/ceramic-trade/`），`values.yaml` 按环境拆分（dev / staging / prod）。K8s 命名空间按环境划分（`dev` / `staging` / `prod`），每个环境内所有服务部署在同一命名空间，通过 Service name + port 互相发现。Secret / ConfigMap 按环境各维护一份。每个微服务对应一个子模板（Deployment + Service + ConfigMap），共享基础设施模板（MySQL / Redis / Kafka / MongoDB / MinIO / Elasticsearch StatefulSet + Jaeger / Prometheus / Grafana Deployment + Filebeat DaemonSet）。
+单 Chart（`helm/ceramic-trade/`），`values.yaml` 按环境拆分（dev / staging / prod）。命名空间按环境划分（`dev` / `staging` / `prod`），同一环境内所有服务在同一命名空间，通过 Service name + port 互相发现。Secret / ConfigMap 每环境一份、**每服务一个 Secret**（§13.9）。
 
 **6. 迁移编排**
 
-Helm hook（post-install / pre-upgrade Job）+ init container 按依赖顺序执行 `golang-migrate up`。采用 post-install 是因为 pre-install 阶段基础设施（MySQL）尚未创建、无库可连；init container 轮询 MySQL 端口就绪后执行，批间按 hook-weight 串行。完整顺序见 §13.10。
+Helm hook（post-install / pre-upgrade Job）执行 `golang-migrate up`；业务 Pod 的 init container 轮询 MySQL 端口与 `schema_migrations` 版本就绪后启动业务容器。完整顺序与兼容性约束见 §13.10。
 
 **7. 配置管理**
 
-本地开发：仓库根目录 `.env` → `docker-compose env_file` → `viper.AutomaticEnv()`。K8s：Secret / ConfigMap 每命名空间复制，`envFrom` 注入 Pod。详见 §13.9。
+本地：仓库根目录 `.env` → `docker-compose env_file` → `viper.AutomaticEnv()`。K8s：Secret / ConfigMap 按命名空间复制，`envFrom` 注入。详见 §13.9。
 
 **8. 可观测性栈**
 
-- **日志**：zap 结构化日志 → Filebeat → Elasticsearch。
-- **指标**：Prometheus 抓取各服务 `/metrics` 端点 → Grafana 可视化面板。
-- **链路追踪**：OpenTelemetry SDK 内嵌（gRPC + HTTP + Kafka 传播）→ Jaeger Collector。
-
-完整流程总览：
+- **日志**：zap 结构化日志 → Filebeat → Elasticsearch（应用日志 7 天、审计日志 365 天，§13.12）
+- **指标**：Prometheus 抓取各服务 `/metrics` → Grafana（指标清单见 §13.18）
+- **链路追踪**：OpenTelemetry SDK（gRPC + HTTP + Kafka 传播）→ Jaeger Collector
 
 ```
-Windows(WSL2+VS Code) → docker compose up( infra+服务, .env注入, migrate up；详见 §13.10 )
+Windows(WSL2+VS Code) → docker compose up( infra+服务, .env 注入, migrate up )
     │
     ▼ git push
 GitHub Actions: lint → test(unit+integration) → docker build → push GHCR
     │
     ▼
-ArgoCD: 监控 helm/ → 自动同步 k3s → Helm hooks(Job→migrate up, init container按序+探活)
+ArgoCD: 监控 helm/ → 自动同步 k3s → Helm hooks(Job→migrate up；Pod init container 探活 MySQL + 迁移版本)
     │
     ▼
-k3s 集群: StatefulSet(MySQL/Redis/Kafka/MongoDB/MinIO/ES) + Deployment(11 微服务 + Jaeger/Prometheus/Grafana) + DaemonSet(Filebeat)
-          + Secret/ConfigMap(每 ns) + Velero 备份
+k3s 集群: StatefulSet(MySQL/Redis/Kafka/MongoDB/RustFS/ES) + Deployment(8 微服务 + Jaeger/Prometheus/Grafana)
+          + DaemonSet(Filebeat) + Ingress(TLS) + Secret/ConfigMap(每 ns 每服务) + Velero 备份
     │
     ▼
 可观测性: Prometheus → Grafana | OpenTelemetry → Jaeger | Filebeat → ES
@@ -188,563 +185,665 @@ k3s 集群: StatefulSet(MySQL/Redis/Kafka/MongoDB/MinIO/ES) + Deployment(11 微�
 
 ### 2.1 核心业务角色
 
+角色共 6 个（`pkg/jwtx/roles.go` 常量与之一致）。
+
 | 角色 | 说明 | 系统权限 |
 |------|------|----------|
-| 客户 | 海外买家，注册时绑定销售，浏览产品、下单、支付、签章、评价 | 查看产品、管理自己订单、在线客服、评价 |
-| 销售 | 对接客户，处理询盘、在线客服、报价、有限调价 | 订单管理、有限调价（≤10%）、与绑定客户在线聊天 |
-| 跟单员 | 订单确认后全程协调，采购寻源、选定供应商 | 订单状态推进、采购竞价管理、提单录入 |
-| 驻场监造 | 在供应商工厂跟踪进度、质检 | 进度更新、质检报告 |
-| 管理 | 运营管理人员 | 产品管理、供应商管理、优惠券管理、评价审核、客户管理 |
-| 高级管理 | 公司管理层 | 全部权限、调价审批、竞价审批、Dashboard、用户管理、审计日志 |
-| 供应商 | 外部生产工厂，参与竞价抢单 | 接收采购需求、报价、查看通知/记录 |
+| 客户 | 海外买家，注册时绑定销售 | 浏览产品、下单、支付、在线签章、**在线询盘**（售前与售后统一联系绑定销售）、管理自己的订单 |
+| 销售 | 对接客户，处理在线询盘（售前 + 售后）；订单全程跟踪（状态推进、出运登记）；手动发放优惠券给绑定客户 | 订单管理、手动发券（限管理员维护的模板）、与绑定客户在线询盘、采购竞价**只读**、出运登记（含提单生成） |
+| 驻场监造 | 在供应商工厂跟踪进度、质检 | 生产进度更新、质检结果录入 |
+| 管理 | 运营管理人员 | 产品管理、供应商管理（含能力标签维护）、优惠券模板管理、客户管理 |
+| 高级管理 | 公司管理层 | **含管理的全部权限**，另有：**竞价选定供应商**、Dashboard、用户管理、审计日志查询、待人工处理 |
+| 供应商 | 外部生产工厂，参与竞价抢单 | 接收采购需求、报价、查看通知与记录（**账号为公开自助注册 + 管理审核**：注册流程与客户一致，落待审核态，审核通过后方可登录；能力标签仍由管理员维护，注册不采集） |
 
-
+**唯一的权限包含关系：`senior_admin ⊇ admin`**（高级管理天然拥有管理的全部端点权限；端点声明只写 `admin` 时隐含放行 `senior_admin`，实现口径见需求 GC54）。其余 5 个角色**两两互不包含**，一律按端点显式声明。
 
 ### 2.2 各服务职责明细
 
+服务共 **8 个**：gateway、user-svc、product-svc、order-svc、sourcing-svc、payment-svc、ca-svc、notify-svc。其中 payment-svc 与 ca-svc 为**纯 gRPC 服务**（无 REST 端点）；notify-svc 使用 MongoDB；gateway 无数据库；其余 6 个服务各持一个 MySQL 库。**优惠券为 product-svc 内部模块**：优惠券表落 `product_db`，`CouponService` 与 `ProductService` 同进程同库。
+
 | 服务 | 职责 | 对外 API | 内部通信 |
 |------|------|----------|----------|
-| **gateway** | JWT 鉴权、路由转发、限流、**Dashboard 聚合**（errgroup 并行 gRPC 调用）、审计日志查询（代理 Elasticsearch）、**Web SSR 模板渲染**（Go 模板 + HTMX partial 响应） | REST（唯一 HTTP 入口） | gRPC（调 order/user/product/payment/sourcing-svc 聚合 Dashboard 统计） |
-| **user-svc** | 用户/员工/供应商 CRUD、登录注册、区域管理、RBAC 角色权限、**销售自动分配引擎**、**供应商能力标签（权威数据源，管理员后台维护）** | REST | gRPC（供其他服务查用户，调 ca-svc 签发/吊销证书）、Kafka（发布用户名称/供应商标签变更事件 → order-svc/sourcing-svc 冗余字段同步） |
-| **product-svc** | 产品 CRUD、分类管理、区域定价、图片视频媒体、搜索 | REST | gRPC（供 order-svc 查产品/价格）、Kafka（发布产品变更事件 → order-svc 冗余字段同步） |
-| **order-svc** | 询盘/报价（含调价+审批）、下单、12 状态订单状态机、进度追踪、提单录入（内部 package 划分：inquiry/approval/order/fulfillment/event） | REST | gRPC（同步调 payment/contract/coupon 含超时+熔断，调 product-svc 查价格）、Kafka（与 sourcing-svc/coupon-svc 异步通信；发布订单事件 → sourcing-svc/coupon-svc/review-svc/notify-svc） |
-| **contract-svc** 🆕 | 合同模板渲染（HTML）、签章协调（调 ca-svc 验签）、签名数据存储、合同状态管理。PDF 渲染与签名可视化由浏览器端完成 | REST | gRPC（供 order-svc 调用，调 ca-svc）、Kafka（发布合同事件 → notify-svc） |
-| **sourcing-svc** 🆕 | 采购寻源发布、供应商匹配（基于本地冗余的供应商能力标签副本，user-svc 为权威数据源；L1 材质 code 精确匹配 + 质量等级 ≥ 订单要求）、报价收集与排序、竞价审批、供应商选定。拥有独立的竞价生命周期状态机。消费 user-svc 事件同步供应商标签副本 | REST | Kafka（与 order-svc 异步通信：消费 order.confirmed 启动寻源、order.cancelled 中止竞价，发布 sourcing.review.started / sourcing.supplier.selected 驱动订单状态推进；发布采购需求推送、报价截止提醒等通知事件 → notify-svc；消费 user-svc 供应商标签变更事件同步本地副本） |
-| **payment-svc** | 模拟支付（定金 + 尾款）、交易记录、退款。不直接面对客户端，所有支付操作由 order-svc 编排后通过 gRPC 调用 | — | gRPC（供 order-svc 调用）、Kafka（发布支付事件） |
-| **ca-svc** | 模拟 CA 证书签发、签名验证、证书吊销。不直接面对客户端，所有证书操作由上游服务通过 gRPC 编排。证书数据（cert_id + public_key + CRL）持久化在 ca-svc MySQL，Redis 为热缓存 | — | gRPC（供 user-svc 签发/吊销证书、contract-svc 签章验证）。吊销状态在 MySQL + Redis CRL 中维护，每次 VerifySignature 调用时实时检查，不通过 Kafka 发布 |
-| **coupon-svc** | 优惠券 CRUD、定时发放（节日/黑五）、行为触发发放、下单核销验证 | REST | gRPC（供 order-svc 同步核验/核销）、Kafka（消费订单事件 + 发布到期提醒/新券发放/核销事件） |
-| **review-svc** | 评价 CRUD（图文+评分）、后台审核、问答。消费 order.completed 事件记录"已购"资格，客户提交评价时本地查表验证 | REST | Kafka（消费 order.completed；发布评价创建/审核结果事件 → notify-svc） |
-| **notify-svc** | WebSocket 双向实时推送（独立管理连接）、邮件发送（含提单附件）、站内消息 | REST + WebSocket | Kafka（消费所有事件） |
+| **gateway** | JWT 验签、限流、路由转发、SSR 模板渲染（Go 模板 + HTMX partial）、Dashboard 聚合（errgroup 并行）、审计日志查询（代理 Elasticsearch）、模拟收银台页渲染。**剥离并覆盖入站请求中客户端自带的全部 `X-User-*` 头**（§13.17） | REST（唯一业务 HTTP 入口） | gRPC（Dashboard 聚合：调 order / user / product / payment / sourcing-svc，部分降级）+ REST（SSR 页面数据：`httputil.ReverseProxy` 反向代理到后端服务） |
+| **user-svc** | 用户 / 员工 CRUD、**供应商注册审核与主数据维护**（无代建账号）、登录注册（邮箱 OTP）、区域管理、RBAC、销售自动分配引擎、供应商能力标签（**权威数据源**，管理员维护）、证书管理入口（包装 ca-svc gRPC） | REST | gRPC（供其他服务查用户；调 ca-svc 签发 / 吊销证书）、Kafka（发布 `user.name.changed`【无消费方，审计账】、`user.supplier_tag.changed` 与 `user.supplier.changed` → sourcing-svc 同步副本；发布 `user.supplier_registration.submitted`（#31）与 `user.supplier_review.completed`（#32）→ notify-svc） |
+| **product-svc** | 产品 CRUD、分类管理（两级品类树）、区域定价、图片媒体（无视频）、搜索；**优惠券模块**（模板 CRUD（管理员维护，折扣率与配额即治理边界）、定时发放、行为触发发放、销售定向手动发放、下单核验与支付成功后核销） | REST | gRPC（供 order-svc 查产品与实时价格、核验 / 核销 / 回滚优惠券；调 user-svc——`GetUser` 销售定向发券归属校验 / `ListUserIDsByRole` 全量发券客户清单，均只读〔需求 PR15 / PR14③〕）、Kafka（消费 `order.completed`【行为发券】；直接发布 `coupon-events` 到期提醒 / 新券发放 → notify-svc，不入 Outbox）、Redis（`coupon:idem:*` 核销幂等结果 + `coupon:lock:*` 核销并发互斥 + `lock:cron-leader-product` 定时发放 leader + `upload:presign*` 预签名限流〔GC29a〕） |
+| **order-svc** | 下单（确认订单即创建 `PENDING`，**无草稿态**）、10 状态订单状态机、进度追踪、出运登记、Saga 编排与补偿、卡单扫描。内部 package：`order` / `fulfillment` / `event`（无 `inquiry`：询盘为 notify-svc 会话，订单侧无业务对象） | REST | gRPC（同步调 user-svc〔下单取绑定 sales_id〕、payment-svc、ca-svc、product-svc〔价格复核 + 优惠券核验 / 核销 / 回滚〕）、Kafka（消费 `sourcing-events`、`payment-events`；发布 `order-events` → sourcing-svc / product-svc（行为发券）/ notify-svc） |
+| **sourcing-svc** | 采购寻源（由 `order.confirmed` **自动生成寻源单**，无手动发布端点）、供应商匹配（基于本地供应商标签副本）、报价收集与排序、供应商选定（高级管理操作）。持有独立的竞价生命周期状态机 | REST | Kafka（消费 `order.confirmed` / `order.cancelled` / `user-events`；发布 `sourcing.review.started`、`sourcing.supplier.selected`、`sourcing.cancelled` 等 → order-svc 与 notify-svc）。**无同步 gRPC 依赖** |
+| **payment-svc** | 模拟第三方支付网关（以支付宝为模板）：`CreatePayment` / `ConfirmPay` / `QueryPayment` / `ClosePayment` / `Refund` / `GetPaymentStats`。收银台页面由 gateway SSR 渲染。**同步返回值只表示"受理"，付款结果以 Kafka `payment-events` 异步通知** | — | gRPC（供 order-svc 调用；gateway 调 `GetPaymentStats` 聚合 Dashboard）、Kafka（直接发布 `payment.succeeded` / `payment.closed` / `payment.refunded` → order-svc 消费） |
+| **ca-svc** | **签名域服务**，两个内部模块：① **CA 模块**——证书签发、签名验证、吊销（`cert_id` / `public_key` / CRL 持久化在 ca-svc MySQL，Redis 仅承载 CRL 集合）；② **合同模块**——合同 HTML 渲染、签章协调（验签为同进程本地调用）、签名数据存储、合同状态管理。PDF 渲染与签名可视化由浏览器端完成 | — | gRPC（供 user-svc 签发 / 吊销证书、供 order-svc 合同渲染 / 签章 / 作废；**合同状态查询不在消费热路径上**——"是否已签"由 order-svc 本地 `contract_signed_at` 判定，§5.2）。**不接 Kafka**——合同生成是客户下单同步编排内的一环，客户当场签章，无需异步通知；吊销状态在 MySQL + Redis CRL 中维护，每次验签实时检查 |
+| **notify-svc** | 在线询盘 IM（WebSocket 双向通信 + 聊天记录持久化）、站内消息 inbox（全量通知的事实源）、邮件发送（含提单附件） | REST + WebSocket | Kafka（消费 `order-events` / `sourcing-events` / `coupon-events`【product-svc 发布】/ `user-events`【**仅 #31 / #32 两条供应商审核通知**，其余 user 事件不消费】四个 topic；**不消费** `payment-events`）、gRPC（调 user-svc：`GetUser` 查 `sales_id`、`ListUserIDsByRole` 按角色解析 `target_roles`、`ListUsersByIDs` 按 `target_user_ids` 批量取邮箱 / 姓名 / 语言偏好用于邮件投递与 inbox 渲染） |
 
-> **Gateway 路由转发机制：** gateway 使用 `httputil.ReverseProxy` 将 HTTP 请求反向代理到后端服务。服务地址通过环境变量注入（如 `USER_SVC_ADDR=user-svc:8081`），路由表在代码中集中定义（URL 前缀 → 后端服务映射）。gateway 不处理服务发现——Docker Compose 环境下依赖 DNS 解析，K8s 环境下依赖 Service name。
+**Gateway 路由转发：** 使用 `httputil.ReverseProxy` 反向代理到后端服务；服务地址由环境变量注入（如 `USER_SVC_ADDR=user-svc:8081`），路由表在代码中集中定义（URL 前缀 → 后端服务）。不做服务发现——Docker Compose 依赖 DNS，K8s 依赖 Service name。
 
-> notify-svc 使用 **MongoDB** 存储聊天记录、消息历史和站内消息（文档模型，灵活 schema）。migrations/ 目录保留用于 MongoDB 索引初始化脚本。
+**Dashboard 与 SSR 的数据取用口径：** 管理后台 Dashboard 走 **gRPC 聚合**（errgroup 并行，单服务失败降级显示）；SSR 页面数据走 **REST 反向代理**（含供应商 Portal Dashboard：并行调 sourcing-svc / order-svc REST，单服务失败显示"—"不阻塞页面）。
+
+**notify-svc 存储：** 使用 MongoDB，三类集合职责分离——① **聊天记录**（在线询盘会话消息，按 `conversation_id` + `seq` 有序，支撑历史漫游与 WS 重连离线补投）；② **会话元数据**（参与者、最后消息摘要、各方已读位点，支撑会话列表与会话维度未读数，§6.4）；③ **站内消息 inbox**（除在线询盘外 18 条通知的持久层，支撑消息中心分页与未读数）。`migrations/` 目录存放 MongoDB 索引初始化脚本。
+
+**通道分层原则：**
+
+| 通道 | 定位 | 覆盖范围 |
+|------|------|----------|
+| **站内消息 inbox** | **唯一事实源**，必须先落库再推送；推送失败不影响可达性 | 除在线询盘外的全部通知 |
+| **WebSocket** | 瞬时加速器，仅用于「接收方需立即行动或立即停止行动」的交互场景 | 在线询盘 IM（#1）+ 竞价域（#8 / #10 / #22 / #33） |
+| **邮件** | 离线强触达，用于需跨系统留痕或携带附件的通知 | #7 / #16 / #17 / #25 / #26 / #30 |
+| **轮询** | 未读数红点，30–60s 拉一次轻量 count 接口 | 全部站内消息 |
+
+在线询盘消息不进 inbox，其「未读」以会话维度独立计数（IM 语义）。
+
+**事件发布可靠性：** order-svc / user-svc / sourcing-svc 使用 `pkg/outbox`（本地事务内写 outbox 表，worker 投递 Kafka）；payment-svc / product-svc **直接发布**（不入 Outbox）——payment-svc 发布支付结果（order-svc 以查单兜底推进，§5.4），product-svc 仅发布优惠券通知事件（`coupon-events`），丢失不影响数据一致性（核销结果以 `product_db` 核销表唯一索引为准）。**ca-svc 不发布任何事件**，不接 Kafka。
 
 #### 端口分配
 
-Docker Compose 本地联调环境下，各服务统一使用 `0.0.0.0:{port}` 监听，端口分配如下：
+Docker Compose 本地联调下各服务监听 `0.0.0.0:{port}`：
 
 | 端口 | 服务 | 说明 |
 |------|------|------|
-| 8080 | gateway | HTTP 入口（鉴权 + 路由 + 限流 + Dashboard 聚合 + 审计日志代理 + SSR 渲染） |
-| 8081 | user-svc | 用户/认证/RBAC |
-| 8082 | product-svc | 产品/分类/定价 |
-| 8083 | order-svc | 订单/状态机/编排 |
-| 8084 | sourcing-svc | 采购寻源/竞价 |
-| 8085 | payment-svc | 支付/退款（仅 gRPC） |
-| 8086 | ca-svc | CA 证书/签名验证（仅 gRPC） |
-| 8087 | coupon-svc | 优惠券/核销 |
-| 8088 | review-svc | 评价/问答 |
-| 8089 | notify-svc | 通知/WebSocket |
-| 8090 | contract-svc | 合同/签章协调 |
+| 8080 | gateway | HTTP 入口（**无 gRPC server**，仅 gRPC 调用方） |
+| 8081 | user-svc | 用户 / 认证 / RBAC（REST + gRPC 同端口） |
+| 8082 | product-svc | 产品 / 分类 / 定价（REST + gRPC 同端口） |
+| 8083 | order-svc | 订单 / 状态机 / 编排（REST + gRPC 同端口） |
+| 8084 | sourcing-svc | 采购寻源 / 竞价（REST + gRPC 同端口） |
+| 8085 | payment-svc | 支付 / 退款（**纯 gRPC**，端口独占） |
+| 8086 | ca-svc | CA 证书 + 合同签章（**纯 gRPC**，端口独占） |
+| 8089 | notify-svc | 通知 / WebSocket（**无 gRPC server**，仅 gRPC 调用方） |
+| 9081 | user-svc | `METRICS_PORT`（仅 `/metrics`，= REST+gRPC 混合端口 8081 + 1000；混合端口不承载指标） |
+| 9085 | payment-svc | `METRICS_PORT`（仅 `/metrics`，= gRPC 端口 + 1000） |
+| 9086 | ca-svc | `METRICS_PORT`（仅 `/metrics`，= gRPC 端口 + 1000） |
 
-> 端口 8080-8090 按服务在 Prometheus `ceramic-services` job 中出现的顺序排列，容器内服务名即 DNS 可解析名称（Docker Compose 网络）。
+8087 / 8088 / 8090 为空缺端口，**不复用**；容器内服务名即 DNS 可解析名称。
+
+**双协议口径（统一，无例外）：** 提供 gRPC server 的服务共 **6 个**。其中 **user-svc / product-svc / order-svc / sourcing-svc 四个 REST 服务一律采用 REST 与 gRPC 同端口双协议**——同一 `:PORT` 上按 HTTP/2 + `Content-Type: application/grpc` 前缀分流（h2c），**不另开 gRPC 端口**；**payment-svc / ca-svc 为纯 gRPC 服务**，gRPC 独占 8085 / 8086，并另起 `METRICS_PORT` 暴露 `/metrics`（§13.1）；**user-svc 的混合端口不承载指标**，其 `/metrics` 亦走独立 `METRICS_PORT` :9081。**gateway 与 notify-svc 无 gRPC server**，只作 gRPC 调用方，不承担被调流量。分流实现、健康检查注册与放行规则见需求文档 GC1 / 各服务节 / DP1。
 
 ### 2.3 服务间通信关系图
 
-> **TLS 终止：** 所有外部请求的 TLS 终止在 K8s Ingress 层完成，Gateway 仅处理 HTTP 明文流量。Gateway 不配置 TLS 证书，不监听 443 端口。本地开发无 Ingress，浏览器直连 `http://localhost:8080`。
-
 ```
-外部请求（客户 Web / 管理后台 Web / 供应商 Web）
-        │
-        ▼
-┌─────────────────────┐
-│       gateway       │  HTTP（唯一入口，JWT 鉴权 + 路由转发 + 限流 + Dashboard 聚合 + 审计日志代理 + SSR 渲染(通过REST单调各service)）
-└──┬──┬──┬──┬──┬──┬──┬──┘
-   │  │  │  │  │  │  │  │  REST 透传
-   ▼  ▼  ▼  ▼  ▼  ▼  ▼  ▼
-┌────┐┌────┐┌────┐┌────┐┌────┐┌────┐┌────┐┌────┐
-│user││prod││ordr││cont││src ││cpn ││rev ││notif│
-│svc ││svc ││svc ││svc ││svc ││svc ││svc ││svc  │
-└──┬─┘└──┬─┘└─┬──┘└─┬───┘└─┬──┘└──┬─┘└──┬─┘└──┬──┘
-   │     │     │      │       │      │      │      │
+外部（客户 Web / 管理后台 Web / 供应商 Web / 浏览器直传对象存储）
+   │ HTTPS
+   ▼
+Ingress（TLS 终止）
+   ├── /              → gateway:8080
+   ├── /ws/chat       → notify-svc:8089（WebSocket）
+   └── s3.<domain>/   → rustfs:9000（预签名直传 / 公开读）
+   │
+   ▼
+gateway（唯一业务 HTTP 入口：JWT 验签 + 限流 + SSR 渲染 + 路由转发 + Dashboard 聚合 + 审计代理）
+   │
+   │ REST 反向代理（SSR 页面数据 / API 透传）
+   ▼
+┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐
+│ user │ │ prod │ │ order│ │ src  │ │notif │   REST 服务 5 个（product-svc 内含优惠券模块）
+│ svc  │ │ svc  │ │ svc  │ │ svc  │ │ svc  │
+└──────┘ └──────┘ └──────┘ └──────┘ └──────┘
 
-纯 gRPC 服务（不直接面对客户端，无 REST 端点）：
-              ┌────┐  ┌────┐
-              │pay │  │ca  │
-              │svc │  │svc │
-              └──┬─┘  └──┬─┘
-                 │       │
+纯 gRPC 服务 2 个（无 REST 端点，不面对客户端）：
+                  ┌──────────┐   ┌──────────┐
+                  │ payment  │   │    ca    │   ca-svc 内含 CA 模块 + 合同模块
+                  │   svc    │   │   svc    │
+                  └──────────┘   └──────────┘
 
-同步 gRPC 调用（阻塞，实时返回，用于必须立即确认的操作）：
+同步 gRPC 调用（阻塞，实时返回；调用方白名单见 §13.17）：
 
-  order-svc    ────►  payment-svc     支付定金/尾款
-  order-svc    ────►  contract-svc    合同生成与签章协调
-  order-svc    ────►  coupon-svc      优惠券核验与核销
-  order-svc    ────►  product-svc     查询产品信息与实时价格
-  contract-svc ────►  ca-svc          签名验证
-  user-svc     ────►  ca-svc          证书签发/吊销
-  notify-svc   ────►  user-svc        查询客户绑定的 sales_id（WebSocket 连接建立时）
+  order-svc    ────►  payment-svc     创建支付单 / 查单 / 关单 / 退款（付款结果异步通知）
+  order-svc    ────►  ca-svc          合同渲染 / 签章提交 / 验签 / 合同作废
+  order-svc    ────►  product-svc     查询产品信息与实时价格；优惠券核验 / 核销 / 回滚（CouponService 与 ProductService 同进程）
+  order-svc    ────►  user-svc        下单只读校验阶段查客户绑定 sales_id（GetUser，§3.2）
+  user-svc     ────►  ca-svc          证书签发 / 吊销
+  gateway      ────►  order/user/product/payment/sourcing-svc   Dashboard 聚合（errgroup 并行 + 部分降级）
+  notify-svc   ────►  user-svc        查 sales_id（WebSocket 建连时）、按角色解析 target_roles、批量取邮箱/姓名/语言（ListUsersByIDs，邮件投递与 inbox 渲染）
+  product-svc  ────►  user-svc        销售定向发券归属校验（GetUser）与全量发券客户清单（ListUserIDsByRole，均只读；B2B 客户量级为数百，需求 PR15 / PR14③）
 
-Gateway 聚合 gRPC（管理后台 Dashboard 跨服务数据，errgroup 并行调用，部分降级）。供应商 Portal Dashboard 不经过管理后台的 gRPC 聚合路径——供应商端由 Gateway SSR 渲染时 errgroup 并行调 sourcing-svc / order-svc REST 查询自身数据，单服务失败显示"—"不阻塞页面。SSR 模板渲染亦在 Gateway 内完成（web/ 模板目录编译嵌入二进制，Go 模板渲染 HTML 页面及 HTMX partial 片段）：
+异步 Kafka — 服务间事件流（各服务自行消费，不经 notify-svc 中转）：
 
-  gateway      ────►  order-svc       订单/销售额统计
-  gateway      ────►  user-svc        用户统计
-  gateway      ────►  product-svc     产品统计
-  gateway      ────►  payment-svc     支付统计
-  gateway      ────►  sourcing-svc    竞价统计
-
-异步 Kafka — 服务间事件流（服务各自消费 Kafka，不经过 notify-svc）：
-
-  order-svc    ════►  sourcing-svc    order.confirmed → 启动寻源
-  sourcing-svc ════►  order-svc       sourcing.* → 推进订单状态
-  product-svc  ════►  order-svc       产品名变更 → 冗余字段同步
-  user-svc     ════►  order-svc       客户名/销售名变更 → 冗余字段同步
-  user-svc     ════►  sourcing-svc    供应商标签变更 → 冗余字段同步
-  order-svc    ════►  coupon-svc      order.completed → 触发优惠券行为发放
+  order-svc    ════►  sourcing-svc    order.confirmed → 自动生成寻源单
   order-svc    ════►  sourcing-svc    order.cancelled → 中止竞价
-  order-svc    ════►  review-svc      order.completed → 记录已购资格
+  order-svc    ════►  product-svc     order.completed → 行为发券
+  sourcing-svc ════►  order-svc       sourcing.review.started / sourcing.supplier.selected → 推进订单状态
+  payment-svc  ════►  order-svc       payment.succeeded / payment.closed → 推进订单状态
+  user-svc     ════►  sourcing-svc    user.supplier.changed / user.supplier_tag.changed → 供应商副本同步
+  user-svc     ════►  （无消费方）     user.name.changed → 审计账（订单快照不回写，SE5）
+  user-svc     ════►  notify-svc      user.supplier_registration.submitted / user.supplier_review.completed → #31 / #32
 
-异步 Kafka — 通知事件流（notify-svc 消费后通过 WebSocket 推送给用户）：
+异步 Kafka — 通知事件流（notify-svc 消费后推送给用户）：
 
-  order-svc    ════►  notify-svc      订单事件 → WebSocket/邮件/站内消息
-  payment-svc  ════►  notify-svc      支付事件 → WebSocket/站内消息
-  contract-svc ════►  notify-svc      合同事件 → WebSocket/邮件
-  sourcing-svc ════►  notify-svc      寻源事件 → WebSocket/站内消息
-  review-svc   ════►  notify-svc      评价事件 → WebSocket/站内消息
-  coupon-svc   ════►  notify-svc      优惠券事件 → WebSocket/邮件/站内消息
-  user-svc     ════►  notify-svc      用户事件 → WebSocket/邮件/站内消息
+  order-svc    ════►  notify-svc      订单里程碑事件（#4 / #6 / #13 / #19 等）
+  sourcing-svc ════►  notify-svc      寻源与竞价事件（#7 / #8 / #10 / #22 / #33）
+  product-svc  ════►  notify-svc      优惠券事件（#25 / #26，coupon-events）
+  user-svc     ════►  notify-svc      供应商注册审核事件（#31 / #32，user-events）
 
-
-WebSocket 连接由 notify-svc 独立管理，不经过 gateway。notify-svc 是 Kafka consumer，
-消费各服务发布的事件后转换为面向用户的通知，而非服务间通信的中转站。
-
-**sourcing-svc 事件消费模式：** sourcing-svc 每个里程碑事件（报价截止、供应商选定）发布一条 Kafka 消息，order-svc 和 notify-svc 以不同 consumer group 各自消费——order-svc 用于推进状态机，notify-svc 用于推送用户通知。不是两次 publish，而是一次 publish + 两个 consumer group。
-
-**Kafka Topic 规划：** 采用按服务聚合策略，每个服务一个 topic，通过 `event_type` 字段区分事件类型：
-
-| Topic | 所属服务 | 分区策略 | 保留时间 |
-|-------|----------|----------|----------|
-| `order-events` | order-svc | 按 `order_id` hash | 7 天 |
-| `sourcing-events` | sourcing-svc | 按 `sourcing_id` hash | 7 天 |
-| `product-events` | product-svc | 按 `product_id` hash | 7 天 |
-| `user-events` | user-svc | 按 `user_id` hash | 7 天 |
-| `payment-events` | payment-svc | 按 `order_id` hash | 7 天 |
-| `contract-events` | contract-svc | 按 `order_id` hash | 7 天 |
-| `coupon-events` | coupon-svc | 按 `coupon_id` hash | 7 天 |
-| `review-events` | review-svc | 按 `review_id` hash | 7 天 |
-
-> Consumer Group 命名规范：`{service}-{purpose}`，如 `order-svc-sourcing`（order-svc 消费 sourcing-events）、`notify-svc-order`（notify-svc 消费 order-events）。按业务实体 ID 分区保证同一订单/产品的事件有序。
-
-图例：
-  ────  同步 gRPC（阻塞，实时返回，用于必须立即确认的操作）
-  ════  异步 Kafka（发布-订阅，不阻塞，服务各自直连 Kafka 消费。ca-svc 为纯 gRPC 服务，不参与 Kafka）
+WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 gateway）。
 
 可观测性（所有服务）：
   zap ──► Filebeat ──► Elasticsearch
-  OpenTelemetry ──► Jaeger（链路追踪）
-  Prometheus ──► Grafana（监控面板）
+  OpenTelemetry ──► Jaeger
+  Prometheus ──► Grafana
 ```
+
+**一次发布、多 consumer group：** 每个里程碑事件只发布一条 Kafka 消息，多个消费方以不同 consumer group 各自消费（如 `sourcing.supplier.selected` 由 order-svc 推进状态机、notify-svc 推送 #10）。
+
+**Kafka Topic 规划（5 个业务 topic）：** 按事件域聚合，每 topic 单一发布方，通过 `event_type` 字段区分事件类型：
+
+| Topic | 所属服务 | 分区策略 | 保留时间 | 消费方 |
+|-------|----------|----------|----------|--------|
+| `order-events` | order-svc | 按 `order_id` hash | 7 天 | sourcing-svc、product-svc（行为发券）、notify-svc |
+| `sourcing-events` | sourcing-svc | 按 `sourcing_id` hash | 7 天 | order-svc、notify-svc |
+| `user-events` | user-svc | 按 `user_id` hash | 7 天 | sourcing-svc（供应商副本）、notify-svc（**仅 #31 / #32**） |
+| `payment-events` | payment-svc | 按 `order_id` hash | 7 天 | order-svc |
+| `coupon-events` | product-svc（优惠券模块） | 按 `coupon_id` hash | 7 天 | notify-svc（#25 / #26） |
+
+**Consumer Group 命名：** `{service}-{purpose}`，如 `order-svc-sourcing`、`notify-svc-order`。按业务实体 ID 分区保证同一订单 / 产品的事件有序。
 
 ---
 
 ## 三、业务流程（按角色视角）
+
+> **REST 端点的完整定义（方法 / 路径 / 角色 / 幂等 / 分页）统一见需求文档「REST 端点总表」，本文流程图中出现的端点仅为步骤标注。**
 
 ### 3.1 客户注册 & 销售绑定
 
 ```
 客户访问客户端 Web
     │
-    ├── 注册（邮箱 OTP 验证码）
-    │   ├── 选择国家/地区
-    │   ├── 填销售工号（可选）
-    │   │   ├── 填了 → 直接绑定该销售
-    │   │   └── 没填 → 自动分配引擎（user-svc）：
-    │   │       ├── 语言匹配（必要条件）：销售语言与客户一致；无匹配回退英语销售（国际通用语言）；再无 → 不分配人工后补
-    │   │       └── 综合打分：负载因子（当前绑定客户数，权重最高）+ 业绩因子（近 90 天新绑定客户数，微调权重；真实成交业绩二期经 Kafka 冗余字段引入，见 requirements.md U8）
-    │   └── 调用 ca-svc 签发数字证书（公钥上传，私钥不出浏览器）
-    │
-    └── 登录 → 进入产品浏览
+    ├── GET  /api/v1/auth/challenge      → 返回 nonce（公钥持有证明 PoP 用；服务端存 Redis
+    │        `user:challenge:{nonce_id}`，TTL 5min、GETDEL 单次使用，§5.1 / 需求 GC17）
+    ├── POST /api/v1/auth/otp/send       → 邮箱 OTP，统一返回 204
+    │     · OTP：6 位数字，crypto/rand 生成，TTL 5min，校验成功后立即删除（单次使用）
+    │     · 同一邮箱只保留最新一条（新发送即覆盖）；验证失败 3 次作废该 OTP
+    │     · 发送闸门：**两道独立闸门**——60s 冷却 + 每邮箱每日上限 10 次（滚动窗口与自然日窗口
+    │       语义不同，**不可合并为单 key**；键与原子性要求见 §13.15 / GC17 附表 A）
+    │     · 已注册邮箱：同样返回 204，但不发注册 OTP，改发"账号已存在"提示邮件（不泄露注册状态）
+    │     · 投递路径：user-svc 自身 SMTP 客户端直发，不经 notify-svc
+    │     · 验证码仅经邮件送达，在注册请求内以必填 code 字段核验（无独立公开的 OTP 验证端点）
+    ├── 选择国家 / 地区（pkg/locale 为区域-国家-语言词汇单一事实源）
+    ├── 填销售工号（可选）
+    │     ├── 填了 → 直接绑定该销售
+    │     └── 没填 → user-svc 自动分配引擎：
+    │           ├── 语言匹配（必要条件）：销售语言与客户一致；无匹配回退英语销售；再无 → 不分配，人工后补
+    │           └── 综合打分：负载因子（当前绑定客户数，权重最高）+ 业绩因子（近 90 天新绑定客户数，微调权重）
+    ├── 浏览器端生成 RSA 密钥对（extractable=false）→ 公钥 + PoP 签名随注册请求提交
+    └── 注册成功 → ca-svc 签发证书（§5.1）→ 登录 → 产品浏览
 ```
+
+**登录失败锁定：** `user:login_fail:{email}` 5 次 / 自然日 → 锁定至次日零点（`EXPIREAT` 自动解锁）；`user:login_fail_ip:{ip}` 20 次 / 小时（计数键 TTL 1h）→ 触顶写独立锁键 `user:login_lock_ip:{ip}`（TTL **900s**）锁定该 IP 全部登录请求，锁定动作审计（锁定时长由锁键承载，不得靠计数键 TTL 1h 兼任）。**"自然日 / 次日零点"统一以 `Asia/Shanghai`（UTC+8）为准**（`EXPIREAT` 按该时区计算的零点时间戳写入，避免 UTC 与本地时区漂移）。
+
+
+**供应商注册同口径：** 供应商亦为**公开自助注册**，复用本节同一流程（邮箱 OTP + 密钥对 + PoP + 证书签发），差异仅三点：**不做销售绑定**、落**待审核**态（审核通过前不可登录）、**不采集能力标签**（管理员审核后维护）。审核由管理 / 高级管理在管理后台执行（§8.2），通知走 #31 / #32（§七）。
+
+**口令存储：** argon2id，参数见 §13.5。
 
 ### 3.2 客户下单流程（含在线询盘 + 合同签章）
 
-所有订单 100% 线上发起（含展会现场销售代客下单）。两路径均从 DRAFT 出发：客户提交选品列表后 order-svc 创建 DRAFT（orders + order_items，含快照价格，关联绑定销售），再根据是否已与销售确认价格选择路径。
+所有订单 100% 线上发起，且**一律由客户本人账号发起** on-behalf-of 端点（无 impersonation 机制：下单以 JWT `user_id` 为客户，`sales_id` 取自该客户的绑定关系）。单一路径：客户在线询盘 / 选品加询价车（两步不分先后，均在客户端自由进行，**不产生任何服务端对象**）→ 需让利时销售在会话中手动发券 → 客户在询价车确认订单（**可同时选定质量等级，缺省 SGS**）→ order-svc **一次性创建 `PENDING` 订单**（无草稿态）→ 签章 → 付定金。
 
 ```
-客户登录
+客户登录 → 浏览产品（自动显示区域价，USD）
     │
-    ▼
-浏览产品（自动显示区域价格）
-├── 查看产品详情（图文 + 视频 + 评价 + 问答）
-├── 可用优惠券提示
-├── 在线客服按钮 → WebSocket 连接绑定销售（实时聊天）
-└── 选品加入询价车（Alpine.js 客户端存储，MVP 不持久化）
-        │
-        ▼
-   客户点击"生成询盘单" → 提交选品列表 → order-svc 创建 DRAFT
-   （orders + order_items，含 snapshot 价格和数量，关联 sales_id）
-        │
-   ┌────┴────┐
-   ▼         ▼
-路径A：      路径B：
-直接确认     销售改价
-（已通过在线    │
- 客服和销售    销售在 DRAFT 上修改价格/条款
- 确认最终价格）  ├── 修改记录写入 price_adjustments 表
-   │           │   （original_price 永不变）
-   │           ├── 累计调价 ≤10%：直接生效，通知客户
-   │           └── 累计调价 >10%：提交主管审批
-   │                │
-   │           审批通过 → 通知客户
-   │                │
-   │           客户确认改价后的 DRAFT
-   │                │
-   └─────┬─────┘
-         │
-    DRAFT → PENDING（客户确认）
-         │
-         ▼
-   PENDING 状态：AND 门编排（同步 gRPC，三者均成功才推进）
-   ├── 选优惠券 → coupon-svc 核验/核销
-   ├── contract-svc 生成合同 HTML → 客户在线签章
-   │   （Web Crypto API 本地签名 → contract-svc 调 ca-svc 验签
-   │    → 浏览器端 PDF 渲染 + 签名可视化）
-   └── payment-svc 支付定金（含幂等键）
-         │
-    三者均成功 ▼
-   订单状态：CONFIRMED（合同已签 + 定金已付 + 优惠券已核销）
+    ├── 在线询盘：WebSocket 会话连接绑定销售（售前 / 售后统一入口）
+    └── 选品加入询价车（Alpine.js + localStorage，MVP 不持久化；多选 + 数量调整 + 前端实时算总价）
+            │
+            ▼
+   客户与销售在线沟通
+    ├── 客户可点「把选品清单发给销售」→ 询价车快照作为一条 IM 卡片消息发进会话
+    │     （纯展示数据，服务端不采信价格，不创建任何业务对象）
+    ├── 价格满意 → 客户准备下单
+    └── 需要让利 → 销售从模板选券定向该客户（无需审批）→ 客户经 #26 收到通知，刷新询价车可用券列表
+            │
+            ▼  POST /api/v1/orders（Idempotency-Key 随询价车存 localStorage）
+   创建订单 = PENDING（单请求内完成；只读校验前置于落库）
+   ├── (0) user-svc GetUser 取绑定 sales_id（无绑定 → 阻断创建）
+   ├── (1) product-svc 取产品快照（名称 / 规格 / L1 材质）与**按所选质量等级**的服务端实时价
+   │        （`base × 区域系数 × 质量系数`，批量 / 并行，整体 deadline 10s），与客户端提交价比对 → 不一致即阻断
+   ├── (2) product-svc 核验优惠券（Validate，只读不核销）
+   │      ↑ (0)(1)(2) 任一失败 → 直接返回业务错误，**不落库、无垃圾订单**
+   ├── (3) 事务内 INSERT orders（status=PENDING、prepared_at=NULL、sales_id、idempotency_key）
+   │      + order_items（服务端实时价快照）→ COMMIT（事务内不做任何网络调用）
+   ├── (4) ca-svc ContractRender 生成合同 HTML（以 order_id 幂等，不发事件）
+   ├── (5) payment-svc CreatePayment（DEPOSIT，以 biz_no 幂等）→ payment_no + pay_token + expire_at
+   └── (6) UPDATE prepared_at=NOW() → 返回订单 + 支付凭据
+            │  ↑ (4)(5)(6) 任一失败 → 订单停在 PENDING 且 prepared_at IS NULL，
+            │     客户以同一 Idempotency-Key 重试即幂等续跑；长期滞留由卡单扫描 48h 阈值自动取消（§11.2）
+            ▼
+   客户查看合同 → 手势签章（§5.2：独立请求，不构成状态转换）→ 发布 #6
+            ▼
+   模拟收银台（gateway SSR 渲染，§5.4）：确认付款 → 成功落 SUCCESS + trade_no → 发布 payment.succeeded
+            │
+            ▼  order-svc 消费 payment.succeeded
+   product-svc 核销（Redeem，支付成功后才扣券）→ 推进 CONFIRMED → 发布 #4
+   （核销失败即券被并发抢用 → Saga 补偿：退定金 + 作废合同 + 自动取消订单（#30），客户凭询价车重新下单，§11.2）
 ```
 
-> **AND 门编排：** PENDING 状态下，order-svc 通过同步 gRPC 依次调用 coupon-svc（核验/核销）、contract-svc（签章）、payment-svc（定金）。三者全部成功才推进至 CONFIRMED，任一步失败则状态保持 PENDING，客户可重试。签章以 `order_id` 幂等（contract-svc 返回已有签名数据不重复写入），支付以 `{order_id}-DEPOSIT` 幂等（payment-svc Redis 去重），核销以 `{order_id}` 幂等。
+**价格快照的信任边界（全程唯一一道实时价校验）：** 询价车为客户端存储，客户提交的 `snapshot_price` 只用于页面展示，**服务端不采信**；**确认订单时、落库之前**以服务端实时价比对（单价 = `base_price × 区域系数 × 质量系数`，口径同 §12.2），不一致即**阻断创建**（尚未落库，无订单行）并返回最新价要求客户重新确认，通过则 `original_price` 与 `order_items` 直接以服务端实时价写入；**落库即价格冻结，合同渲染前不二次校验**。**质量等级的切换必然触发一次该比对失败**（客户端快照价是按旧质量取的）——这**不是异常**，而是"改质量 → 看新价 → 确认"的正常一步：失败响应不落库、不消耗幂等键，前端展示新旧价对比（并标注质量等级变化）后以同一 `Idempotency-Key` 重试即成功（需求 CL26）。
 
-**调价累计控制：** 销售调价基于订单原始报价累计计算，防止分次调价绕过 10% 限制。`累计调价幅度 = (current_price - original_price) / original_price × 100%`。累计 ≤10% 销售直接生效，>10% 提交主管审批。每次报价变更记录 `original_price`（首次报价，永不变更）和 `current_price`，计算基于 `original_price`。调价仅对 DRAFT 状态有效。
+**质量等级同时是价格因子（与寻源准入无关）：** 展示价 / 成交价的单价 = `base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=create_order result=price_mismatch`。
 
-### 3.3 采购寻源竞价流程（核心新增）
+**销售让利（统一走优惠券）：** 销售经 product-svc 优惠券 REST 从模板选券、定向发给绑定客户，**无需审批、不能自定义折扣率与规则**；下单时只读核验，**定金支付成功后才核销**；`total_amount = Σ(original_price × qty) − coupon_amount`，`original_price` 全程不变，价格链只有"快照 + 减券"两个动作，无改价分支（币种与定金比例见 §5.4）；取消沿用 Saga 回滚（§11.2）。
 
-order-svc 与 sourcing-svc 之间通过 Kafka 异步通信，不阻塞订单主流程。客户只需知道订单已进入"寻源排产中"即可。
+### 3.3 采购寻源竞价流程
+
+order-svc 与 sourcing-svc 之间纯 Kafka 异步通信，不阻塞订单主流程。
 
 ```
 order-svc: CONFIRMED
-    │
-    ├── 发布 Kafka 事件 order.confirmed
-    └── 自身状态推进至 SOURCING（不等 sourcing-svc 返回）
+    ├── 发布 order.confirmed（payload 含 order_id / sales_id / categories（订单 L1 材质集合）/
+    │        quality_standard（**取自 `orders.quality_standard`，订单级质量要求**）/ currency_code /
+    │        total_amount / items[]（明细快照：product_name / spec / qty，供应商报价所需））
+    └── 自身推进至 SOURCING（不等 sourcing-svc 返回）
 
 sourcing-svc:
-    ├── 消费 order.confirmed → 生成采购需求单
-    ├── 匹配供应商 → 推送采购需求（Kafka → notify-svc → WebSocket）
-    ├── 供应商报价（价格+交货期）→ 报价截止 → 自动排序
-    │   └── 发布 sourcing.review.started → order-svc 消费 → 推进至 SOURCING_REVIEW
-    ├── 跟单员审阅 Top 3 → 管理层审批 → 选定供应商
-    │   └── 发布 sourcing.supplier.selected → order-svc 消费 → 推进至 SUPPLIER_SELECTED
-    │   └── 管理层亦可不从 Top 3 中选定，直接从供应商名录指定（selection_source=management_directed）
-    ├── 异常路径：报价截止后无有效报价 → 跟单员手动选取供应商（标注 selection_source=manual）→ 管理层审批
-    ├── 通知中标/未中标方
-    └── 下发正式生产单（sourcing-svc 生命周期结束，后续 IN_PRODUCTION 由 order-svc 管理）
-
-sourcing-svc 管理竞价完整生命周期（从发布到选定），order-svc 只消费关键里程碑事件推进状态。
-寻源流程可能持续数小时到数天，全程通过 sourcing-svc 的 REST API + 管理后台操作。
+    ├── 消费 order.confirmed → 按订单粒度生成**单个**采购需求单（覆盖订单全部材质）
+    ├── 匹配供应商（本地供应商副本）→ 推送采购需求（#7）→ 供应商报价（价格 + 交货期）
+    ├── 报价截止（leader 定时器）→ 按有效报价数二分
+    │     ├── ≥ 3 家 → 评分排序 → 转 UNDER_REVIEW + 发布 sourcing.review.started
+    │     │     （payload 含 quote_count / top3）→ order-svc 消费 → SOURCING_REVIEW；notify-svc → #22
+    │     │     → **高级管理只能从 Top 3 内指定**（selection_source=top3）
+    │     ├── < 3 家（含 0 家）→ **不排序**，直接转 UNDER_REVIEW + 发布同一事件
+    │     │     （quote_count < 3、top3=[]；报价照常展示供参考）
+    │     │     → **高级管理从供应商名录指定**（selection_source=manual）
+    │     └── 计算异常（DB / 序列化错误）→ 保持 OPEN，由下一次定时器重试；sourcing_ranking_failed_total 递增
+    ├── 高级管理选定供应商（RequireRole(senior_admin)）
+    │     → 发布 sourcing.supplier.selected → order-svc 消费 → SUPPLIER_SELECTED（同事务写 supplier_id）
+    │     → notify-svc → #10（中标 / 未中标供应商 + 绑定销售，inbox + WS）
+    └── 产出正式生产单数据，sourcing-svc 生命周期结束（后续 IN_PRODUCTION 由 order-svc 管理）
 ```
 
-**供应商匹配口径：** 基于 sourcing-svc 本地供应商能力标签副本（消费 `user.supplier_tag.changed` 全量覆盖同步，user-svc 为权威数据源，变更仅对新寻源生效）：**L1 材质 code 精确匹配（打标与寻源单均为品类树 L1 材质——业务口径：供应商能做某材质即视为能做该材质下所有器型；材质固定 5 值：bone-china/porcelain/stoneware/earthenware/glass，寻源单 category 取订单明细下单时快照的 L1 code，见 requirements.md U9/S1/S4/O1）+ quality_standard ≥ 需求要求**（质量等级覆盖——供应商等级高于等于订单要求即匹配，非精确匹配）。quality_standard 为可比较大小的固定 6 值枚举（0 NONE 常规品质 < 1 SGS 第三方检验 < 2 ISO9001 < 3 CE 欧盟合规 < 4 FDA 美国食品接触 < 5 LFGB 德国食品接触，user-svc U9 常量权威，两服务枚举变更须同步）。**标签仅由管理员在管理后台维护**（供应商注册不采集，8.3 Portal 无标签维护页面），副本中仅已打标签供应商——无标签供应商不被匹配，副本无需 status 字段。采购需求单自动生成（消费 `order.confirmed`）时质量要求默认 0（无特定要求），跟单员手动发布寻源时可指定更高要求。
+**选定口径（两种情况，无第三种）：** 有效报价 **≥ 3 家** → 排序出 Top 3，高级管理**只能从 Top 3 内指定**（`selection_source=top3`）；有效报价 **< 3 家**（含 0 家）→ **不排序**，高级管理**直接从供应商名录指定**（`selection_source=manual`）。两种情况都无销售审阅、无审批环节，也都不要求高级管理解释理由——不足 3 家时排序本身没有统计意义（1~2 家排序等于人工指定），故统一走名录指定一条路径。
 
-**竞价评分公式：** 供应商报价排序采用加权评分：报价价格 60% + 交货期 30% + 历史质量 10%。MVP schema 预置 `on_time_rate`（`DECIMAL(3,2) DEFAULT NULL`）和 `quality_pass_rate`（`DECIMAL(3,2) DEFAULT NULL`）列，`NULL` 表示"无历史数据"。sourcing-svc 评分逻辑检查 `NULL` → 回退为仅价格+交期评分。二期填充真实数据时无需 schema 迁移。
+**角色口径：** 排序完成后不经销售审阅与审批，由高级管理直接选定；销售对寻源全流程只有查看权（后续出运登记等动作仍由销售执行）。寻源单**只由 `order.confirmed` 自动生成，无手动发布端点**。
+
+**报价截止时间的设定：** 寻源单生成时写入 `deadline = created_at + SOURCING_QUOTE_WINDOW_HOURS`（默认 72h，可配置）。#8 报价即将截止由 leader 定时器在 `deadline` 前 2h 发布一次（同一寻源单幂等，仅一次）。
+
+**定时器与 leader 选举：** 报价截止判定、自动排序、事件发布、#8 截止提醒均由 sourcing-svc 内 goroutine 定时器驱动，多副本部署下必须选举：Redis `SETNX lock:cron-leader-sourcing {instance_id} EX 30` + leader 每 10s 续约；续约与释放必须校验 value（释放以 Lua 保证"比对 + 删除"原子，统一口径见需求文档 GC28）。
+
+**报价截止后的窗口约束：** 报价 REST 按 `deadline` 校验而非按 `status` 校验，"已过截止时刻但仍为 `OPEN`"不会重开报价窗口。
+
+**竞价单状态机（4 状态）：**
+
+| 状态 | 含义 | 出口 |
+|------|------|------|
+| `OPEN` | 接受供应商报价 | 报价截止（≥3 家排序 / <3 家不排序）→ `UNDER_REVIEW`；消费 `order.cancelled` → `CANCELLED` |
+| `UNDER_REVIEW` | 已截止，等高级管理选定（可选 Top 3 或供应商名录） | 选定 → `SUPPLIER_SELECTED`；消费 `order.cancelled` → `CANCELLED` |
+| `SUPPLIER_SELECTED` | 选定完成态，已产出生产单数据 | 消费 `order.cancelled` → `CANCELLED`（释放供应商 + 通知中标方） |
+| `CANCELLED` | 取消终态 | — |
+
+取消处理的状态集合：`[OPEN, UNDER_REVIEW, SUPPLIER_SELECTED]`。`IN_PRODUCTION` 起供应商已投产，不再释放（§11.2）。
+
+**单供应商约束：** 一个订单只允许一个供应商承接；采购需求单按**订单**粒度生成（非按明细逐行）。
+
+**品类与匹配口径：** 品类树两级——L1 材质（固定 5 值：`bone-china` / `porcelain` / `stoneware` / `earthenware` / `glass`）+ L2 器型；`products` 为货号级粒度。供应商标签打在 L1 材质上（业务口径：能做某材质即能做全部器型），寻源单 `category` 取订单明细下单时快照的 L1 code。供应商副本由 sourcing-svc 消费 `user.supplier.changed` 与 `user.supplier_tag.changed` 全量覆盖维护（user-svc 为权威源）。
+
+**质量要求是订单属性，不是寻源属性（唯一下单入口）：** 质量要求由客户在**确认订单时选择**（询价车 → 确认订单页，6 值枚举，**缺省 `SGS`**），**订单级单值**——简化处理：一个订单的所有明细共享同一质量要求，不做逐行质量。落库为 `orders.quality_standard`，随 `order.confirmed` 原样传给 sourcing-svc 作为寻源单的匹配门槛（方案 §3.2 / §3.3，需求 O1 / CR2 / S1 / S2）。**质量等级不改变供应商可比性**（同一竞价单内所有供应商面对同一质量要求），只作准入筛选，故**不进竞价评分公式**。**注意其业务后果：默认 SGS 意味着未达 SGS（即 NONE）的供应商在默认下单质量下不会进入匹配**——只有客户主动选择"常规品质"才会收到其报价；这是质量门槛的应有语义，不是 bug（需求 S4 ③）。
+
+**匹配结果必须在寻源单生成时落库为邀约快照（不可事后重算）：** 供应商副本是**全量覆盖**的，历史标签一经覆盖即不可追溯；若"谁被邀约"靠查询时重算，则 ① "变更仅对新寻源生效、进行中竞价使用快照"无从实现，② #8 的收件人「未报价供应商」（= 邀约集 − 已报价集）无从计算，③ 供应商 Portal「待报价列表」与寻源详情的可见范围没有过滤依据。故寻源单生成时须把匹配出的供应商集合写入邀约快照（表与列见需求 S1 / S2），后续所有"与己相关"判定一律以该快照为准。
+
+供应商须**同时**满足下列 ①②③：
+
+| 条件 | 口径 |
+|------|------|
+| ① 材质全量覆盖 | 订单材质集合 **⊆** 供应商标签材质集合（订单涉及的每一种 L1 材质都必须有标签行，缺一种即不匹配） |
+| ② 账号有效 | 供应商本地副本 `status='active'`（待审核 / 已禁用不参与匹配，与 manual 名录指定同一门槛） |
+| ③ 质量等级覆盖 | 供应商在**订单涉及材质行上的最低** `quality_standard` ≥ 寻源单质量要求（订单级单值，来源见上）。0 NONE < 1 SGS < 2 ISO9001 < 3 CE < 4 FDA < 5 LFGB；**数值序即能力序**，故"最低"用数值比较。无该材质标签行即不匹配（① 已覆盖） |
+
+**竞价评分公式：** 价格 **65%** + 交货期 **35%**（**不设历史质量维度**——`on_time_rate` / `quality_pass_rate` 在本项目无任何写入来源，设了恒为 `NULL` 的权重只会引入"回退归一化"这类无收益的分支）。
+
+```
+price_score     = min_quote_price / quote_price
+lead_time_score = min_lead_days   / quote_lead_days
+score           = 0.65 × price_score + 0.35 × lead_time_score
+```
+
+- 报价价格 ≤ 0 或交期 ≤ 0 → 视为无效报价剔除。
+- 排序：`score` 降序；同分按 `quote_price` 升序，再按报价提交时间升序（稳定排序）；取前 3 为 Top 3。
+- 全部报价价格相同时 `price_score` 恒为 1，无除零路径。
 
 ### 3.4 生产 & 质检流程
 
 ```
 IN_PRODUCTION（驻场监造追踪进度）
     │
-驻场监造定期更新系统进度
+驻场监造定期更新系统进度（POST /api/v1/orders/{id}/progress → #12）
     │
     ▼
-生产完成 → 驻场质检
-    │
-    ├── 通过 → QC_PASSED + 质检报告（即意味着货物备齐可出运，不再另设发货申请步骤）
-    └── 不通过 → 返工（回到 IN_PRODUCTION）
+生产完成 → 驻场监造录入质检结果（POST /api/v1/orders/{id}/qc，发起即录入，无独立"质检中"状态）
+    ├── 通过 → QC_PASSED + 质检报告（意味着货物备齐可出运）
+    └── 不通过 → 留在 IN_PRODUCTION 返工（记录返工原因，可多次质检）
 ```
+
+**质检通知：** 通过与不通过共用一条 #13 质检结果（`order.qc.recorded`），payload 携 `result=passed|failed` 与 `rework_reason`（不通过时必填）；多次返工则多次录入、各发一条，销售在消息中心按时间序看到完整质检历史。
+
+驻场监造由管理 / 高级管理在供应商选定后指派（`PUT /api/v1/orders/{id}/assignment`，`RequireRole(admin, senior_admin)`），写入 `orders.inspector_id`。
 
 ### 3.5 出货流程（产地装箱，工厂直发）
 
 ```
 QC_PASSED（货物备齐可出运）
     │
-跟单/物流联系货代订舱
+线下环节（系统不建模）：销售/物流联系货代订舱 → 工厂装柜（驻场监造监装）→ 报关 → 送港 → 装船
     │
-订舱确认 → 跟单员录入订舱信息（船名/航次/柜号/ETD，写入 shipping 表）→ 通知驻场监造 + 供应商（拖车时间/柜号）
-    │
-工厂装柜（驻场监造监装）→ 报关 → 送港 → 装船
-    │
-跟单员点击"生成提单" → order-svc 根据 shipping 表数据 + 订单产品明细组装提单信息 → 浏览器端渲染 PDF（jsPDF / window.print()，复用合同 PDF 模式） → 跟单员确认 → 触发 QC_PASSED → SHIPPED
+    ▼
+【销售一次操作】出运登记：POST /api/v1/orders/{id}/shipment
+    ├── 提交船名 / 航次 / 柜号 / ETD → 写入 shipping 表
+    ├── order-svc 据 shipping + 订单明细组装提单数据并返回
+    ├── 浏览器端渲染 PDF（jsPDF / window.print()）
+    │      → 向 order-svc 申请预签名 PUT（服务端生成 object key）→ 直传 order-media（私有 bucket）
+    │      → 提交 object_key；order-svc HeadObject 复核大小与 MIME 后落库（§13.6）
+    └── object_key 落库成功 → 同事务推进 QC_PASSED → SHIPPED
     │
     ▼
 状态 → SHIPPED
-    │
-【系统自动】发送邮件给客户，附带电子提单
+    └──【同批发布】#16 客户邮件（含电子提单附件）+ #17 订单已出运（客户 / 销售 / 供应商 / 驻场监造）
 ```
+
+推进 `SHIPPED` 的前置条件是**提单 PDF 已成功落库**（`object_key` 写入）；落库失败则状态不变、可重试。
 
 ### 3.6 收货 & 完结
 
 ```
 SHIPPED
     │
-货物到港 → 客户清关提货 → 验收
+线下环节（系统不建模）：货物到港 → 客户清关提货
     │
     ▼
-验收通过 → 模拟支付尾款（payment-svc，同步 gRPC）
+客户在订单详情页确认验收
     │
     ▼
-COMPLETED ✅
-    │
-    ├── 发布 order.completed 事件
+order-svc 调 payment-svc CreatePayment(BALANCE)（同步受理）→ 返回收银台凭据
     │
     ▼
-review-svc 消费 order.completed → 记录用户"已购"资格
+模拟收银台付款（ConfirmPay，异步）→ 发布 payment.succeeded
     │
     ▼
-客户可对已购产品图文评价（review-svc 本地查表验证购买资格）
+order-svc 消费 payment.succeeded → COMPLETED ✅ → 发布 #19 订单完成（客户 / 销售 / 供应商）
+    │
+    └── 发布 order.completed（消费方：product-svc 行为发券、notify-svc #19）
 ```
-
-> 评价不影响订单完结。订单尾款支付后即 COMPLETED，客户评价可在订单完成后任意时间进行。
 
 ### 3.7 优惠券流程
 
+**模板口径（只有一种券）：** 本项目优惠券**只有单价折扣券一种**——以 product-svc **二级品类**（L1 材质 + L2 器型）为适用基础，可叠加限定**花色 / 最小订单数量 / 客户 / 区域**，核销时**直接在行单价（= `base_price × 区域系数 × 质量系数`，即 `original_price`）上按折扣率打折**（`discount_rate`，如 `0.05` = 95 折）。**无满减券、无固定额立减券、无叠加规则**；折扣率与规则由模板给定，销售只能从模板选取，不能自定义。
+
 ```
-后台配置优惠券规则
+后台配置模板（折扣率 / 品类 / 花色 / 最小数量 / 客户 / 区域 / 有效期 / 配额）
     │
-    ├── 定时发放（节日/黑五 → coupon-svc 内 goroutine cron scheduler，不依赖外部调度器。多副本部署时通过 Redis `SETNX` 分布式锁选举 leader（`SETNX lock:cron-leader {instance_id} EX 30`，30s TTL + leader 每 10s 续约；leader 崩溃后锁自动过期，其他实例重新选举），仅 leader 执行定时任务，避免重复发放）
-    ├── 行为触发（order-svc 发布 `order.placed` 事件，coupon-svc 消费后按规则匹配发放）
-    └── 手动发放（后台操作）
+    ├── 定时发放（节日 / 黑五）：product-svc 优惠券模块内 goroutine cron，Redis SETNX leader 选举仅 leader 执行
+    ├── 行为触发：消费 order.completed（SE7），按规则匹配发放
+    └── 手动发放：
+        ├── 管理后台（管理 / 高级管理，可批量、可定向）
+        └── 销售定向发放（从模板选取一张发给绑定客户，无需审批）
     │
     ▼
-用户端可见可用优惠券
+用户端可见可用优惠券（#26）
     │
-下单时选择 → coupon-svc 验证（有效期/最低消费/区域）
+下单时选择 → product-svc 核验（品类 / 花色 / 最小数量 / 客户 / 区域 / 有效期）
     │
-核销 → 订单金额扣减
+定金支付成功 → 核销 → 订单金额扣减（不发通知：客户自己用券下单，收银台与订单页已展示优惠金额）
 ```
+
+**折扣计算：** 命中行按 `ROUND(行单价 × discount_rate, 2) × qty` 逐行累计为 `coupon_amount`（行单价 = `original_price`，已含区域系数与质量系数），`total_amount = Σ(original_price × qty) − coupon_amount`；四舍五入到分，`original_price` 为整条金额链锚点、落库后不变（币种与定金比例见 §5.4）。
 
 ---
 
 ## 四、订单状态机（按系统视角）
 
-> 每条转换标注条件与通信类型。`[同步]` = order-svc 通过 gRPC 等待下游返回后推进。`[异步]` = 外部服务通过 Kafka 事件驱动 order-svc 推进。`[内部]` = order-svc 内操作，不依赖外部服务。
+订单状态共 **10 个**（`PENDING` 为入口状态，**无草稿态**）。转换类型标注：`[同步]` = order-svc 调外部服务 gRPC 成功后推进；`[异步]` = 消费 Kafka 事件后推进；`[内部]` = 仅本地状态变更（可含同事务写 outbox 发布事件，发布不构成推进依赖）；`[直传]` = 浏览器直传对象存储后回流落库。
 
 ```
-                    ┌──────────┐
-                    │  DRAFT   │  询盘草稿（客户已提交选品列表生成询盘单，含快照价格和关联销售）
-                    └────┬─────┘
-                         │ 条件：客户确认（路径 A 直接确认；路径 B 销售改价后客户确认）
-                         │ [内部]
+   确认订单：POST /api/v1/orders（Idempotency-Key 幂等，§3.2）
+   只读校验前置（价格复核 + 券核验）→ 通过才落库；不通过直接返回错误，**无订单行产生**
+                         │
                          ▼
                     ┌──────────┐
-                    │ PENDING  │  待确认（客户已确认价格，等待签章 + 定金 + 核销优惠券）
+                    │ PENDING  │  入口状态 = 已就绪待签章待付款
+                    │          │  （含服务端实时价快照与 sales_id）
                     └────┬─────┘
-                         │ 条件(AND)：客户签章成功 + 定金支付成功 + 优惠券核验/核销成功
-                         │ [同步] gRPC → contract-svc(签章) + payment-svc(定金) + coupon-svc(核验/核销)
+                         │ prepared_at IS NULL     → 合同 / 定金支付单尚未就绪，客户以同一
+                         │                           Idempotency-Key 重试即幂等补齐剩余步骤
+                         │ prepared_at NOT NULL    → 等客户签章（§5.2，独立请求 + 用户手势）
+                         │                           并在收银台付定金
+                         │ 条件：收到定金 payment.succeeded + 合同已签 + 券核销成功
+                         │ [异步] 消费 payment.succeeded + [本地] orders.contract_signed_at NOT NULL
+                         │ + product-svc 核销；支付成功但合同未签 → 保持 PENDING 待签章（48h 兜底）
                          ▼
                     ┌──────────┐
-                    │CONFIRMED │  已确认（合同已签 + 定金已付 + 优惠券已核销）
+                    │CONFIRMED │  已确认（合同已签 + 定金已付 + 券已核销）
                     └────┬─────┘
                          │ 条件：系统自动推进（不等寻源完成）
-                         │ [异步] 发布 order.confirmed → sourcing-svc 启动寻源
+                         │ [内部] 同事务写 outbox 发布 order.confirmed
                          ▼
                     ┌──────────┐        sourcing-svc 内部生命周期
-                    │SOURCING  │  寻源中  ├── 生成采购需求 → 匹配供应商
-                    └────┬─────┘         ├── 供应商报价（数小时~数天）
-                         │               └── 报价截止 → 自动排序
-                         │ 条件：报价截止 + 排序完成
+                    │SOURCING  │  寻源中  ├── 生成采购需求 → 匹配供应商 → #7
+                    └────┬─────┘         ├── 供应商报价（数小时 ~ 数天）
+                         │               └── 报价截止 → 评分排序（≥3 家；<3 家不排序，同一次定时器执行内完成）
+                         │ 条件：报价截止（有效报价 ≥ 3 已排序 / < 3 不排序）
                          │ [异步] 消费 sourcing.review.started
                          ▼
                     ┌──────────┐        sourcing-svc 内部生命周期
-                    │SOURCING  │  审批中  ├── 跟单审阅 Top 3
-                    │_REVIEW   │         ├── 管理层审批 → 选定供应商
-                    │          │         └── 或管理层直接指定供应商
+                    │SOURCING  │  待选定  ├── 有效报价 ≥ 3：已出 Top 3，只能从 Top 3 内指定
+                    │_REVIEW   │         └── 有效报价 < 3：不排序，从供应商名录指定
+                    │          │
                     └────┬─────┘
-                         │ 条件：管理层选定供应商（Top 3 选定 / 直接指定 / 手动选取后审批）
-                         │ [异步] 消费 sourcing.supplier.selected
+                         │ 条件：高级管理选定供应商
+                         │ [异步] 消费 sourcing.supplier.selected（同事务写 supplier_id）
                          ▼
                     ┌──────────┐
-                    │SUPPLIER  │  已选定供应商 → 下发生产单（sourcing-svc 生命周期结束）
+                    │SUPPLIER  │  已选定供应商（sourcing-svc 生命周期结束）
                     │_SELECTED │
                     └────┬─────┘
-                         │ 条件：生产开始（驻场监造确认）
+                         │ 条件：指派驻场监造 + 驻场监造确认生产开始（发布 #11）
+                         │ [内部]
+                         ▼
+                    ┌─────────────┐
+                    │IN_PRODUCTION│ 生产中（进度更新 #12；质检在本状态内录入，可多次返工，每次录入发 #13）
+                    └────┬────────┘
+                         │ 条件：质检录入通过
                          │ [内部]
                          ▼
                     ┌──────────┐
-                    │IN_PRODUCTION│ 生产中（驻场监造追踪进度）
+                    │QC_PASSED │  质检通过（货物备齐可出运，#13 `result=passed`）
                     └────┬─────┘
-                         │ 条件：生产完成 → 驻场质检
-                         │ [内部]
+                         │ 条件：销售出运登记 + 提单 PDF object_key 落库成功（§3.5）
+                         │ [内部] + [直传]
                          ▼
                     ┌──────────┐
-                    │QC_CHECK  │  质检中
-                    └───┬──┬──┘
-                 通过   │  │  不通过
-                        │  │  条件：质检不通过 → 返工 [内部]
-                        │  └──→ 回到 IN_PRODUCTION
-                        ▼
-                    ┌──────────┐
-                    │QC_PASSED │  质检通过（即货物备齐可出运）
+                    │ SHIPPED  │  已出运（#16 邮件含提单附件 + #17）
                     └────┬─────┘
-                         │ 条件：订舱 → 装柜 → 装船 → 提单生成 + 跟单员确认
-                         │ [内部]
+                         │ 条件：客户确认验收 → CreatePayment(BALANCE) 受理 → 尾款支付成功
+                         │ [异步] 消费 payment.succeeded（尾款）
                          ▼
                     ┌──────────┐
-                    │ SHIPPED  │  已出运（自动发邮件+提单）
-                    └────┬─────┘
-                         │ 条件：尾款支付成功（客户点击验收通过即同步支付尾款）
-                         │ [同步] gRPC → payment-svc(尾款)
-                         ▼
-                    ┌──────────┐
-                    │COMPLETED │  已完成（发布 order.completed 事件）
+                    │COMPLETED │  已完成（#19，发布 order.completed）
                     └──────────┘
-                         │
-                         ▼
-              review-svc 消费 order.completed
-              → 记录"已购"资格 → 客户可评价
 
 SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
-
-取消规则：
-├── DRAFT ~ PENDING：无条件取消，全额退款（如有已付款项），优惠券自动回滚
-├── CONFIRMED ~ SUPPLIER_SELECTED（排产前）：取消退定金 + 优惠券回滚 + 合同作废，发布 order.cancelled → sourcing-svc 中止竞价（见 §11.2 补偿表）
-├── IN_PRODUCTION ~ QC_PASSED（已排产中）：取消不退定金、不退回优惠券，合同作废（sourcing-svc 已结束，供应商已投产，不发 order.cancelled）
-└── SHIPPED 及之后：不可取消
 ```
+
+**取消规则：**
+
+| 状态区间 | 是否可取消 | 动作 |
+|---|---|---|
+| PENDING | 可 | `prepared_at IS NULL`（支付单尚未创建）→ 直接取消；否则先 `QueryPayment`：`SUCCESS` → `Refund` 全额退款；`INIT` / `FAILED` → `ClosePayment`（**CAS**，见下）；`IN_PROGRESS`（`ConfirmPay` 处理中）→ **拒绝取消**（`FailedPrecondition` + “支付处理中，请稍后重试”，见下）；`CLOSED` / `REFUNDED` → 直接取消。**一律幂等 `RollbackCoupon`**（未核销即空操作——覆盖核销成功但推进未完成的窗口）；**合同已签（`contract_signed_at NOT NULL`）时追加幂等 `VoidContract`**（未签即空操作）。发布 `order.cancelled` + #30 |
+| CONFIRMED ~ SUPPLIER_SELECTED | 可 | `Refund`（退定金）+ product-svc 券回滚 + ca-svc `VoidContract`；发布 `order.cancelled` → sourcing-svc 中止竞价（#30 + #33） |
+| IN_PRODUCTION ~ QC_PASSED | 可 | ca-svc `VoidContract`；**不退定金、不回滚券**；不发布 `order.cancelled`（sourcing 已结束、供应商已投产）；#30 仅通知客户 + 销售 + 供应商 |
+| SHIPPED 及之后 | 不可 | 无自动取消出口；`SHIPPED` 长期滞留（客户不验收 / 不付尾款）由卡单扫描 30d 阈值上报 `order_stuck_count{status="SHIPPED"}` + 告警，转管理后台"待人工处理"人工催收 / 标记完结（§11.2 / §13.18），系统不做自动状态推进 |
+
+**#30 的投递口径（单一路径，禁止两路并存）：** order-svc 在**全部**取消区间（含 IN_PRODUCTION ~ QC_PASSED 这种"不发 `order.cancelled`"的区间）一律以**独立通知事件 `order.cancelled.notified`**（Outbox，`order-events`，payload 已解析 `target_user_ids`）发布 #30，notify-svc 只从该事件推 #30。服务间事件 `order.cancelled`（SE8）的消费方**只有 sourcing-svc**（无对应寻源单 → 幂等忽略），notify-svc 不再消费它。反例：若两条路径并存，`event_id` 不同会绕过 inbox `{event_id, target_user_id}` 唯一索引，产生重复站内消息；而只走 `order.cancelled` 则 IN_PRODUCTION ~ QC_PASSED 区间收不到 #30。
+
+**关单一律 CAS（禁止盲写）：** `ClosePayment` 执行 `UPDATE ... SET status='CLOSED' WHERE payment_no=? AND status='INIT'`。affected rows = 0 时**回读当前状态**：`SUCCESS` → 调用方转入退款分支（`Refund`），**不得关单**；`CLOSED` → 幂等成功；`FAILED` / `REFUNDED` → 返回当前状态。取消编排与惰性关单均不得凭一次 `QueryPayment` 的结果硬编码分支——`QueryPayment` 与 `ClosePayment` 之间存在 TOCTOU 窗口（客户可能在此期间 `ConfirmPay` 成功），关单冲突必须回读重决策，否则会形成"钱已扣、单已关、按 `CLOSED` 不退款"的资金丢失。
+
+**取消与异步支付的竞态（窗口真实存在但极小）：** `ConfirmPay` 是同步 gRPC，真正的窗口是"客户已点付款、结果尚未落库 / `payment.succeeded` 尚未到达"时发起取消。三层处理：① 取消编排先 `QueryPayment`；② `INIT` 走 CAS 关单 + affected rows = 0 回读重决策（上一段）；③ **事件后到**——消费 `payment.succeeded` 时若订单已为 `CANCELLED` → 不推进状态，立即全额 `Refund` + 审计 `action=auto_refund_after_cancel` + `payment_succeeded_after_cancel_total` 递增。
+
+**为什么不"支付未返回结果时禁止取消"：** 那要求 order-svc 凭空判断"是否有支付在处理"，只能退化成"凡有未过期支付单就不许取消"，正常用户（开了支付单但没付款，想把订单取消掉）会被一并卡住，反而更糟。改为**复用 payment-svc 已有的处理中占位键** `pay:idem:{biz_no}:CONFIRM`（60s，§11.3）：`QueryPayment` 在该键为 `PENDING` 时返回 `IN_PROGRESS`，取消编排据此**直接拒绝取消**并返回 `FailedPrecondition` + 提示"支付处理中，请稍后重试"。零新增组件（键与语义已存在）、只在真的有 `ConfirmPay` 在飞时阻塞，比"一律禁止"精确；三层兜底仍保留，二者不冲突。**两条退款路径（取消编排的 `QueryPayment → SUCCESS → Refund` 与本条自动退款）共用确定性 `refund_no = {biz_no}-REFUND-CANCEL`**（§5.4 / §11.3），并以"退款前按 `biz_no` 查 `refunds`、存在已受理 / 成功退款即跳过"为第二道防线——两道防线缺一不可：仅靠 `refund_no` 中的 `seq` 递增会让两条路径生成不同退款单号，绕过 `refunds.refund_no` UNIQUE 造成双重退款。
 
 ### 转换类型汇总
 
 | 转换 | 类型 | 外部依赖 |
 |------|------|----------|
-| DRAFT → PENDING | 内部 | — |
-| PENDING → CONFIRMED | **同步 gRPC** | contract-svc + payment-svc + coupon-svc |
-| CONFIRMED → SOURCING | **异步 Kafka** | 发布 order.confirmed |
-| SOURCING → SOURCING_REVIEW | **异步 Kafka** | 消费 sourcing.review.started |
-| SOURCING_REVIEW → SUPPLIER_SELECTED | **异步 Kafka** | 消费 sourcing.supplier.selected |
-| SUPPLIER_SELECTED → IN_PRODUCTION | 内部 | — |
-| IN_PRODUCTION → QC_CHECK | 内部 | — |
-| QC_CHECK → QC_PASSED | 内部 | — |
-| QC_CHECK → IN_PRODUCTION（返工） | 内部 | — |
-| QC_PASSED → SHIPPED | 内部 | 提单生成 + 跟单员确认 |
-| SHIPPED → COMPLETED | **同步 gRPC** | payment-svc（尾款） |
-| DRAFT ~ PENDING → CANCELLED | 内部 | 全额退款 |
-| CONFIRMED ~ SUPPLIER_SELECTED → CANCELLED | **异步 Kafka** + 内部 | 退定金，发布 order.cancelled |
-| IN_PRODUCTION ~ QC_PASSED → CANCELLED | 内部 | 不退定金 |
+| （创建）→ PENDING | 同步 | **非状态机转换**：由 `POST /api/v1/orders` 幂等创建直接写入。落库前 user-svc `GetUser`（取绑定 `sales_id`）+ product-svc `GetProduct`（名称 / 规格 / L1 材质快照）+ `GetProductPrice`（**按订单所选质量等级**的实时价复核）+ `ValidateCoupon`（后三者同服务三次 gRPC，均只读）；落库后 ca-svc `ContractRender` + payment-svc `CreatePayment`，成功则写 `prepared_at`（§3.2 / §5.2） |
+| PENDING → CONFIRMED | 异步 + 本地 | 消费 `payment.succeeded`（定金）+ 本地判据 `orders.contract_signed_at NOT NULL`（§5.2，无跨服务调用）+ product-svc 核销；合同未签 → 不推进（保持 PENDING 待签章，48h 卡单兜底） |
+| CONFIRMED → SOURCING | 内部 | 同事务写 outbox 发布 `order.confirmed` |
+| SOURCING → SOURCING_REVIEW | 异步 | 消费 `sourcing.review.started` |
+| SOURCING_REVIEW → SUPPLIER_SELECTED | 异步 | 消费 `sourcing.supplier.selected` |
+| SUPPLIER_SELECTED → IN_PRODUCTION | 内部 | 驻场监造指派 + 生产开始确认（发布 #11） |
+| IN_PRODUCTION → QC_PASSED | 内部 | 质检录入通过 |
+| QC_PASSED → SHIPPED | 内部 + 直传 | 出运登记落库 + 提单 PDF `object_key` 落库成功 |
+| SHIPPED → COMPLETED | 异步 | 消费 `payment.succeeded`（尾款）；受理动作为同步 `CreatePayment(BALANCE)` |
+| PENDING → CANCELLED | 同步 | 未就绪直接取消；已就绪则 `QueryPayment` → `Refund` / `ClosePayment`（CAS，冲突回读重决策）；幂等 `RollbackCoupon`；合同已签则幂等 `VoidContract`。**卡单扫描 48h 阈值走同一路径自动取消**（§11.2） |
+| CONFIRMED ~ SUPPLIER_SELECTED → CANCELLED | 同步 + 异步 | `Refund` + 券回滚 + `VoidContract`；发布 `order.cancelled` |
+| IN_PRODUCTION ~ QC_PASSED → CANCELLED | 同步 | `VoidContract`（不退款、不回滚券、不发 `order.cancelled`） |
 
 ### 支付状态叠加
 
 | 订单状态 | 支付状态 |
 |----------|----------|
-| DRAFT | 未支付 |
 | PENDING | 等待定金 |
 | CONFIRMED ~ SHIPPED | 定金已付 |
 | COMPLETED | 全款已付（定金 + 尾款） |
-| CANCELLED | 按取消规则退款（见上） |
+| CANCELLED | 按取消规则退款 |
 
-> 注：订单状态和支付状态为两个独立维度。订单追踪业务流程，支付追踪资金流。仅 PENDING → CONFIRMED（定金）和 SHIPPED → COMPLETED（尾款）两处需要同步等待支付结果。
+订单状态与支付状态为两个独立维度。仅 PENDING → CONFIRMED（定金）与 SHIPPED → COMPLETED（尾款）两处需等待支付结果，均为异步等待（消费 `payment.succeeded`）。
 
-**状态机实现**：代码内 `map[Status][]Status` 表达转换规则（非数据库驱动）。`[同步]` 转换先调外部成功再推进状态（失败则状态不变）。`[异步]` 转换由 Kafka consumer 在 order-svc 内消费外部事件后调用状态推进。详见 `docs/adr/002-technical-decisions.md`。
+**状态机实现：** 代码内 `map[Status][]Status` 表达转换规则（非数据库驱动）。`PENDING` 为入口状态，由创建请求直接写入，状态机 `map` 中无以它为目标的常规转换（定金已付但核销失败时订单先保持 `PENDING`，随即由补偿取消并退款，见 §11.2 补偿表）。`[同步]` 转换先调外部成功再推进（失败则状态不变）；`[异步]` 转换由 Kafka consumer 消费事件后调用推进；非法迁移统一返回 `FailedPrecondition`（HTTP 409，§13.2）。
+
+**`prepared_at` 不是状态：** 它是 `orders` 上的 nullable 时间戳，标记「合同已渲染 + 定金支付单已创建」的就绪点，承接下单前置准备的可重试职责。不进转换合法性校验、不进状态机测试矩阵、不计入 Dashboard「各状态数量」——判据只有两种（`IS NULL` 未就绪 / `NOT NULL` 已就绪）。未就绪订单由卡单扫描 48h 阈值自动取消（§11.2）。
 
 ---
 
 ## 五、在线签章 & 模拟 CA 流程 & 模拟支付流程
 
-### 5.1 密钥生成与证书签发（客户注册时）
+### 5.1 密钥生成与证书签发
 
-采用 **Web Crypto API** 在浏览器端生成密钥对，私钥永不出浏览器：
+浏览器端使用 **Web Crypto API** 生成密钥对，私钥永不出浏览器。**客户与供应商注册同口径**（两角色注册均即时签发证书；供应商持证但不参与合同签章，§5.2）：
 
 ```
-客户注册
+注册（客户 / 供应商同一流程）
     │
     ▼
-浏览器端：Web Crypto API 生成 RSA 密钥对
+GET /api/v1/auth/challenge → nonce
     │
-    ├── 私钥存储在 IndexedDB（可加密存储）
-    └── 公钥随注册请求发送给 user-svc
-            │
-            ▼
-       user-svc 接收注册请求：
-       ├── gRPC 调 ca-svc 签发证书（传入 user_id / email / public_key）
-       │       │
-       │       ▼
-       │   ca-svc 用模拟 CA 根证书签发用户证书，写入 MySQL（cert_id/user_id/public_key/status）+ Redis 缓存
-       │       │
-       │       ▼
-       │   Response: gRPC 返回 { cert_id, certificate }
-       │
-       ├── 创建用户记录，存入 cert_id（MySQL）
-       │   └── 失败 → Saga 补偿：调 ca-svc RevokeCertificate 吊销已签发证书
-       │
-       └── 返回 cert_id 给浏览器（浏览器存 localStorage，无需下载 .crt 文件，CL3）
+    ▼
+浏览器端：crypto.subtle.generateKey(RSASSA-PKCS1-v1_5 + SHA-256, modulusLength=2048, extractable=false, ["sign"])
+    ├── CryptoKey（不可导出）存 IndexedDB
+    └── 导出公钥 SPKI PEM + 计算 PoP 签名：
+          pop_signature = sign(SHA-256(email || public_key_pem || nonce))
+          （PoP 消息**不含 user_id**——user_id 由 user-svc 在注册事务前预生成，
+            浏览器在注册请求发出前不可能持有；email + 公钥 + nonce 已足以证明
+            "私钥持有 + 该邮箱与公钥绑定 + 请求新鲜"）
+    │
+    ▼
+公钥 + pop_signature 随注册请求发给 user-svc
+    │
+    ▼
+user-svc：校验公钥（算法 RSA、模长 ≥ 2048、PEM 为合法 PKIX）→ 验 PoP（GETDEL 单次消耗
+    │        challenge nonce + 用公钥验签，防重放）→ gRPC 调 ca-svc IssueCertificate
+    │        （入参 user_id / email / public_key_pem）
+    ▼
+ca-svc（CA 模块）：用模拟 CA 根证书签发用户证书 → 写入 MySQL（PoP 已由编排方 user-svc 校验）
+    │        （cert_id / user_id / email / public_key_pem / certificate_pem / serial_number / status / 时间戳）
+    ▼
+Response: { cert_id, certificate } → user-svc 创建用户记录（存 cert_id + cert_status='active' + cert_issued_at）
+    │        └── 失败 → Saga 补偿：调 ca-svc RevokeCertificate（§11.2）
+    ▼
+返回 cert_id 给浏览器（存 localStorage，无需下载 .crt 文件）
 ```
 
-> ca-svc 依赖 MySQL 做持久化存储 + Redis 做热缓存（Cache-Aside 模式）。验签时先从 Redis 查公钥和 CRL；若 Redis 未命中，降级到本地 MySQL 查询。cert_id + public_key + CRL 权威数据均在 ca-svc MySQL。浏览器端将 cert_id 存入 localStorage，签章时随签名一同提交；客户无需下载 .crt 证书文件。
->
-> **注册与证书签发原子性：** 先调 ca-svc 签发证书（成功后 cert_id + public_key + status 写入 ca-svc MySQL + Redis 缓存），再写 user 记录（仅 cert_id 引用）；若 user 记录写入失败，通过 Saga 补偿吊销已签发的证书（user-svc 调 ca-svc RevokeCertificate，见 §11.2 补偿表）。
->
-> **进程崩溃边界：** 若 user-svc 在 ca-svc 签发成功后、写 user 记录前崩溃，Saga 补偿代码无法执行，ca-svc MySQL 中留下孤儿证书。可通过定时扫描 ca-svc MySQL 中无对应 user 记录的 cert_id 清理（二期考虑）。
+**证书有效期：** 用户证书 365 天、CA 根证书 10 年（`not_before` / `not_after`，超期返回 `cert_expired`）。到期或换发：客户在账号设置页重新生成密钥对 → 签发新证 + 旧证置 `revoked(reason=superseded)`。
+
+**换发（补发）与注册同口径，强制 PoP：** 换发同样先 `GET /api/v1/auth/challenge` 取 nonce，提交 `pop_signature = sign(SHA-256(email ‖ new_public_key_pem ‖ nonce))`，由 **user-svc**（非 ca-svc，CA2）GETDEL 单次消耗后验签（U21 ③）。理由：换发会吊销旧证并覆盖签名身份，若不校验私钥持有，会话被盗即可把受害者的签署身份**永久**替换为攻击者密钥；这比会话盗用本身（access 15min / refresh 7d + 复用吊销）危害更大，故换发不得弱于注册。
+
+**ca-svc 存储口径：** 证书权威数据全在 ca-svc MySQL，**MySQL-first、不设证书缓存**（每进程生命周期仅读一次 `ca_root`，缓存无收益）；Redis 仅承载 `ca:crl` 吊销集合。CA 根证书私钥 AES-256-GCM 加密持久化，仅驻留进程内存。列清单与启动加载规则见需求文档 **CA1 / CA7**。
+
+**业务实体 ID 口径（两类）：**
+
+- **内部 ID（跨服务引用）：** `user_id` / `order_id` / `sourcing_id` 等一律应用层生成 UUIDv4，**禁止数据库自增主键作为对外业务 ID**——"先签发后落库"编排、Kafka 事件关联、幂等键构造都依赖 ID 在落库前已存在。
+- **面向用户的业务单号：** `order_no`（如 `ORD-20260901-0001`）、`cert_id`（`CERT-` + UUID）等印在单据上的编号可带稳定前缀，与内部 ID 一一映射；`order_no` 的日序号生成器（时区、原子序号、降级路径）见需求文档 **OR18**。
+- 表内可另设自增代理主键供 JOIN 使用，对外暴露与跨服务引用一律为内部 UUID。
+
+**注册与签发的原子性：** 先签发证书再写 user 记录；user 记录写入失败则 Saga 补偿吊销证书。若 user-svc 在签发成功后、写记录前崩溃，ca-svc MySQL 中留下孤儿证书——无对应 user 记录即永不被验签路径引用，作为已接受风险残留（§13.17）。
 
 ### 5.2 签章流程
 
-订单进入 PENDING 后，order-svc 通过同步 gRPC 依次执行优惠券核验/核销、合同签章、支付定金（AND 门，三者均成功才推进至 CONFIRMED）。以下为签章环节的详细流程：
-
 ```
-DRAFT → PENDING（客户确认价格后）
-    │
+order-svc → gRPC → ca-svc（合同模块）ContractRender（Go 模板渲染合同 HTML）
+    │      无状态渲染器：入参携带 customer_id / order_id + 全部渲染数据，不回查其他服务
     ▼
-order-svc AND 门编排（同步 gRPC，依次调用）：
-    ├── (1) coupon-svc：核验优惠券有效性 → 核销
-    ├── (2) contract-svc：渲染合同 HTML → 客户签章
-    └── (3) payment-svc：支付定金
-         │
-    三者均成功 ▼
-CONFIRMED
-```
-
-**签章环节内部流程：**
-
-```
-order-svc → gRPC → contract-svc 生成合同 HTML（Go 模板渲染）
-    │
+ca-svc 计算 canonical_text（模板输出的 UTF-8 原文字节，不含 signed_at / IP / 签名等签署时才产生的字段）
+    ├── document_hash = SHA-256(canonical_text)（32 字节）
+    └── 落库合同（status=generated）——**不发事件**（客户当场签章，无需异步通知）
     ▼
-客户查看合同 HTML → 点击"签章"
-    ├── 浏览器端：Web Crypto API 用本地私钥对合同哈希签名（私钥不出浏览器）
-    ├── 发送 {cert_id, document_hash, signature} 给 contract-svc
-    ├── contract-svc → gRPC → ca-svc 验证签名
-    ├── contract-svc 存储签名数据（含时间戳 + IP）
-    ├── 浏览器端：jsPDF / window.print() 渲染合同 PDF + 签名可视化叠加
-    └── 合同状态 → 已签章 ✅
+客户端经 order-svc REST：GET /api/v1/orders/{id}/contract
+    → 返回 { contract_html, signing_payload（= document_hash，32 字节，hex 编码字符串，需求 CT3 签约数据契约）, document_hash }
+    ▼
+客户查看合同 → 点击"签章"（必须用户手势触发；弹确认框显示订单号与 document_hash 前 8 字节）
+    ├── 浏览器端：crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, signing_payload)
+    │      禁止客户端对 HTML / DOM 自行求哈希；签名对象语义见 §5.3 / 需求文档 CA3 ④
+    └── POST /api/v1/orders/{id}/contract/signatures { cert_id, document_hash, signature }
+              → gateway → order-svc → gRPC → ca-svc（合同模块）
+    ▼
+ca-svc（合同模块）：
+    ├── 重算 SHA-256 与提交的 document_hash 比对 → 不等则拒绝
+    │     （InvalidArgument + WARN + 审计 action=sign_contract result=hash_mismatch；不落库、不验签）
+    ├── 校验证书归属：cert.user_id == 合同 customer_id
+    │     → 不一致则拒绝（PermissionDenied + 审计 action=sign_contract result=cert_owner_mismatch）
+    ├── 本地调用 CA 模块 VerifySignature（同进程，§5.3 判定顺序）
+    ├── 存储签名数据（服务端计算的 document_hash + 时间戳 + IP）→ 合同 status=signed，内容冻结
+    └── 返回 order-svc → 发布 #6（合同已签章，通知绑定销售）
+    ▼
+浏览器端：jsPDF / window.print() 渲染合同 PDF + 签名可视化叠加（PDF 生成与叠加均在浏览器端完成）
 ```
 
-> **AND 门编排顺序：** order-svc 先调 coupon-svc 核验/核销优惠券（优惠券无效则快速失败，避免后续无效操作），再调 contract-svc 签章，最后调 payment-svc 付定金。任一步失败则状态保持 PENDING，客户可重试。签章以 `order_id` 幂等（contract-svc 返回已有签名数据不重复写入），支付以 `{order_id}-DEPOSIT` 幂等（payment-svc Redis 去重），核销以 `{order_id}` 幂等。
->
-> **contract-svc 数据来源：** order-svc 作为编排者负责组装合同渲染所需全部数据（客户名/地址来自本地冗余、销售名来自本地冗余、产品名/规格/单价来自 order-svc 本地冗余 + gRPC 调 product-svc 验证实时价格、数量/总金额/支付条款来自订单明细），通过 gRPC `ContractRenderRequest` 传给 contract-svc。contract-svc 收到数据后直接渲染 HTML 模板，不再回查其他服务。数据量约几十字段 + 几行明细（几 KB），不存在请求体臃肿问题。contract-svc 保持无状态渲染器角色，职责单一。
->
-> contract-svc 不负责 PDF 生成和签名图片叠加——Go 生态中 HTML→PDF（需 headless Chrome/CGO）和 PDF 签名叠加（需 pdfcpu/unidoc）的实现成本与练习价值不匹配。合同以 HTML 模板渲染，PDF 生成和签名可视化下沉到浏览器端。contract-svc 专注签章流程协调和签名数据存储，替换真实 CA 时无需改动。
+**提交链路：** 客户端 → gateway → **order-svc（REST）** → **ca-svc（gRPC）**。ca-svc 不暴露 REST，浏览器不直接调用 ca-svc。
 
-### 5.3 证书吊销与历史签名
+**签章不在下单请求内：** 签章必须用户手势触发且要先看到合同，而 `GET /contract` 又需订单已存在。`PENDING` 语义相应为「**已就绪待签章待付款**」；签章是 `PENDING` 内部的独立请求，**不构成状态转换**（ca-svc 侧合同 `generated` → `signed`，订单状态不变），完成后发布 #6。核销在定金支付成功后由 order-svc 调起。
 
-吊销仅对未来生效（阻止新签名），历史已签章合同保持有效：
+**合同已签的判据在 order-svc 本地（不在消费热路径上查 ca-svc）：** `POST /orders/{id}/contract/signatures` 成功返回后，order-svc **在同一请求内**写 `orders.contract_signed_at = NOW()`；推进 `CONFIRMED` 的判据即该列 `NOT NULL`，为**本地读，无跨服务 gRPC**（§四）。
 
-- 吊销后，该证书对**新签名请求**返回 `cert_revoked` 错误
-- 已签章的历史合同**状态不变**，法律效力不受影响。吊销仅影响未来签章，每次签章时 contract-svc 调 ca-svc `VerifySignature`，ca-svc 实时检查 CRL（MySQL 持久化 + Redis 缓存），已吊销证书直接拒绝
-- CRL 不可用时（Redis + MySQL 均不可用）`VerifySignature` 拒绝并返回临时不可用错误（fail-closed），不降级放行
-- 审计日志记录 `action=revoke_cert resource=cert:CERT-xxx result=revoked`
+- **崩溃自愈：** ca-svc 已签而 order-svc 未落列（进程崩溃）时，客户端以 `order_id` 幂等重试签章端点即可补写——ca-svc 对已签合同返回已签状态、不重复验签，order-svc 收到成功响应即写列。
+- **权威源仍为 ca-svc：** `contract_signed_at` 是 order-svc 的本地副本，二者不一致时以 ca-svc 合同 `status` 为准（管理后台可查）；`VoidContract` 成功后 order-svc 同步置空该列。
 
-**CA 证书操作（纯 gRPC，与 payment-svc 同为纯 gRPC 服务，不暴露 REST 端点）：**
+**幂等口径：** 订单创建以 `Idempotency-Key`（客户端 UUID，随询价车存 localStorage）幂等，**权威判据为 `orders.idempotency_key` UNIQUE**（不引入 Redis 键）；签章以 `order_id` 幂等；支付以 `biz_no` 幂等（§5.4）；核销以 `{order_id}` 幂等。六步编排与幂等重放的实现约束见需求文档 CR1–CR8 / OR16。
 
-证书签发和吊销由 user-svc 编排，签名验证由 contract-svc 编排，均通过 gRPC 调用。管理后台的手动证书管理操作（补发证书、吊销证书、调试验签）通过 user-svc 的 REST 接口间接完成——user-svc 内部持有 ca-svc 的 gRPC client，在已有调用基础上增加对应的 handler 包装即可。
+**`ContractRenderRequest` 必须携带 `customer_id` 与 `order_id`：** 两者用于合同与订单 / 客户的归属关联（审计与按客户查询合同），**不用于通知路由**——渲染数据里的客户名是展示用字符串，不是可路由的用户 ID。ca-svc 不发布事件，无需解析 `target_user_ids`。
 
-### 5.4 模拟支付接口定义
+### 5.3 证书吊销与验签判定
 
-**调用路径：** 客户端 REST → gateway → order-svc → payment-svc（gRPC）。payment-svc 不直接面对客户端——所有支付操作由 order-svc 编排后通过 gRPC 调用，确保状态机一致性和 AND 门语义（签章+支付均成功 → CONFIRMED）。
+吊销仅对未来生效（阻止新签名），历史已签章合同状态不变。
 
-**gRPC 接口 `Pay`：**
+**`VerifySignature` 四段判定顺序（MySQL-first → CRL 纵深防御 → MySQL status 权威 → 有效期与验签）的逐段口径以需求文档 CA3 为权威源。** 三条设计原则保留在此：
 
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `idempotency_key` | string | 幂等去重键，order-svc 按 `{order_id}-{payment_type}` 生成 |
-| `order_id` | string | 订单 ID |
-| `amount` | decimal | 金额 |
-| `payment_type` | enum | `DEPOSIT`（定金）/ `BALANCE`（尾款） |
-| `payment_method` | enum | `PAYPAL` / `ALIPAY` / `T_T` |
+- **fail-closed：** MySQL 不可用返回 `Unavailable`，**绝不伪装成 `valid=false`**——基础设施故障与业务否定是两类错误，混在一起会让"库挂了"被当成"签名无效"写进审计。
+- **"记录不存在"是业务拒绝而非可用性信号：** 返回 `FailedPrecondition`、不计入熔断、不触发重试——伪造 `cert_id` 连续请求不得据此打开 ca-svc 熔断。
+- **Redis CRL 只是纵深防御、永不作为放行依据：** 放行判定永远以 MySQL `status` 为准（第 3 段），Redis 集合为空 / 未重建 / 被篡改均不影响正确性。
 
-**行为：** payment-svc 以 `idempotency_key` 做 Redis 去重（已存在则返回原结果）。完整幂等策略见 §11.3。
+**历史签章重验（as-of）：** 管理后台调试验签与纠纷取证按**签约时刻**判定（`verify_at` = 合同 `signed_at`；跳过 CRL 段、`revoked_at ≤ verify_at` 才拒绝）——Redis CRL 无时间维度，"当前已吊销"不代表"签约时已吊销"。段修正与 `revoked_at` 列见需求文档 **CA9**。
 
-**退款：** 订单取消的 Saga 补偿中，order-svc 通过同一 gRPC 接口调 payment-svc 执行退款（原路返回），见 §11.2。退款幂等键格式为 `{order_id}-REFUND`，与支付幂等键 `{order_id}-{payment_type}` 不冲突。
+**吊销写入：** 先 MySQL `UPDATE status='revoked'`，同事务提交后 `SADD ca:crl`；Redis 写入失败不回滚 MySQL（下一次验签由第 3 段兜底）。审计 `action=revoke_cert`。
 
-**gRPC 查询接口 `QueryPayment`：** 超时后 order-svc 通过此接口查询支付结果（区分"超时但成功"与"超时但失败"），见 §11.4。
+**CA 证书操作入口（ca-svc 纯 gRPC）：** 签发与吊销由 user-svc 编排，验签由合同模块本地调用；管理后台的手动操作经 user-svc REST 间接完成。**证书补发不是管理后台功能**——公钥只能来自用户浏览器，补发为**持证用户自助**（客户与供应商两角色均可，端点同口径；客户端入口见 §8.1，供应商 Portal 的 MVP 不提供入口），ca-svc 无 reissue 原语（补发 = 吊销旧证 + 签发新证）。
+
+**签发 / 吊销超时判定：** ca-svc 提供 `GetCertificate`（按 `cert_id` 单证查询，只读）原语，供吊销超时后判定“超时但成功 / 超时但失败”；**签发超时无查询原语**（`cert_id` 尚未产生）——注册失败由客户端重试，可能残留孤儿证书（已接受风险，§5.1）。ca-svc 不提供列表类 RPC（证书列表由 user-svc 冗余字段支撑，§8.2 证书管理）。
+
+### 5.4 模拟支付网关
+
+**调用路径：** 客户端 REST → gateway → order-svc → payment-svc（gRPC）。payment-svc 不直接面对客户端；收银台页面由 gateway SSR 渲染（扮演第三方网关页面）。
+
+**收银台页取数契约（方案级，端点定义见需求 OR19）：** gateway 渲染 `GET /api/v1/cashier/{payment_no}` 时，先经 order-svc REST `GET /api/v1/payments/{payment_no}`（order-svc 内部转 payment-svc `QueryPayment`，按 `payment_no` 查询）取 `amount` / `currency_code` / `expire_at` / `status` / `pay_token` 后注入模板；`pay_token` 由服务端下发用于 `ConfirmPay`（HMAC 挡"绕过收银台直调 ConfirmPay"），**客户端不得自行构造、不得本地缓存为长期凭据**。收银台页本身由 gateway 提供（`webrender`），不落在 order-svc。
+
+**gRPC 接口与支付宝模板的对应**（入参 / 返回 / 逐条约束见需求文档 PAY2–PAY12）：
+
+| gRPC | 对应支付宝 | 要点 |
+|------|-----------|------|
+| `CreatePayment` | `alipay.trade.page.pay` | 受理下单，返回 `pay_token`（HMAC 验签，挡"绕过收银台直调 `ConfirmPay`"） |
+| `ConfirmPay` | 收银台付款 | 模拟 90% 成功 / 10% 失败；成功发布 `payment.succeeded` |
+| `QueryPayment` | `alipay.trade.query` | 查单；**惰性关单在此触发**（不设专用定时器） |
+| `ClosePayment` | `alipay.trade.close` | **CAS 关单**，`SUCCESS` 不得被覆盖（§四） |
+| `Refund` | `alipay.trade.refund` | 同步返回；取消类退款用确定性 `refund_no`（PAY7） |
+
+**支付单状态机（5 态）：** `INIT` → `SUCCESS` / `FAILED`（非终态，可重试）/ `CLOSED` / `REFUNDED`；重开规则（`seq+1`、同单上限 5 张）、幂等键作用域与五段处理顺序见需求文档 **PAY16 / PAY17 / PAY5**。
+
+**幂等与重开的分工（不可混为一谈）：** `biz_no = {order_id}-{payment_type}-{seq}` 是**调用方幂等键**——同一 `biz_no` 无论重放多少次都只对应一张支付单，payment-svc 命中历史即返回原结果、**绝不派生第二张单**；"重开"是**换一个新 `biz_no`**（`seq+1`）的新请求，由 **order-svc** 依据本地支付单台账（§七）递增 `seq` 后发起，payment-svc 只负责校验上一张单确已终结（`FAILED` / `CLOSED` / `REFUNDED`）与累计上限。若把"同一 `biz_no` 重放"也解释为重开，幂等键即失效（一次网络重试就会多出一张支付单）。
+
+**金额与币种：** MVP 单币种 USD（`currency_code` 落库透传、不做汇率转换）；`DECIMAL(12,2)` 四舍五入到分；定金 30%、尾款 = 总额 − 定金（减法消除舍入差额）。金额链锚点与逐项公式见 **GC26 / PAY18 / PR20**。
+
+**事件是加速器，查单是裁决：** `payment.succeeded` 直接发布（payment-svc 不入 Outbox），丢失或延迟由 order-svc 在查单路径上幂等补推（乐观锁拒绝重复推进）——与支付宝"异步通知可能丢、商户以查单 / 对账为准"同构。前端收银台与订单页轮询查单拿终态（**PAY11 ②**）。
+
 
 ---
 
@@ -759,430 +858,336 @@ GET /ws/chat?token=eyJhbG... HTTP/1.1
 Upgrade: websocket
 ```
 
-notify-svc 在握手阶段验证 JWT（使用与 gateway 相同的 `pkg/jwtx` 对称密钥验签），提取 `user_id` 和 `role`，拒绝无效 token 的连接。客户端 JS 从 `localStorage` 读取 token 拼接 URL。
+notify-svc 在握手阶段用与 gateway 相同的 `pkg/jwtx` 验签，提取 `user_id` 与 `role`，拒绝无效 token 的连接；同时校验 `user:revoked_at:{user_id}`（`token.iat < revoked_at` → 拒绝，§13.5）。客户端 JS 从**内存**取 access token 拼接 URL（页面刷新后内存为空，须先以 refresh token 续期再建连，见**前端需求文档** FW6 / FW8）。
 
-> **URL scheme：** 生产环境（K8s Ingress 终止 TLS）使用 `wss://<host>/ws/chat?token=...`；本地开发无 Ingress 使用 `ws://localhost:8089/ws/chat?token=...`（notify-svc 直连 8089，不经 gateway）。
+**URL scheme：** 生产（Ingress 终止 TLS）`wss://<host>/ws/chat?token=...`；本地开发 `ws://localhost:8089/ws/chat?token=...`（notify-svc 直连 8089，不经 gateway）。Ingress 必须单列 `/ws/chat` 路由指向 `notify-svc:8089`。
+
+**Token 入 URL 的强制缓解措施：**
+
+1. notify-svc 的 HTTP 访问日志必须脱敏——记录升级请求时剥离 `token` 查询参数，只记 `user_id` 与连接结果；
+2. Filebeat 采集规则对 `/ws/chat*` 路径剥离 query string，ES 中不出现原始 URL；
+3. Ingress 访问日志同样关闭 query string 记录；
+4. access token 有效期 15min（§13.5）；
+5. **浏览器历史与 Referer**：客户端不得把带 `token` 的 URL 写入 `history` / 本地持久化（建连后即以 `history.replaceState` 清掉查询参数，或干脆用 `fetch` + 内存变量拼装、不落 URL 栈）；页面侧由 `Referrer-Policy: strict-origin-when-cross-origin`（§13.16）限制 Referer 外泄。
+
+**共享对称密钥的强制对冲措施：**
+
+1. 密钥仅经 Secret / `.env` 注入，禁止硬编码、禁止进仓库（§13.9）；
+2. 内部 gRPC 调用方**声明**（非密码学认证，见 §13.17 的命名口径）：各 gRPC server 配置 `grpcx.ServiceAuthInterceptor` 调用方白名单（ca-svc 仅放行 `order-svc`（合同）与 `user-svc`（证书）；payment-svc 仅放行 `order-svc` 与 `gateway`（Dashboard））；
+3. **业务服务端使用 `pkg/jwtx` 自行验签 JWT 取 `user_id` / `role`，作为面向终端用户端点 `RequireRole` 鉴权的唯一依据**（内部调用的 JWT 透传 / 豁免边界见 §13.17）；gateway 注入的 `X-User-Id` / `X-User-Role` 仅用于日志与链路标注，不参与鉴权。
 
 ### 6.2 消息路由
 
 ```
-客户点击"联系销售"按钮
-    │
+客户点击"联系销售"
     ▼
 notify-svc 建立 WebSocket 连接（JWT 已认证）
-    │
-    ├── 根据客户绑定的 sales_id 路由
-    ├── 销售端收到通知（WebSocket push）
-    └── 建立一对一聊天通道
-    │
-▼
+    ├── 握手时 gRPC 调 user-svc 取客户绑定的 sales_id，缓存到连接上下文（不做持续同步）
+    ├── 会话元数据（参与者 / 最后消息 / 各方已读位点）落 MongoDB，销售端在会话列表与会话未读数中即时可见
+    │     （**不单设「会话建立」WS 帧**——客户建连后必然紧随首条消息，#1 已经 WS 直达销售，独立帧无信息增量）
+    └── 建立一对一询盘会话（售前询盘与售后共用同一会话）
+    ▼
 双向实时通信
-├── 客户发消息 → notify-svc 广播 → 销售端
-├── 销售回复 → notify-svc 广播 → 客户端
-└── 消息持久化 → MongoDB（聊天记录 + 消息历史）
+├── 客户发消息 → 先落 MongoDB 聊天记录（服务端分配 seq）→ 经 Redis Pub/Sub 广播 → 销售端
+├── 销售回复 → 同上反向
+└── 客户点「把选品清单发给销售」→ 客户端将询价车快照作为**一条普通 IM 消息**（`kind=product_list`）发出
+      → 同样落库 + 广播，即 #1
+      （不是 order-svc 发布的系统卡片，订单侧无任何业务对象；
+        payload = 品类 / 数量 / 前端计算总价，**纯展示数据**，
+        服务端不采信其中价格，也不可据此下单——下单走询价车 → `POST /api/v1/orders`）
 ```
 
 ### 6.3 多副本路由
 
-多副本部署时，客户和销售可能连接不同 notify-svc 实例。采用 **Redis Pub/Sub** 作为消息底板：
+多副本部署时客户与销售可能连接不同 notify-svc 实例，采用 **Redis Pub/Sub** 作为消息底板：每个实例订阅全局频道，收到消息后检查目标用户是否在本实例连接表中，命中则本地推送。
 
 ```
 实例 A（客户连接）──→ Redis Pub/Sub ──→ 实例 B（销售连接）
 ```
 
-每个实例订阅全局频道，收到消息后检查目标用户是否在本实例连接表中，命中则本地推送。用户-销售映射在 WebSocket 连接建立时通过 gRPC 调 user-svc 查询 `sales_id` 并缓存到连接上下文中，不做持续同步（与产品名冗余同步场景不同——订单冗余字段需要高频实时查询，而销售绑定仅在连接建立时查询一次）。
-
-**WebSocket 连接生命周期管理：**
-
 | 机制 | 说明 |
 |------|------|
-| 心跳 | 服务端每 30s 发送 ping 帧，客户端 pong 响应；60s 无响应断开连接 |
-| 断线重连 | 客户端采用指数退避重连（1s/2s/4s/8s…上限 30s） |
-| 连接上限 | 单实例最大连接数通过配置限制，超限返回 503 |
+| 心跳 | 服务端每 30s 发 ping 帧，客户端 pong 响应；60s 无响应断开 |
+| 断线重连 | 客户端指数退避（1s/2s/4s/8s…上限 30s） |
+| 连接上限 | 单实例最大连接数由配置限制，超限返回 503 |
 | 多设备登录 | 同一用户允许多设备登录，所有活跃连接均收到推送 |
+| 供应商连接 | 使用相同 JWT 认证机制（`/ws/chat?token=...`），按 `role=supplier` 区分路由；竞价类事件（#8 / #10 / #33）按 `target_user_ids` 过滤，notify-svc 不反向查询 |
 
-**供应商连接：** 供应商 WebSocket 通知连接使用相同的 JWT 认证机制（`/ws/chat?token=...`），notify-svc 根据 JWT 中的 `role=supplier` 区分路由。供应商收到的事件由 Kafka 消息中的 `target_user_ids` 过滤，notify-svc 不反向查询。
+### 6.4 持久层：先落库再推送与离线补投
+
+**先落库再推送（不可颠倒）：** 聊天消息一律先写 MongoDB 再经 Redis Pub/Sub 广播；站内通知一律先写 inbox 再推 WS / 发邮件。推送失败（目标用户离线、实例崩溃、邮件退信）**不影响消息可达性**——对方重连时经补投取得，或下次打开消息中心看到全量历史。
+
+**离线补投（WS 重连）：** 客户端重连时携带 `last_seq`（本地已收到的最大会话序号），notify-svc 按 `conversation_id` + `seq > last_seq` 从 MongoDB 补投增量，**补投完成后才开始转发实时消息**（避免乱序）。`seq` 由服务端落库时按会话单调递增分配，客户端不得自行编号。单次上限与原子分配的实现约束见需求文档 N24 / N27。
+
+**会话元数据（第三类集合，与聊天记录 / inbox 并列）：** 会话本体（参与者 `customer_id` + `sales_id`、最后消息摘要与时间、`last_seq`、**各参与者的已读位点 `last_read_seq`**）独立成集合，支撑会话列表排序与**会话维度未读数**（`seq > last_read_seq`）。会话未读数与 inbox 未读数是两套计数、两个端点，不得合并；已读位点须有显式上报入口（否则会话红点无法清零）。字段与端点见需求文档 N42 / N36。
+
+**活连接也要能自愈（订阅断连场景）：** Redis Pub/Sub 无持久化——实例与 Redis 的订阅连接闪断期间发布的消息不会补发，而该实例上的客户端 WS 仍健康、不会触发重连，"重连补投"永不发生，消息对活连接用户静默丢失。故补投不能只挂在"WS 重连"上：客户端每收到一条消息即校验 `seq` 连续性，发现跳号就主动补拉增量（补拉期间缓存实时消息，补完按序回放）。消息已先落 MongoDB，任意时刻都能补。后续可评估改用 Redis Streams（消费者组 + 至少一次投递）替代 Pub/Sub。
+
+**聊天记录集合（与会话元数据、inbox 为三套独立集合）：**
+
+| 字段 | 口径 |
+|------|------|
+| `conversation_id` | 客户 ↔ 绑定销售一对一会话（售前询盘与售后共用） |
+| `seq` | 会话内单调递增，服务端 `findAndModify` 原子分配，**客户端不得自行编号** |
+| `kind` | `text`（默认）/ `product_list`（选品清单卡片）。**仅影响客户端渲染，服务端不做业务解析** |
+| `payload` | `kind=text` 为正文；`kind=product_list` 为 `{items:[{product_id, name, spec, qty, snapshot_price}], total, currency_code, sent_at}`——**纯展示数据**，服务端不采信其中价格、不校验 `product_id` 存在性、**不创建任何业务对象**（下单仍走询价车 → `POST /api/v1/orders`，§3.2） |
+| 幂等 | 客户端为每条消息携 `client_msg_id`，`{conversation_id, client_msg_id}` 唯一索引，WS 重发不产生重复消息 |
+
+选品清单卡片**不经 Kafka、不经 order-svc**：它就是一条普通 IM 消息，走与客户手打消息完全相同的落库 + Pub/Sub 广播路径（§6.2）。它是销售端「客户想买什么、多少钱」的唯一询盘锚点，但**不建任何服务端对象**。
+
+**IM 输出的 XSS 硬约束（与 §13.6 同一实现，WS 推送路径视同出库）：** ① notify-svc 对 **Pub/Sub 广播帧**与**历史消息接口（`GET /conversations/{id}/messages`）输出**统一做出库 XSS 过滤——聊天记录入库保留原文，出库（广播 / 接口响应）时过滤，与 SSR 复用 §13.6 同一过滤器；② `kind=product_list` 卡片字段（`name` / `spec` 等由客户端组包）服务端做**长度上限 + 字符白名单校验**（此为安全校验，与"不采信价格、不校验 `product_id` 存在性"的业务口径不冲突）；③ 客户端渲染聊天内容一律用 `textContent`，**禁止 `innerHTML` 拼接**（手写原生 JS，不在 HTMX / Alpine.js 自动转义范围内，具体实现约束下沉前端需求文档）。
+
+**站内消息 inbox（与聊天记录、会话元数据为三套独立集合）：**
+
+| 项 | 口径 |
+|------|------|
+| 写入 | notify-svc 消费 Kafka 事件后，按接收方逐人写一行（写扩散），再按矩阵推 WS / 发邮件 |
+| 幂等 | `{event_id, target_user_id}` 唯一索引，Kafka 重复消费不产生重复站内消息 |
+| 已读 | 支持单条已读与全部已读；未读数 = `read=false` 计数 |
+| 索引 | `{user_id, read, created_at}` 复合索引，支撑未读数与列表分页 |
+| 分页 | 游标分页（`created_at` + `_id`），**不使用 `skip`** |
+| 保留 | TTL 180 天（聊天记录同 180 天），由 MongoDB TTL 索引自动清理 |
+
+> notify-svc 的 REST 端点定义见需求文档「REST 端点总表」，本节不重复。
 
 ---
 
 ## 七、关键事件 & 通知矩阵
 
-> **事件 Payload 设计原则：** 发布到 Kafka 的事件消息须携带 `target_user_ids`（已解析的目标用户 ID 列表），由事件发布方在发布前完成用户解析。notify-svc 仅根据 `target_user_ids` 做路由推送，不反向查询其他服务解析"该订单的跟单员/销售是谁"。其他服务间事件（如字段同步）的消息体由发布方携带最新字段值（如 `{supplier_id, 全量标签列表}`），消费方直接更新本地副本，不做回查（例外：订单冗余名称列为下单时一次性快照，改名事件不回写，见 S4/S5 快照口径）。
->
-> 通知事件的 Kafka `event_type` 标识符（dot.case 格式）在需求提取阶段定义，遵循服务间事件已确立的命名惯例（如 `order.inquiry.created`、`contract.generated`）。
+**事件 Payload 目标字段（双轨制，二选一，由发布方在发布前填好）：**
 
-| # | 事件 | 业务触发方 | 发布服务 | 通知对象 | 通知方式 |
-|---|------|-----------|----------|----------|----------|
-| 1 | 新询盘 | 客户 | order-svc | 绑定销售 | WebSocket + 站内消息 |
-| 2 | 在线客服消息 | 客户/销售 | notify-svc（WebSocket 直传） | 对方 | WebSocket |
-| 3 | 报价单已发送 / 销售改价 | 销售 | order-svc | 客户 | WebSocket + 邮件 |
-| 4 | 定金支付成功 | 客户 | payment-svc | 跟单员 + 销售 | WebSocket + 站内消息 |
-| 5 | 合同已生成 | 系统 | contract-svc | 客户 | WebSocket + 邮件（含合同链接） |
-| 6 | 合同已签章 | 客户 | contract-svc | 跟单员 + 销售 | WebSocket + 站内消息 |
-| 7 | **采购需求已发布** | 系统 | sourcing-svc | 匹配供应商 | WebSocket + 站内消息 🆕 |
-| 8 | **报价即将截止** | 系统 | sourcing-svc | 未报价供应商 | WebSocket（提醒）🆕 |
-| 9 | **报价已截止** | 系统 | sourcing-svc | 跟单员 | WebSocket + 站内消息 🆕 |
-| 10 | **供应商已选定** | 管理层 | sourcing-svc | 中标/未中标供应商 + 驻场监造 | WebSocket + 站内消息 🆕 |
-| 11 | 生产单已下发 | 跟单员 | order-svc | 供应商 + 驻场监造 | WebSocket + 站内消息 |
-| 12 | 生产进度更新 | 驻场监造 | order-svc | 跟单员 + 销售 | WebSocket + 站内消息 |
-| 13 | 质检通过 | 驻场监造 | order-svc | 跟单员 | WebSocket + 站内消息 |
-| 14 | 质检不通过 | 驻场监造 | order-svc | 跟单员 | WebSocket + 站内消息 |
-| 15 | 订舱已确认 | 跟单/物流 | order-svc | 供应商 + 驻场监造 | WebSocket + 站内消息 |
-| 16 | 提单已录入 | 跟单员 | order-svc | **客户（自动邮件+电子提单）** | 邮件 |
-| 17 | 订单已出运 | 系统 | order-svc | 客户 + 销售 + 跟单 + 供应商 | WebSocket + 站内消息 |
-| 18 | 尾款支付成功 | 客户 | payment-svc | 销售 + 跟单 + 管理 | WebSocket + 站内消息 |
-| 19 | 订单完成 | 系统 | order-svc | 客户 + 销售 + 跟单员 + 供应商 | WebSocket + 站内消息 |
-| 20 | 调价审批请求 | 销售 | order-svc | 高级管理 | WebSocket + 站内消息 |
-| 21 | 调价审批结果 | 高级管理 | order-svc | 销售 | WebSocket + 站内消息 |
-| 22 | 竞价审批请求 | 跟单员 | sourcing-svc | 高级管理 | WebSocket + 站内消息 🆕 |
-| 23 | 竞价审批结果 | 高级管理 | sourcing-svc | 跟单员 | WebSocket + 站内消息 🆕 |
-| 24 | 评价待审核 | 客户 | review-svc | 管理 | WebSocket + 站内消息 |
-| 25 | 优惠券到期提醒 | 系统 | coupon-svc | 客户 | 邮件 + 站内消息 |
-| 26 | 新优惠券发放 | 系统/管理 | coupon-svc | 客户 | 邮件 + 站内消息 |
-| 27 | 优惠券已核销 | 客户 | coupon-svc | 客户 | WebSocket + 站内消息 |
-| 28 | 评价审核通过 | 管理 | review-svc | 客户（评价作者） | WebSocket + 站内消息 |
-| 29 | 评价审核驳回 | 管理 | review-svc | 客户（评价作者） | WebSocket + 站内消息 |
-| 30 | 订单已取消 | 系统/客户 | order-svc | 客户 + 绑定销售 + 跟单员 + 相关供应商 | WebSocket + 站内消息 |
-| 31 | 供应商注册待审核 🆕 | 供应商 | user-svc | 管理 + 高级管理（target_user_ids 由 user-svc 本地查询解析） | WebSocket + 站内消息 |
-| 32 | 供应商审核结果（通过/拒绝）🆕 | 管理 | user-svc | 供应商本人（审核通过时尚无在线会话，邮件必达） | WebSocket + 站内消息 + 邮件 |
+| 字段 | 用途 | 适用通知 | 解析方 |
+|------|------|----------|--------|
+| `target_user_ids` | 具体用户 ID 列表 | 能确定到个人的通知（客户本人、绑定销售、中标供应商、驻场监造、供应商本人；**发布方自身即用户数据权威源时的角色组亦走本轨**——如 #31 由 user-svc 本地解析全部 admin / senior_admin） | 发布方（从自身订单 / 业务记录 / 本地用户表取得） |
+| `target_roles` | 角色名列表 | 目标是角色组、且发布方无用户数据的通知（仅 #22） | **notify-svc**（经 user-svc gRPC `ListUserIDsByRole` 解析为 user_id 列表） |
 
-> 支付事件（#4 定金、#18 尾款）仅通知后台角色，不推送给付款客户本人——客户在浏览器端已通过同步接口获得即时确认，无需重复推送。
+`target_roles` 解析边界：**禁止**查询业务实体关联，**允许**查询静态角色成员目录。服务间字段同步事件的消息体由发布方携带最新字段值，消费方直接更新本地副本、不做回查（例外：订单冗余名称为下单时快照，不回写，见 SE5）。
+
+**订单人员字段（`target_user_ids` 轨的前提）：** 目标为绑定销售的有 #1/#4/#6/#10/#12/#13/#17/#19/#30（#10 由 sourcing-svc 经 `order.confirmed` 携带的 `sales_id` 解析）；目标为驻场监造的有 #11/#17；目标为选定供应商的有 #10/#11/#17/#19/#30。orders 表必须含：
+
+| 字段 | 说明 | 赋值时机 |
+|------|------|----------|
+| `sales_id` | 绑定销售 | **确认订单（创建 `PENDING`）时**写入，数据源为 user-svc 的客户绑定关系（创建请求只读校验阶段经 gRPC `GetUser` 获取，§3.2） |
+| `supplier_id` | 选定供应商 | 消费 `sourcing.supplier.selected` 推进至 SUPPLIER_SELECTED 时写入 |
+| `inspector_id` | 驻场监造 | 供应商选定之后指派，可为空 |
+
+三字段为订单的"当前负责人"引用（人员更换时可更新），与 `customer_name` / `sales_name` 的下单一次性快照口径不同。`inspector_id` 未指派则不推送该类通知；`supplier_id` 同时是供应商 Portal 过滤订单数据的依据。
+
+**`orders` 表三个专用列：** `idempotency_key`（VARCHAR(36) **UNIQUE**，客户端 `Idempotency-Key`，§11.3）、`prepared_at`（DATETIME **NULL**，合同与定金支付单就绪时间戳，§四）、`contract_signed_at`（DATETIME **NULL**，合同签章时间戳，§5.2）。三列共同承接下单前置准备的可重试职责，**不为此新增任何表**。
+
+**下单一次性快照列：** `customer_name` / `sales_name` / **`delivery_address`**（合同抬头与收货地址，下单请求提交、随订单落库，合同渲染的唯一数据源，§5.2 CT2）——快照口径与人员引用相反，改名 / 改址均不回写历史订单。
+
+**供应商交期（`supplier_lead_days`）：** 中标报价的交期随 `sourcing.supplier.selected` 过河、与 `supplier_id` 同事务写入 orders——供应商侧"交期"（采购单详情、订单视图）与销售 / 管理的出运参考都读本地列，**不为此回查 sourcing-svc**（跨服务查询策略：能冗余就别调）。
+
+**支付单引用：** order-svc 须本地留存每张支付单的 `payment_type` / `seq` / `biz_no` / `payment_no`（台账列或子表，见需求 O1）——查单兜底推进（§5.4「查单是裁决」）与失败重开（`seq+1`）都要求 order-svc 能定位"该订单该类型的最新支付单"，而 payment-svc 只提供按 `biz_no` / `payment_no` 的查询原语。**`seq` 由 order-svc 递增并写入 `biz_no`**，payment-svc 只按 `biz_no` 幂等（同一 `biz_no` 永不新建第二张单，重开必须是新 `biz_no`）。
+
+通知事件的 Kafka `event_type` 采用 dot.case（如 `order.confirmed`、`sourcing.supplier.selected`、`order.qc.recorded`）。
+
+### 通知矩阵（19 条）
+
+通道列口径：**inbox** = 站内消息（MongoDB，全量通知的事实源）；**WS** = WebSocket 实时推送；**邮件** = SMTP。三者非互斥，`✓` 表示该通道参与。
+
+| # | 事件 | 业务触发方 | 发布服务 | 通知对象 | inbox | WS | 邮件 |
+|---|------|-----------|----------|----------|:---:|:--:|:---:|
+| 1 | 在线询盘消息（售前询盘与售后统一入口，含客户发送的选品清单卡片） | 客户 / 销售 | notify-svc（WS 直传 + 聊天记录落库）；**订单侧不参与**（无对应 Kafka 事件） | 对方（客户 ↔ 绑定销售） | —（聊天记录） | ✓ | — |
+| 4 | 定金支付成功 | 客户 | order-svc | 绑定销售 | ✓ | — | — |
+| 6 | 合同已签章 | 客户 | order-svc | 绑定销售 | ✓ | — | — |
+| 7 | 采购需求已发布 | 系统 | sourcing-svc | 匹配供应商 | ✓ | — | ✓ |
+| 8 | 报价即将截止 | 系统（leader 定时器） | sourcing-svc | 未报价供应商 | ✓ | ✓ | — |
+| 10 | 供应商已选定 | 高级管理（选定动作） | sourcing-svc | 中标 / 未中标供应商 + 绑定销售（`target_user_ids=[sales_id]`） | ✓ | ✓ | — |
+| 11 | 生产单已下发 | 驻场监造（生产开始确认） | order-svc | 供应商 + 驻场监造 | ✓ | — | — |
+| 12 | 生产进度更新 | 驻场监造 | order-svc | 绑定销售 | ✓ | — | — |
+| 13 | 质检结果（通过 / 不通过，payload 携 `result`） | 驻场监造 | order-svc | 绑定销售 | ✓ | — | — |
+| 16 | 提单已生成（电子提单） | 销售（出运登记） | order-svc | 客户 | ✓ | — | ✓（含提单附件） |
+| 17 | 订单已出运 | 系统 | order-svc | 客户 + 绑定销售 + 供应商 + 驻场监造 | ✓ | — | ✓ |
+| 19 | 订单完成（尾款支付成功即完结） | 系统 | order-svc | 客户 + 绑定销售 + 供应商 | ✓ | — | — |
+| 22 | 待选定供应商 | 系统（报价截止 + 排序完成 / 不足 3 家不排序） | sourcing-svc | 高级管理（`target_roles=["senior_admin"]`） | ✓ | ✓ | — |
+| 25 | 优惠券到期提醒 | 系统 | product-svc（优惠券模块） | 客户 | ✓ | — | ✓ |
+| 26 | 新优惠券发放 | 系统 / 管理 / 销售（定向） | product-svc（优惠券模块） | 客户 | ✓ | — | ✓ |
+| 30 | 订单已取消 | 系统 / 客户 | order-svc | 客户 + 绑定销售 +（`supplier_id` 非空时）选定供应商 | ✓ | — | ✓ |
+| 31 | 供应商注册待审核（`user.supplier_registration.submitted`） | 供应商（自助注册） | user-svc | 全部管理 + 高级管理（`target_user_ids`，发布方本地解析） | ✓ | — | — |
+| 32 | 供应商审核结果（`user.supplier_review.completed`，payload 携 `result=approved\|rejected`） | 管理 / 高级管理（审核动作） | user-svc | 供应商本人 | ✓ | — | — |
+| 33 | 竞价中止 | 系统（消费 `order.cancelled`） | sourcing-svc | 已报价供应商 | ✓ | ✓ | — |
+
+**矩阵说明 — 通道分层：**
+
+- **inbox 先行，推送后置：** 除 #1 外的全部 18 条通知**必须先写 MongoDB inbox 再推 WS / 发邮件**。推送失败、用户离线、邮件退信均不影响可达性。WS 只是「让红点亮得更快」的加速器，不是投递保障。
+- **WS 收窄判据：** 仅当「接收方需立即行动或立即停止行动」时才走 WS。据此保留 5 条——#1（双向 IM）、#8（供应商须在 deadline 前提交）、#10（中标方安排生产 / 未中标方停止投入）、#22（高级管理执行选定）、#33（已报价供应商停止报价）。其余低频，inbox + 邮件 + 轮询足够，不再维护 WS 帧类型。
+- **未读数轮询不可移除：** 客户端每 30–60s 轮询未读数（轻量 count）；WS 在线时可由服务端推 count 增量降低频率，但轮询是断连期间的兜底。
+- **离线补投：** WS 重连时客户端携带 `last_seq`，notify-svc 从 MongoDB 补投增量（§6.4）。这是 inbox / 聊天记录与 WS 的连接点，也是两者不能二选一的原因。
+
+**各条目口径（只列易错点，其余见对应流程章节）：**
+
+- **#4 定金支付成功：** 仅通知后台角色，不推送付款客户本人（客户在收银台 / 订单页轮询 `QueryPayment` 获得即时确认）；`payment-events` 由 order-svc 消费以推进状态，notify-svc 不消费该 topic，#4 由 order-svc 转发布。
+- **#19 订单完成：** 尾款支付成功与订单完成是**同一时刻**（SE10），故合并为一条、接收方取并集；客户收到的是「订单完成」里程碑语义，不是「支付成功」回执。
+- **#16 提单已生成：** payload 携 `bl_object_key` 与 `bl_download_url`（`S3_PUBLIC_ENDPOINT` 签发的 **24h** 预签名 GET，另携 `url_expires_at` 供 notify-svc 判超时——时效放宽以覆盖消费延迟与邮件重试窗口，需求 FF8 / N20），notify-svc 直接下载作邮件附件、不持有 S3 凭据；邮件与 inbox **均附「到订单详情页重新获取下载链接」指引**（URL 24h 过期，inbox 长期留存，不得当持久可用链接）。（其余消费方亦会收到该 URL，属持票人凭证的内网暴露面，已登记为接受风险，见 §13.17）
+- **ca-svc 不发布任何事件：** 合同生成是确认订单请求内的一环，客户当场签章，无需异步通知；ca-svc 不接 Kafka，签章后由 order-svc 发布 #6 通知绑定销售。
+- **#31 / #32 供应商注册审核：** 两条均**仅 inbox**（不新增 WS 帧、不发邮件）——管理侧另有"待审核列表"入口，供应商侧下次登录即见 inbox；接收方均由 **user-svc 作为发布方**在本地解析（#31 = 全部 admin / senior_admin，#32 = 供应商本人），**不占用 `target_roles` 轨**（避免 notify-svc 为审核链路反向查用户）。审核结果亦是"被拒供应商后续由管理员启用"时的告知通道（`result=approved`）。
+
+**编号约定：** 服务间事件编号采用 **SE 前缀**（避免与需求文档 sourcing 章节的 S 编号混淆）；矩阵与服务间事件的编号均**非连续**，未列出的编号不使用。
 
 ### 服务间事件（非通知类）
 
-以下事件用于服务间业务逻辑（状态机推进、数据同步、行为触发），notify-svc 以独立 consumer group 消费其中部分事件用于用户通知（见 §2.3 通知事件流）：
+| # | 事件 | Topic | 发布方 | 消费方 | 用途 |
+|---|------|-------|--------|--------|------|
+| SE1 | `order.confirmed` | order-events | order-svc | sourcing-svc | 自动生成采购寻源单 |
+| SE2 | `sourcing.review.started` | sourcing-events | sourcing-svc | order-svc（+ notify-svc 以独立 consumer group 推 #22） | 推进订单至 SOURCING_REVIEW |
+| SE3 | `sourcing.supplier.selected` | sourcing-events | sourcing-svc | order-svc（+ notify-svc 推 #10） | 推进订单至 SUPPLIER_SELECTED，同事务写 `supplier_id` |
+| SE5 | `user.name.changed` | user-events | user-svc | —（不消费） | 用户改名审计账；订单冗余 `customer_name` / `sales_name` 为下单快照，不回写 |
+| SE6 | `user.supplier_tag.changed` | user-events | user-svc | sourcing-svc | 供应商能力标签副本全量覆盖（变更仅对新寻源生效） |
+| SE7 | `order.completed` | order-events | order-svc | product-svc（行为发券，+ notify-svc 推 #19） | 行为优惠券发放；与 #19 为同一事件、两个 consumer group |
+| SE8 | `order.cancelled` | order-events | order-svc | sourcing-svc（中止竞价 → #33；**无对应寻源单（如 PENDING 取消）→ 幂等忽略**） | 中止进行中的竞价流程（#30 走 SE13，不消费本事件） |
+| SE13 | `order.cancelled.notified` | order-events | order-svc | notify-svc（#30） | 订单已取消通知；全取消区间统一路径（§四 #30 投递口径） |
+| SE9 | `user.supplier.changed` | user-events | user-svc | sourcing-svc | 供应商主数据副本全量覆盖（`{supplier_id, name, status, tags[], full_snapshot}`） |
+| SE10 | `payment.succeeded` | payment-events | payment-svc | order-svc | 推进 PENDING → CONFIRMED / SHIPPED → COMPLETED |
+| SE11 | `payment.closed` | payment-events | payment-svc | order-svc | 关单结果；订单保持 PENDING，可重开支付单 |
+| SE12 | `payment.refunded` | payment-events | payment-svc | order-svc | 退款结果（审计与对账，无状态推进） |
 
-| # | 事件 (Kafka topic) | 发布方 | 消费方 | 用途 |
-|---|-------------------|--------|--------|------|
-| S1 | `order.confirmed` | order-svc | sourcing-svc | 启动采购寻源 |
-| S2 | `sourcing.review.started` | sourcing-svc | order-svc | 推进订单至 SOURCING_REVIEW |
-| S3 | `sourcing.supplier.selected` | sourcing-svc | order-svc | 推进订单至 SUPPLIER_SELECTED |
-| S4 | `product.name.changed` | product-svc | —（不消费） | 产品改名审计账（事件保留）；订单冗余 product_name 为下单时一次性快照，不随事件回写 |
-| S5 | `user.name.changed` | user-svc | —（不消费） | 用户改名审计账（事件保留）；订单冗余 customer_name/sales_name 为下单时一次性快照，不随事件回写 |
-| S6 | `user.supplier_tag.changed` | user-svc | sourcing-svc | 同步供应商能力标签副本（变更仅对新寻源生效，进行中竞价使用快照；标签由管理员维护产生，供应商注册不采集） |
-| S7 | `order.placed` | order-svc | coupon-svc | 触发行为优惠券发放（PENDING→CONFIRMED 转换时发布，即合同签+定金付后才触发，避免未确认订单滥用发券） |
-| S8 | `order.cancelled` | order-svc | sourcing-svc | 中止进行中的竞价流程，通知已报价供应商 |
-| S9 | `order.completed` | order-svc | review-svc | 记录用户已购资格，供评价时本地查表验证 |
-
-> S2/S3 同时被 notify-svc 以不同 consumer group 消费，用于推送 #9/#10 用户通知；S8 同时被 notify-svc 消费，用于推送 #30 订单取消通知（见上表）。
->
-> **S4/S5 快照口径（2026-08-23 决策）**：订单上的冗余名称列（product_name/customer_name/sales_name）一律**下单时一次性快照，不随改名事件回写历史订单**——真实外键是 product_id/customer_id/sales_id，需要最新名称时按 ID 读时解析。理由：① 订单是交易凭证，快照语义保全历史保真（改名不改历史单据）；② 改名触发全历史订单 UPDATE 的写扇出随时间无界增长；③ 与 OR10 category 下单时落库的快照口径对齐。改名事件本身保留（outbox 审计账 + 未来扩展），order-svc 不订阅。
+**副本一致性兜底：** user-svc 每日 00:00（Redis leader 选举）发布一次 `full_snapshot=true` 的 `user.supplier.changed`，sourcing-svc 消费后全量覆盖本地供应商副本（含无标签供应商），修正 SE6 / SE9 丢失导致的不一致。sourcing-svc 的 manual 指定只从本地副本中 `status=active` 的供应商选择，保持无同步 gRPC 依赖。
 
 ---
 
 ## 八、前端页面规划
 
-> **渲染策略：** 三个 Web 端均采用 Go 模板 SSR。HTMX 负责所有"请求服务器→拿到 HTML→替换页面区域"的交互（表单提交、分页、筛选、状态更新），Alpine.js 负责纯客户端 UI 状态（弹窗开关、下拉菜单、Tab 切换），Tailwind CSS 统一样式。CDN 引入，零构建。页面间不刷新（HTMX `hx-boost`），交互体验接近 SPA。管理后台与供应商 Portal 后期迁移 Flutter 时，Go 模板直接废弃，后端 API 保持不变。
+三个 Web 端均为 Go 模板 SSR：HTMX 负责局部交互，Alpine.js 负责客户端 UI 状态，Tailwind CSS 统一样式，vendor 脚本自托管（§1.3）。页面间不刷新（`hx-boost`）。
 
-### 8.1 客户 Web（客户用）— 完整产品形态
+> **Flutter 备注（二期，非 MVP 交付项）：** 管理后台与供应商 Portal 后期可迁移 Flutter（iOS / Android / Windows，可扩展鸿蒙；Web 版保留备用）。三端共用同一套 REST API（`/api/v1/`），gateway 按 `Accept` / `HX-Request` 分流——Web 返回 HTML、Flutter 返回 JSON（§13.16），**服务层零改动**；迁移代价只在前端：`web/admin/` 与 `web/supplier/` 由 Flutter 工程替代，`web/client/` 保留。若 Flutter 接入或 web 模板文件 > 50 个，可将 SSR 渲染从 gateway 解耦为独立 **web-svc**，gateway 回归纯网关（§9 目录树已按此隔离 `webrender` 内部代码）。
 
-> 功能齐全、视觉美观，按最终产品标准开发。
+### 8.1 客户 Web（完整产品形态）
 
 | 页面 | 功能 | 调用的微服务 |
 |------|------|-------------|
-| 首页 | 产品推荐、优惠券展示、公告 | product-svc, coupon-svc |
+| 首页 | 产品推荐、优惠券展示、公告 | product-svc（产品 + 优惠券模块） |
 | 产品列表 | 分类筛选、搜索、区域价格 | product-svc |
-| 产品详情 | 图文+视频+评价+问答+直接下单入口 | product-svc, review-svc |
-| 在线客服 | WebSocket 实时聊天（嵌入各页面） | notify-svc（WebSocket） |
-| 询价车 | 选品管理、数量调整、优惠券选择 | product-svc, coupon-svc |
-| 下单/支付 | 确认订单、支付定金（order-svc 编排，内部调 payment-svc gRPC） | order-svc |
-| 合同签章 | 查看合同 HTML、Web Crypto API 签章、浏览器端 PDF 渲染 | order-svc, contract-svc |
+| 产品详情 | 图文 + 直接下单入口 | product-svc |
+| 在线询盘 | WebSocket 实时聊天（嵌入各页面；售前询盘与售后统一入口，含客户发送的选品清单卡片消息与历史漫游） | notify-svc（WebSocket + 聊天记录） |
+| 询价车 | 选品管理、数量调整、**前端实时计算总价**、优惠券选择、「把选品清单发给销售」、确认订单入口；**Alpine.js + `localStorage` 客户端存储，不落服务端** | product-svc（区域价格 + 优惠券模块）、notify-svc（选品清单卡片走 WS）、order-svc（确认订单） |
+| 下单 / 确认 | 询价车勾选商品与数量 + **选择质量等级（6 值，缺省 SGS；切换后价格按新等级重算，比对失败即展示新旧价对比）** → 确认订单：一次性幂等创建 `PENDING` 订单（携 `Idempotency-Key`）→ 跳转签章与收银台 | order-svc |
+| 合同签章 | 查看合同 HTML、Web Crypto API 签章、浏览器端 PDF 渲染 | order-svc（内部转 ca-svc gRPC） |
+| **收银台** | gateway SSR 渲染的模拟第三方支付页：展示金额与到期时间、确认付款、轮询查单、超时 / 失败提示与重试 | order-svc（转 payment-svc gRPC） |
+| **订单验收与尾款支付** | 确认验收 → 创建尾款支付单 → 跳转收银台 | order-svc（转 payment-svc gRPC） |
 | 我的订单 | 订单列表、状态时间线、支付状态 | order-svc |
-| 订单详情 | 完整状态追踪、物流节点 | order-svc |
-| 评价 | 图文评价+评分（已购产品） | review-svc |
-| 消息中心 | 站内消息列表 | notify-svc |
-| 账号设置 | 改密、证书补发、姓名修改（仅本人） | user-svc |
+| 订单详情 | 完整状态追踪、物流节点、提单下载（按需重签预签名 URL）、取消订单 | order-svc |
+| 消息中心 | 站内消息 inbox 列表（游标分页）、单条 / 全部已读、未读数红点（30–60s 轮询） | notify-svc |
+| 账号设置 | 改密、姓名修改（仅本人）、**证书补发与密钥对重新生成**（§5.1） | user-svc（转 ca-svc gRPC） |
 
-### 8.2 管理后台 Web（内部用）— 功能优先
-
-> 以满足功能为主，清晰简洁。
+### 8.2 管理后台 Web（功能优先）
 
 | 页面 | 功能 | 使用角色 |
 |------|------|----------|
-| Dashboard | 订单统计、销售额、各状态数量 | 全部（按权限） |
-| 询盘管理 | 列表、在线客服、生成报价 | 销售 |
-| 订单管理 | 列表/详情、状态推进、调价、订舱确认、提单录入 | 销售/跟单员/驻场监造/管理 |
+| Dashboard | 订单统计、销售额、各状态数量（gateway gRPC 聚合） | 全部（按权限） |
+| 询盘会话 | 会话列表（按客户 / 最后消息时间排序）、在线询盘、发放优惠券；**无独立询盘单列表**（订单侧无询盘对象） | 销售 |
+| 订单管理 | 列表 / 详情、状态推进、**指派驻场监造**、**出运登记（船名 / 航次 / 柜号 / ETD + 生成提单 PDF）** | 销售 / 驻场监造 / 管理 / 高级管理 |
 | 进度更新 | 更新生产进度、上报工序完成情况 | 驻场监造 |
 | 质检录入 | 录入质检结果、上传质检报告 | 驻场监造 |
-| **采购寻源** | 发布采购需求、查看报价排序、选择 Top 3 | 跟单 🆕 |
-| 审批中心 | 调价审批 + **竞价审批** | 高级管理 |
+| 采购寻源 | 查看寻源进度与报价 / Top 3、**选定供应商**（有效报价 ≥ 3 家从 Top 3 内指定；< 3 家从供应商名录指定）。寻源单由 `order.confirmed` 自动生成，**无手动发布入口** | 销售（**只读**）/ 高级管理（选定）/ 管理（查看） |
 | 产品管理 | CRUD、区域定价、媒体管理 | 管理 |
-| 客户管理 | 客户列表、详情、订单历史（销售仅见本人名下）、销售绑定（**仅管理**） | 销售/管理 |
-| 供应商管理 | 基础信息、能力标签（**管理员维护**，品类下拉取自 product-svc 品类树**仅 L1 材质层**（固定 5 值） + 质量标准 6 值枚举下拉，见 §3.3 供应商匹配口径） | 管理 |
-| 优惠券管理 | 创建/发放/统计 | 管理 |
-| 评价审核 | 评价审核（通过/驳回）、问答审核（仅审核回答） | 管理 |
+| 客户管理 | 客户列表、详情、订单历史（销售仅见本人名下）、销售绑定（仅管理） | 销售 / 管理 |
+| 供应商管理 | **注册审核（待审核列表 → 详情 → 通过 / 拒绝〔原因必填〕，无账号创建入口）**、基础信息编辑、禁用 / 启用、能力标签维护（审核通过后）：品类下拉取自 product-svc 品类树的 **L1 材质层（固定 5 值）** + 质量标准 6 值枚举下拉（§3.3） | 管理 / 高级管理 |
+| 优惠券管理 | 模板创建（折扣率 / 品类 / 花色 / 最小数量 / 客户 / 区域）/ 发放 / 统计（折扣率上限与配额即治理边界） | 管理 / 高级管理 |
 | 用户管理 | 员工账号管理、角色分配 | 高级管理 |
-| 审计日志 | 关键操作日志查询（gateway 代理 Elasticsearch 查询） | 高级管理 |
+| 审计日志 | 关键操作日志查询（gateway 代理 Elasticsearch，参数白名单，§13.12） | 高级管理 |
+| **待人工处理** | Saga 补偿失败列表、支付重开超限列表、Outbox 死信重放、`SHIPPED` 长期滞留订单（人工催收 / 标记完结）（§11.2 / §11.5 / §5.4） | 高级管理 |
+| 证书管理 | 证书列表（数据源为 user-svc users 表冗余字段；客户与供应商均持证）、吊销、调试验签；**无补发按钮**（公钥只能来自用户浏览器，补发为持证用户自助，见 §8.1 账号设置） | 管理 / 高级管理 |
+| 通知中心 | Header 未读角标（30–60s 轮询）+ 通知列表（游标分页）；WS 实时仅 #8 / #10 / #22 / #33 | 全部内部角色 |
 
-### 8.3 供应商 Web Portal（供应商用）— 功能优先，简洁清晰 🆕
-
-> MVP 阶段满足功能即可，视觉从简。后期迁移 Flutter。
+### 8.3 供应商 Web Portal（功能优先）
 
 | 页面 | 功能 |
 |------|------|
-| 登录/改密 | 管理统一注册，供应商改密码/姓名（仅本人） |
-| Dashboard | 待报价数、中标数、进行中订单数（数据来源：sourcing-svc REST，按当前供应商 ID 过滤；进行中订单数来自 order-svc REST。**Gateway SSR 渲染时 errgroup 并行调用两个服务，单服务失败显示"—"不阻塞页面**） |
-| 竞价单 | 待报价列表 + 填写报价/交期 |
-| 竞价记录 | 历史报价记录（含中标/未中标） |
+| **注册 / 待审核提示** | 公开自助注册（复用客户注册表单与流程，角色固定供应商）→ 成功页提示「已提交，待管理员审核」；**不进登录态、无首登强制改密**（自设密码） |
+| 登录 / 改密 | 审核通过后方可登录（待审核态登录返「审核中」提示，不判为密码错）；供应商可改密码 / 姓名（仅本人） |
+| Dashboard | 待报价数、中标数、进行中订单数（gateway SSR 渲染时 errgroup 并行调 sourcing-svc / order-svc **REST**，按当前供应商 ID 过滤；单服务失败显示"—"不阻塞页面） |
+| 竞价单 | 待报价列表 + 填写报价 / 交期 |
+| 竞价记录 | 历史报价记录（含中标 / 未中标） |
 | 采购单 | 已中标的采购单列表 + 详情 |
-| 消息 | 接收排产通知、出货通知（只读） |
+| 消息 | 接收竞价 / 排产 / 出货 / 审核结果通知（只读） |
 
-> Portal 不含能力标签维护页面——标签由管理员在管理后台维护（8.2 供应商管理），供应商注册亦不采集（见 §3.3 供应商匹配口径）。
+Portal 不含能力标签维护页面（标签由管理员在 §8.2 审核通过后维护，注册不采集），亦不含证书补发入口（供应商不参与合同签章，§5.2；后端端点对两角色同口径）。
 
 ---
 
 ## 九、项目结构（Monorepo）
 
-```
-ceramic-trade/
-├── services/                     # 11 个微服务
-│   ├── gateway/                  # API 网关（无数据库，无 migrations/）
-│   │   ├── cmd/                  # 入口 main.go
-│   │   ├── internal/             # auth（JWT 鉴权）/ proxy（路由转发）/ ratelimit  限流）/ dashboard（聚合）/ auditlog（ES 代理）/ webrender（SSR 模板渲染） # ⚠️ webrender 模块内部代码隔离，后期可独立拆分为 web-svc（Gateway 仅保留反向代理到 web-svc）
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── user-svc/                 # 用户与权限服务（MySQL: user_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 注册登录 / RBAC / 销售自动分配 / 供应商能力标签
-│   │   ├── migrations/           # golang-migrate SQL
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── product-svc/              # 产品服务（MySQL: product_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 产品 CRUD / 分类 / 区域定价 / 媒体 / 搜索
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── order-svc/                # 订单编排服务（MySQL: order_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # inquiry/approval/order/fulfillment/event
-│   │   │                         # 询盘→报价→下单→状态机→进度追踪→提单
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── contract-svc/             # 合同与签章服务（MySQL: contract_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 模板渲染(HTML) / 签章协调 / 签名数据存储
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── sourcing-svc/             # 采购寻源竞价服务（MySQL: sourcing_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 寻源发布 / 供应商匹配 / 报价排序 / 竞价审批
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── payment-svc/              # 模拟支付服务（MySQL: payment_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 支付 / 退款 / 交易记录 / 幂等去重
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── ca-svc/                   # 模拟 CA 证书服务（MySQL: ca_db + Redis 热缓存）
-│   │   ├── cmd/
-│   │   ├── internal/             # crypto/rsa + x509：签发 / 验签 / 吊销
-│   │   ├── migrations/           # golang-migrate SQL
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── coupon-svc/               # 优惠券服务（MySQL: coupon_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 优惠券 CRUD / 定时发放 / 行为触发 / 核销验证
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   ├── review-svc/               # 评价服务（MySQL: review_db）
-│   │   ├── cmd/
-│   │   ├── internal/             # 评价 CRUD / 审核 / 问答
-│   │   ├── migrations/
-│   │   ├── Dockerfile
-│   │   └── go.mod
-│   └── notify-svc/               # 通知与实时通信服务（MongoDB）
-│       ├── cmd/
-│       ├── internal/             # WebSocket / 邮件 / 站内消息
-│       ├── migrations/           # MongoDB 索引初始化脚本
-│       ├── Dockerfile
-│       └── go.mod
-├── web/                          # 前端（Phase 5 实现）—— Go 模板 SSR + HTMX + Alpine.
-|   |                                js   + Tailwind CSS
-│   ├── client/                   # 客户 Web（完整产品形态）
-│   ├── admin/                    # 管理后台 Web（功能优先，后期迁移 Flutter）
-│   └── supplier/                 # 供应商 Web Portal（功能优先，后期迁移 Flutter）
-├── proto/                        # 共享 Protobuf 定义（集中式，buf 管理）
-│   ├── buf.yaml                  # buf 配置（lint + breaking change 规则）
-│   ├── buf.gen.yaml              # 代码生成配置（Go 输出路径）
-│   ├── common/v1/                # 共享消息：Pagination / Money / Address
-│   ├── order/v1/                 # 各服务 gRPC 接口定义
-│   ├── payment/v1/
-│   └── gen/go/                   # buf generate 产出（.gitignore）
-├── pkg/                          # 公共 Go 模块（独立 go.mod，通过 go.work 引用）
-│   ├── go.mod
-│   ├── logger/                   # 统一 zap 日志封装（dev/prod 模式切换）
-│   ├── config/                   # 统一 viper 配置封装（.env + 环境变量）
-│   ├── errors/                   # 统一错误码 + REST/gRPC 错误映射
-│   ├── health/                   # /health /ready Gin handler（K8s 探针）
-│   ├── jwtx/                     # JWT access+refresh token 生成/验证/中间件
-│   ├── grpcx/                    # gRPC 拦截器（超时/重试/熔断，洋葱模型）
-│   ├── db/                       # database/sql 轻量封装（列名映射 Scan 辅助）
-│   └── middleware/               # HTTP 中间件（令牌桶限流等）
-├── configs/                      # 基础设施配置文件
-│   └── prometheus.yml            # Prometheus 抓取目标配置
-├── scripts/                      # 开发与部署辅助脚本
-│   └── init-databases.sql        # MySQL 首次启动创建各服务 Database
-├── docs/                         # 项目文档
-│   ├── adr/                      # 架构决策记录（001, 002）
-│   └── superpowers/plans/        # 实施计划
-├── k8s/
-│   ├── base/                     # 基础 K8s 清单（Namespace / RBAC 等）
-│   └── overlays/                 # 环境覆盖（dev / staging / prod）
-├── helm/
-│   └── ceramic-trade/            # Helm Chart（11 服务 Deployment + Service + StatefulSet 模板）
-├── docker-compose.yml            # 本地全栈联调（11 微服务 + 基础设施，Phase 2+ 逐步补充）
-├── docker-compose.infra.yml      # 仅基础设施（MySQL/Redis/Kafka/MongoDB/ES/Jaeger/Prometheus/Grafana）
-├── .github/workflows/
-│   ├── ci.yml                    # CI：lint → test(unit+integration) → docker build → push GHCR
-│   └── cd.yml                    # CD：触发 ArgoCD 同步
-├── go.work                       # Go workspace（use ./services/* ./pkg）
-├── Makefile                      # 开发命令统一入口（make test / make lint / make proto / make migrate-up）
-├── .env.example                  # 环境变量模板（提交到仓库，不含真实密钥）
-├── .env                          # 本地环境变量（.gitignore，不提交，从 .env.example 复制）
-├── .gitignore
-└── README.md
-```
+单仓库多模块，Go workspace（`go.work`：`use ./services/* ./pkg`）统一编排。**完整目录树与布局约束见需求文档 §八（ST1–ST7）。**
 
-> **说明：** 部分文件（如各服务 `Dockerfile`、`docker-compose.yml`、`ci.yml` / `cd.yml`）在项目初始化时为骨架占位，将在对应 Phase 实现时填充。`helm/ceramic-trade/` 同理，等各服务建成后再编写 Helm 模板。
+| 顶层目录 | 模块边界 |
+|----------|----------|
+| `services/` | 8 个微服务，各自独立 `go.mod`；标准布局 `cmd/` + `internal/` + `migrations/` + `Dockerfile`（gateway 无 `migrations/`）。`internal/` 不得跨服务引用，共用代码一律下沉 `pkg/` |
+| `web/` | 三个 Web 端的 Go 模板（`client/` 完整形态、`admin/` 与 `supplier/` 功能优先）+ `vendor/` 自托管脚本，由 gateway embed |
+| `proto/` | 集中式 Protobuf 定义，buf 管理 lint 与 breaking change；`gen/go/` 产出不入库 |
+| `pkg/` | 公共 Go module（独立 `go.mod`，经 `go.work` 引用），12 个子包，职责见需求文档 §三 |
+| `configs/` `scripts/` | 基础设施配置与初始化脚本（数据库 / Kafka topic / MongoDB / RustFS） |
+| `helm/` | 单 Chart，环境区分 values（dev / staging / prod） |
+| `docs/` | gRPC 文档产出、需求与实施计划 |
+
+**合并模块以子目录承载，不新建服务目录：** `ca-svc/internal/{certificate,contract}/` 共用 `:8086` 与 `ca_db`；`product-svc/internal/coupon/` 与产品共用 `:8082` 与 `product_db`。`gateway/internal/webrender/` 内部代码隔离，便于后续拆为独立 web-svc（§八 Flutter 备注）。
 
 ---
 
-## 十、MVP 范围 & 后续规划
-
-### 10.1 MVP（第一期）
-
-| 模块 | 包含 | 不包含 |
-|------|------|--------|
-| 用户系统 | 登录注册、RBAC 角色权限、区域管理、**邮箱 OTP 验证**、**销售自动分配** | 手机短信验证（涉及第三方 SMS 平台，二期考虑） |
-| 产品管理 | CRUD、分类、区域定价、图片视频 | 设计评审工作流 |
-| 订单系统 | 询盘→报价→调价审批→下单→**采购竞价**→状态机→提单→完成 | 供应商协同 Portal（完整版） |
-| **合同签章** 🆕 | 合同模板渲染（HTML）、在线签章、签名数据存储。PDF 渲染与签名可视化由浏览器端完成 | — |
-| **CA 证书** 🆕 | 模拟签发、签名验证、吊销 | 真实 CA 机构对接 |
-| **在线询盘** 🆕 | 客户-销售 WebSocket 实时聊天 | — |
-| **采购竞价** 🆕 | 寻源发布→供应商报价→排序→审批→选定 | — |
-| 支付系统 | 模拟支付（定金+尾款）、交易记录 | 真实支付网关对接 |
-| 优惠券 | CRUD、定时发放、行为触发、核销 | 复杂叠加规则 |
-| 评价系统 | 图文评价+评分、审核、问答 | — |
-| 通知系统 | **WebSocket** 推送、邮件（提单）、站内消息 | SMS 短信 |
-| 日志审计 | zap 结构化日志、关键操作审计 | — |
-| 媒体存储 | MinIO 对象存储（S3 兼容 API，产品图/视频/评价图片） | — |
-| 审批 | 调价审批 + **竞价审批** | — |
-| 前端 | Go 模板 SSR + HTMX + Alpine.js + Tailwind CSS。客户 Web（完整形态）+ 管理后台（简洁）+ **供应商 Web Portal（功能优先）**。CDN 引入，零构建步骤 | — |
-
-### 10.2 二期（后续扩展）
-
-**产品生命周期（设计→评审→打样→入库）：**
-
-```
-市场分析 + 各地饮食文化审美
-        │
-        ▼
-设计团队出设计稿
-        │
-        ▼
-内部评审委员会 ──► 通过 → 打样
-              │
-              └── 修改 → 重新评审
-        │
-        ▼
-样品制作（供应商打样）
-        │
-        ▼
-样品评审通过 → 录入产品库 → 可接单 ✅
-```
-
-- 设计→评审→打样→入库完整工作流（上述流程的系统化实现）
-- 供应商完整协同 Portal（主动操作：确认排产、上报进度等）
-- 排产智能分配
-- 质检报告模板
-- 销售绩效统计 & 可视化大屏
-- **Gateway 拆分：** SSR 模板渲染与 API 网关解耦，独立为 **web-svc**。Gateway 职责回归纯网关（鉴权 + 路由 + 限流 + Dashboard 聚合 + 审计日志代理），web-svc 专注模板渲染与页面编排。拆分触发条件：web 模板文件 >50 个 或 Flutter 客户端接入时
-- **媒体存储从 MinIO 迁移到云 OSS（阿里云 OSS / AWS S3）**
-- **Flutter 移动/桌面端（管理后台 + 供应商端：iOS/Android/Windows/鸿蒙，Web 版保留备用）**
-- 多语言国际化
-- 真实 PayPal/Stripe 支付对接
-- 真实 CA 机构对接（e签宝/法大大）
-- 供应商竞价增强（加急/保证金/二次竞价）
-
----
 
 ## 十一、分布式事务与最终一致性
 
 ### 11.1 策略概述
 
-跨服务操作（下单→扣优惠券→支付→签章验证）采用 **Kafka 事件驱动 + 补偿** 实现最终一致性，不使用分布式事务（2PC）。
+跨服务操作（下单 → 券核验 → 签章 → 支付受理 →（异步）核销）采用 **Kafka 事件驱动 + 补偿** 实现最终一致性，不使用分布式事务（2PC）。
 
 ### 11.2 核心模式
 
-**Outbox 模式**：需要 Outbox 的 4 个服务（order-svc、product-svc、user-svc、sourcing-svc）在本地事务中同时写入业务数据和待发布事件到 outbox 表，由独立 worker 读取 outbox 并投递到 Kafka，保证业务操作和事件发布原子性（各服务 Outbox 必要性分析见 `docs/adr/002-technical-decisions.md` 决策 2）。
+**Outbox 模式：** order-svc / user-svc / sourcing-svc 三个服务在本地事务中同写业务数据与待发布事件，独立 worker 投递 Kafka；多副本并发用 `SELECT ... FOR UPDATE SKIP LOCKED`，**不依赖 leader 选举**。表列、重试退避、死信、链路传播与已发布行清理见需求文档 **OB1–OB9 / GC15**。
 
-**死信机制**：outbox 表包含 `delivery_attempts` 列（默认 0，上限 10）和 `trace_context` 列（`TEXT`，存储 W3C trace context JSON）。Worker 投递 Kafka 时注入 `traceparent`/`tracestate` 消息头，消费者提取并恢复 span context，保证链路在 Kafka 边界不断裂。消息进入死信队列后触发 Prometheus 指标 `outbox_dead_letter_total` 递增，Grafana 配置对应告警规则。order-svc 对 SOURCING 状态超过 24 小时未推进的订单通过定时扫描上报 `order_stuck_total` 指标，供运维排查。
+**卡单扫描（order-svc）：** 定时扫描未推进订单并上报 `order_stuck_count`，四档阈值为 `PENDING` 48h / `SOURCING` = 报价窗口 + 24h / `SOURCING_REVIEW` 24h / `SHIPPED` 30d；leader 选举与触发条件见需求文档 **EV8 / EV9**。两条阈值理由保留在此：
 
-**Saga 补偿模式**：订单取消时，order-svc 通过 gRPC 同步编排下游服务执行补偿操作——调 payment-svc 退款、调 coupon-svc 回滚优惠券、调 contract-svc 标记合同作废。sourcing-svc 的供应商释放补偿则由其消费 `order.cancelled` Kafka 事件（S8）触发（见 §2.2 sourcing-svc 职责、§7 事件表）。CA 证书吊销补偿由 user-svc 编排（见 §5.1）。补偿触发方式：
+- **`SOURCING` 阈值必须严格大于报价窗口（默认 72h + 24h）**——同值会让"报价刚截止、排序定时器尚未执行"的正常订单恰好踩线告警，产生常态化误报。
+- **`SHIPPED` 无自动出口**（不可取消、依赖客户验收 + 尾款）——只上报 + 告警 + 转人工，系统不做自动状态推进。
+
+**Saga 补偿模式：** 订单取消时 order-svc 通过 gRPC 同步编排下游补偿；sourcing-svc 的供应商释放由其消费 `order.cancelled`（SE8）触发；CA 证书吊销补偿由 user-svc 编排。
 
 | 正向操作 | 补偿操作 | 所属服务 | 触发方式 |
 |----------|----------|----------|----------|
-| 优惠券核销 | 优惠券回滚（恢复未使用） | coupon-svc | gRPC（order-svc → coupon-svc） |
-| 支付扣款 | 退款（原路返回） | payment-svc | gRPC（order-svc → payment-svc） |
-| 合同签章 | 标记合同作废 | contract-svc | gRPC（order-svc → contract-svc） |
-| 供应商选定 | 释放供应商、通知未中标方 | sourcing-svc | Kafka 事件（order-svc 发布 `order.cancelled`，sourcing-svc 消费） |
-| CA 证书签发 | 吊销证书 | ca-svc | gRPC（user-svc → ca-svc） |
+| 优惠券核销（支付成功后） | 优惠券回滚（恢复未使用） | product-svc（优惠券模块） | 同步 gRPC（order-svc → product-svc） |
+| 支付扣款 | 退款（原路返回，全额） | payment-svc | 同步 gRPC（order-svc → payment-svc） |
+| 定金已付但核销失败（券被并发抢用） | 退定金 + ca-svc `VoidContract` + 取消订单（PENDING 取消路径）→ 发布 #30，提示客户凭询价车重新下单（新 `Idempotency-Key`；券未被核销，仍可再次使用） | payment-svc / ca-svc | order-svc 消费 `payment.succeeded` 核销失败时编排 |
+| 合同签章 | `VoidContract` 标记合同作废 | ca-svc（合同模块） | 同步 gRPC（order-svc → ca-svc） |
+| 供应商选定 | 释放供应商、通知中标方（#33） | sourcing-svc | Kafka（order-svc 发布 `order.cancelled`，sourcing-svc 消费） |
+| CA 证书签发 | 吊销证书 | ca-svc | 同步 gRPC（user-svc → ca-svc） |
 
-> sourcing-svc 供应商选定后的补偿：若订单取消发生在 `SUPPLIER_SELECTED` 之后、`IN_PRODUCTION` 之前，释放供应商并通知中标方竞价取消。`IN_PRODUCTION` 起供应商已投产，取消订单不再释放供应商；`SHIPPED` 及之后不可取消。
+补偿持久化：补偿动作与状态变更**同事务**写入 order-svc 本地 `saga_compensations` 表，由 worker 指数退避重试（1s → 30s，最多 10 次）；耗尽置 `status=FAILED` + `order_saga_compensation_failure_total` 递增 + 管理后台"待人工处理"可见；每条补偿执行结果写审计。
 
-### 11.3 支付幂等性
+### 11.3 幂等性（订单创建与支付）
 
-支付操作由 order-svc 通过 gRPC 调用 payment-svc，客户端不直接访问 payment-svc。order-svc 按 `{order_id}-{payment_type}` 格式生成 `idempotency_key`（如 `ORD-001-DEPOSIT`）：
+**订单创建幂等（Stripe 式 `Idempotency-Key`）：** 权威判据为 `orders.idempotency_key` **UNIQUE（MySQL），不引入 Redis 键**——创建是低频操作，无需加速层，少一个组件依赖。命中语义、键生命周期与续跑规则见需求文档 **OR16**。
 
-gRPC 接口签名：`Pay(idempotency_key, order_id, amount, payment_type, payment_method) → PayResponse`（完整参数定义见 §5.4）
+**支付幂等：** 权威判据同样是 MySQL（`transactions.biz_no` / `refunds.refund_no` UNIQUE），Redis `pay:idem:{biz_no}:{op}` 仅加速层。payment-svc 侧五段处理顺序（占位 → 查历史 → 执行落库 → 写缓存 → 返回）与各键作用域见需求文档 **PAY5 / PAY17**。
 
-payment-svc 收到 gRPC 请求后：
-1. 以 idempotency_key 检查 Redis，若已存在则直接返回原结果
-2. 若不存在，执行支付逻辑，结果写入 Redis（TTL 24h）
-3. 返回 `PayResponse`，order-svc 据此推进订单状态
+**退款双路径防线：** 取消编排退款与 `auto_refund_after_cancel` 共用确定性 `refund_no = {biz_no}-REFUND-CANCEL` + "按 `biz_no` 查 `refunds` 存在即跳过"第二道防线（**PAY7**），两道缺一不可。product-svc 核销幂等同此规则（`coupon_usages.idempotency_key` UNIQUE 为权威，**PR18**）。
 
 ### 11.4 gRPC 调用弹性
 
-order-svc 作为编排服务同步调用 4 个下游服务（payment-svc / contract-svc / coupon-svc / product-svc），其中 payment-svc / contract-svc / coupon-svc 各有**独立熔断器实例**（防止一个故障下游短路所有调用），product-svc 为只读价格查询，仅配置超时不设熔断（下单必须验证实时价格，熔断提前阻断会导致所有订单创建失败；超时虽有一定延迟，但仅在 product-svc 实际故障时才发生——熔断器的额外快速失败在此场景下无益）。sourcing-svc 和 review-svc 不通过同步 gRPC 通信。
+order-svc 作为编排服务同步调用 4 个下游（user-svc〔下单取绑定销售〕/ payment-svc / ca-svc / product-svc〔价格与优惠券〕）；product-svc 另有一条只读出向调用 user-svc（`GetUser` 销售定向发券归属校验 / `ListUserIDsByRole` 全量发券客户清单，需求 PR15 / PR14③）；sourcing-svc 无同步 gRPC 通信。
 
-此外 contract-svc → ca-svc 和 user-svc → ca-svc 两条 gRPC 路径亦需配置弹性策略：ca-svc 依赖 MySQL + Redis（证书持久化+热缓存）。contract-svc → ca-svc 的 VerifySignature 为只读操作，可重试；user-svc → ca-svc 的 IssueCertificate / RevokeCertificate 为非幂等写操作，不设重试。ca-svc 验签时 Redis miss 降级到本地 MySQL 查询（无跨服务 gRPC 调用）：
+**熔断取舍（原则层）：**
 
-| 机制 | 配置 | 说明 |
+| 下游 | 熔断 | 取合理由 |
 |------|------|------|
-| **超时** | 3s（默认） | 支付/签章等关键操作可放宽到 5s。嵌套调用通过 `context.Deadline()` 传播剩余预算（如 order→contract→ca 链：order 设 3s，contract 调 ca 前取 `time.Until(deadline)` 作为子超时） |
-| **熔断** | 连续失败 5 次 → 熔断 30s | 每个下游独立熔断器实例，互不影响。计入熔断计数的错误：`Unavailable`、`DeadlineExceeded`、`ResourceExhausted`、`Aborted`（均为 gRPC 瞬态错误）。不计入：`InvalidArgument`、`NotFound`、`PermissionDenied`（调用方错误） |
-| **重试** | 最多 2 次，仅幂等操作 | 支付/核销等非幂等写操作不重试（coupon-svc 的核验 ValidateCoupon 为只读操作可重试；ca-svc 的验签 VerifySignature 为只读操作可重试；核销 RedeemCoupon / 证书签发 IssueCertificate / 吊销 RevokeCertificate 为非幂等写操作不重试）。超时后通过幂等键查询支付/核销结果（payment-svc 和 coupon-svc 均提供幂等查询端点），区分"超时但成功"与"超时但失败" |
+| ca-svc（合同路径） | 独立实例 | 独立故障域：ca-svc 熔断后**下单阻断**（创建编排含 `ContractRender`），且**已付定金的订单也无法推进**（推进判据为 order-svc 本地 `contract_signed_at`，该列同样由签章链路写入——ca-svc 故障期间签章与推进均失败，订单滞留至 48h 卡单自动取消退款）；**payment-svc 自身的创建 / 查单 / 退款通道不受影响**，产品查询不受影响 |
+| **payment-svc** | **不设** | `QueryPayment` 必须始终可用——它承担超时判定、前端轮询拿终态、惰性关单与兜底推进四个职责，是支付链路的唯一裁决通道（熔断会切断兜底，与 §5.4「查单是裁决」直接冲突） |
+| **product-svc** | **不设** | 只读价格查询与券核验是下单必经路径，熔断提前阻断会导致所有订单创建失败 |
+| **user-svc** | **不设** | 下单只读必经路径（取绑定销售），熔断提前阻断会导致所有订单创建失败 |
 
-> 熔断状态通过 `pkg/grpcx/` 拦截器实现，采用洋葱模型：Timeout（最外层）→ Retry（中间）→ CircuitBreaker（最内层），连续计数（非滑动窗口）。
->
-> 弹性方案选型理由（为什么自建拦截器而非引入 Hystrix/Resilience4j）见 `docs/adr/002-technical-decisions.md` 决策 1。
->
-> **ca-svc 路径弹性配置汇总：**
->
-> | 调用方 → ca-svc 接口 | 重试 | 超时 | 说明 |
-> |----------------------|------|------|------|
-> | contract-svc → `VerifySignature` | 可重试（只读，幂等，最多 2 次） | 取 propagated deadline（order 链中嵌套传播） | 验签操作 |
-> | user-svc → `IssueCertificate` | 永不（非幂等写） | 3s | 注册时签发 |
-> | user-svc → `RevokeCertificate` | 永不（非幂等写） | 3s | 证书吊销/补发时旧证吊销 |
+**三条统一原则：**
+
+1. **超时 3s 默认，关键路径（支付 / 签章）放宽到 5s**；嵌套调用经 `context.Deadline()` 传播剩余预算，最深链路为 gateway → order-svc → ca-svc 两跳（签章验签为 ca-svc 进程内本地调用）。
+2. **重试最多 2 次，且仅对可安全重放的调用开放**——只读查询，以及以业务键幂等且无资金 / 核销副作用的写（`ContractRender` / `SubmitSignature` / `VoidContract`，以 `order_id` 幂等）。**支付 / 券核销 / 证书签发类写（`CreatePayment` / `ConfirmPay` / `Refund` / `RedeemCoupon` / `RollbackCoupon` / `IssueCertificate` / `RevokeCertificate`）即使带业务幂等键也永不盲重试**——超时后一律改走幂等键查询（`QueryPayment` / 核销记录查询 / `GetCertificate`）区分"超时但成功"与"超时但失败"。
+3. **熔断连续失败 5 次 → 打开 30s**，每个下游独立实例；仅计入瞬态错误（`Unavailable` / `DeadlineExceeded` / `ResourceExhausted` / `Aborted`），`InvalidArgument` / `NotFound` / `PermissionDenied` / `FailedPrecondition` 不计入——业务拒绝不是可用性信号，客户端可控输入不得据此打开熔断（如 §5.3 第 1 段"证书记录不存在"返回 `FailedPrecondition`，伪造 `cert_id` 连续请求不计入 ca-svc 熔断）。
+
+拦截器由 `pkg/grpcx/` 实现，洋葱模型：Timeout（最外层）→ Retry（中间）→ CircuitBreaker（最内层），连续计数（非滑动窗口）。**逐路径的超时 / 重试 / 熔断配置与拦截器链装配为需求文档职责**，见需求文档 §一「gRPC 弹性策略汇总」与 §4.7。
 
 ### 11.5 Kafka 消费端错误处理与幂等
 
-发布端通过 Outbox 保证业务写入与事件发布的原子性（§11.2），消费端同样需要处理失败和重复消费：
+`event_id` 去重（先查后处理）→ 应用层指数退避重试（不提交 offset）→ 重试耗尽写**库表死信** `consumer_dead_letter`（非 Kafka topic）+ WARN + `kafka_dlq_total` → 处理成功后**手动提交 offset**。表结构与 notify-svc 的 MongoDB 等效实现见需求文档 **GC16 / OB7**。
 
-| 环节 | 机制 | 说明 |
-|------|------|------|
-| 幂等消费 | `event_id` 去重表（MySQL `processed_events`；notify-svc 无 MySQL，使用 MongoDB 集合 `processed_events` 实现，`event_id` 唯一索引 + 处理成功后插入记录） | 消费前检查 `event_id` 是否已处理，已处理则跳过，保证 at-least-once 语义下的幂等性 |
-| 应用层重试 | 指数退避（1s/2s/4s…上限 30s），最多 5 次 | 处理失败时不提交 offset，触发重试 |
-| 死信处理 | 重试耗尽后记录 WARN 日志 + Prometheus `kafka_dlq_total` 指标 | 不阻塞后续消息消费，运维通过 Grafana 告警介入 |
-| Offset 管理 | 手动提交（处理成功后 commit） | 确保 crash 重启后从上次成功位置继续消费 |
-
-> `processed_events` 表结构：`event_id VARCHAR(255) PRIMARY KEY, event_type VARCHAR(100), processed_at TIMESTAMP`。定期清理超过保留期的记录。
+一条理由保留在此：**死信必须是库表而非 Kafka DLQ topic**——死信行要能在管理后台"待人工处理"里被看到并重放，Kafka topic 无法与后台列表、审计和人工重放入口对齐。
 
 ---
 
@@ -1194,32 +1199,22 @@ order-svc 作为编排服务同步调用 4 个下游服务（payment-svc / contr
 
 ### 12.2 按场景选择
 
-| 场景 | 方式 | 示例 |
-|------|------|------|
-| 订单需要产品名/客户名 | 下单时一次性快照 | order 表存 product_name/customer_name/sales_name，仅下单时写入；改名不回写历史订单，真实外键为 ID，需最新名称读时解析 |
-| 订单需要实时价格 | gRPC 单次调用 | 下单前调 product-svc 验证当前价格 |
-| 管理后台 Dashboard 聚合统计 | gRPC 并行调用 + 部分降级 | 各服务数据独立渲染为卡片，单服务失败显示错误状态而非整体 500，可用数据正常展示 |
-| 跨服务列表查询 | 按归属方查询 | 按主要归属方查，对方只提供 ID 列表 |
+| 场景 | 方式 |
+|------|------|
+| 订单需要产品名 / 客户名 | 下单时一次性快照（改名不回写历史订单，真实外键为 ID，需最新名称时读时解析） |
+| 订单需要实时价格 | 落库前 **gRPC 取一次**服务端实时价（批量 / 并行 + 请求整体 deadline，见 CR2 与 §一 弹性表）；**单价 = `base_price × 区域系数 × 质量系数`**（区域系数与质量系数均由 product-svc 持有，前端不持有系数表） |
+| 管理后台 Dashboard | gRPC 并行 + 部分降级（单服务失败显示错误卡片，不是整体 500） |
+| 供应商 Portal Dashboard | gateway SSR 时 REST 并行（按供应商 ID 过滤，单服务失败显示"—"） |
+| 跨服务列表查询 | 按主要归属方查，对方只提供 ID 列表 |
+| 供应商名录（sourcing-svc） | 本地副本（消费 SE6 / SE9 全量覆盖 + 每日快照兜底），不走同步 gRPC |
 
-### 12.3 冗余字段处理示例
+> 价格查询**禁止串行逐行**：20 行 × (3s 超时 × 最多 2 次重试) 在下游"慢而不死"时会让 `POST /api/v1/orders` 挂数分钟，必须批量接口或 errgroup 并行 + 整体 deadline。
 
-```
-product-svc 产品改名
-    │
-    ▼
-本地事务：UPDATE product SET name='新名称' + outbox: {event: ProductNameChanged}
-    │
-    ▼
-Kafka: product.name.changed {product_id, new_name}
-    │
-    ▼
-order-svc 不消费：orders.product_name 为下单时一次性快照，不随事件回写（2026-08-23 快照口径）
-事件保留为审计账；"变更仅对新业务生效、进行中流程用快照"的现行同步示例见 S6 SupplierTagChanged → sourcing-svc
-```
+### 12.3 冗余字段同步口径
 
-> Outbox 事件类型命名：表内 `event_type` 字段采用 PascalCase（如 `ProductNameChanged`），发布到 Kafka 的 topic/type 采用 dot.case（如 `product.name.changed`）。两套命名体系选择反映各自生态惯例，实现时在 Outbox worker 内做映射。
->
-> 本项目无库存概念（下单后排产），因此不需要 product-svc 和 order-svc 之间做实时数量同步，冗余方案完全够用。
+改名事件 `user.name.changed` 在 user-svc 本地事务内与业务更新同写 Outbox，但**订单侧不消费**——`customer_name` / `sales_name` 为下单快照不回写，事件仅作审计账（SE5）。"变更仅对新业务生效、进行中流程用快照"的现行同步示例是 SE6 / SE9 → sourcing-svc（全量覆盖本地副本）。Outbox 表内 `event_type` 用 PascalCase、Kafka 用 dot.case，Worker 内映射（**OB** 系列）。
+
+本项目无库存概念（下单后排产），不需要 product-svc 与 order-svc 之间的实时数量同步；无 `product-events` topic，产品改名不经事件传播。
 
 ---
 
@@ -1227,273 +1222,131 @@ order-svc 不消费：orders.product_name 为下单时一次性快照，不随�
 
 ### 13.1 健康检查
 
-除纯 gRPC 服务（payment-svc、ca-svc）外，每个服务必须暴露两个 HTTP 端点：
-
-| 端点 | 用途 | 行为 |
-|------|------|------|
-| `GET /health` | K8s livenessProbe | 返回 200 即存活 |
-| `GET /ready` | K8s readinessProbe | 检查 DB/Redis/Kafka 连通性，全部就绪返回 200 |
-
-> payment-svc 和 ca-svc 为纯 gRPC 服务，采用 gRPC Health Checking Protocol（`google.golang.org/grpc/health/grpc_health_v1`）暴露健康状态，K8s 通过 `exec` 探针调用 `grpc_health_probe` 二进制检查。`pkg/health` 同时提供 gRPC 健康服务实现（`RegisterHealthServer`），两个服务复用即可，无需启动 HTTP server。
+REST 服务暴露 `GET /health`（liveness）+ `GET /ready`（readiness，检查自身依赖）；纯 gRPC 服务不启业务 HTTP server，走 gRPC Health Checking Protocol。实现口径（探针类型、`/metrics` 端口、Outbox 服务 Kafka 不纳入 ready 的例外）见需求文档 **GC1**。
 
 ### 13.2 统一错误响应格式
 
-```json
-{
-  "code": 40001,
-  "message": "订单状态不允许此操作",
-  "trace_id": "abc123"
-}
-```
-
-gRPC 错误码映射：
-
-| gRPC Code | HTTP Status | 场景 |
-|-----------|-------------|------|
-| InvalidArgument | 400 | 参数校验失败 |
-| Unauthenticated | 401 | Token 无效 |
-| PermissionDenied | 403 | 无权限 |
-| NotFound | 404 | 资源不存在 |
-| AlreadyExists | 409 | 幂等冲突 |
-| Internal | 500 | 服务内部错误 |
+REST 一律返回 `{"code":N,"message":"...","trace_id":"..."}`；gRPC → HTTP 映射表与 `pkg/apperr` 实现见需求文档 **GC2 / E4 / E7**。订单与竞价状态机的非法迁移统一 `FailedPrecondition`（409）。
 
 ### 13.3 测试策略
 
-| 层级 | 范围 | 工具 | CI 阶段 |
-|------|------|------|---------|
-| 单元测试 | 服务内部逻辑 | `go test` | 每次 commit |
-| 集成测试 | 单服务 + 真实 DB | `testcontainers-go` | PR |
-| 契约测试 | gRPC/HTTP 接口 | 自定义 + Protobuf lint | PR |
-| E2E | 核心业务流程 | Docker Compose + 脚本 | 合并到 main 前 |
+分层（单元 / 集成 / 契约 / E2E）与**必测场景清单**见需求文档 **GC32 + §一 附表**。清单以并发竞态与自愈类场景为核心（支付与取消、关单与付款、退款双路径、CRL 降级、签章自愈），这类场景在代码评审中看不出来，只能靠测试固定。
 
 ### 13.4 API 版本管理
 
-- URL 路径版本化：`/api/v1/`、`/api/v2/`
-- gRPC 通过 Protobuf package + 目录版本化：`package ceramic_trade.order.v1`，目录 `order/v1/`
-- 旧版本至少保留一个版本周期（新版本上线后 30 天）
-- 废弃接口通过响应头 `Deprecation: true` 和 `Sunset: <date>` 通知调用方
+REST 路径版本化 `/api/v1/`；gRPC 用 Protobuf package + 目录版本化。废弃接口 `Deprecation` + `Sunset` 响应头、旧版本保留 30 天（**GC5 / P9**）。
 
-### 13.5 JWT Token 管理
+### 13.5 口令与 JWT
 
-- **access token**：短期有效（15 分钟），用于 API 鉴权
-- **refresh token**：长期有效（7 天），存储在 Redis，用于续期 access token
-- 刷新端点：`POST /api/v1/auth/refresh`
-- refresh token 泄露时可通过吊销接口作废
-- **异常检测**：每次 Refresh Token Rotation 后旧 token 立即失效。若旧 token 被使用（攻击者持有），记录 WARN 日志 + Prometheus 计数器 `refresh_token_reuse_total` 递增。若同一用户 5 分钟内出现 3 次以上复用（已使用过的）token 尝试，吊销该用户所有 refresh token，发送告警通知
+argon2id 参数、JWT claims、双密钥轮换、refresh 存储与复用判定的**全部数值与结构见需求文档**——口令策略 **user-svc U25**、access token 契约与双密钥轮换 **pkg/jwtx J12**、refresh 密文封装 **J13**、refresh 存储与复用吊销 **user-svc U24**、吊销校验侧 **pkg/middleware M4**（需求 GC33–GC37 为指向这些条目的指针，本文不重复）。三条设计理由保留在此：
 
-> 双 Token 设计理由（为什么不用单长期 Token 或 Access 存 Redis）见 `docs/adr/002-technical-decisions.md` 决策 3。
+- **refresh token 做成不透明随机串而非 JWT：** 密钥轮换时 prev 只需保留 ≥15min（覆盖 access 寿命）；若做成 7d 的 JWT，prev 必须保留 ≥7d，否则每次轮换等于全量强制重新登录。
+- **复用检测"首次判定即吊销"，但有 60s 重试窗口：** 旧 token 出现一次就足以证明凭据泄露（正常客户端不会持有失效 token 还去用），故不做"累计 N 次才吊销"的宽限。**唯一例外**是 `used_at` 起 60s 内的复用——视为同一设备的网络重试 / 并发刷新，此时**返回上次 rotation 已签发的同一条 token（不新发）**，使窃取者与受害者共用同一谱系，任何一方超窗复用即触发全量吊销；若窗口内改为新发一条独立 token，复用检测将永不触发（数值与字段见需求 GC35 / GC36 / J9）。
+- **吊销靠 `user:revoked_at` 兜底 access token 的无状态窗口：** 最坏 15min 权限残留，已列入 §13.17 风险清单。
 
-### 13.6 输入校验与安全
+### 13.6 输入校验与上传安全
 
-- 所有 REST 输入通过 Gin binding 校验（`binding:"required,min=1,max=200"`）
-- **禁止拼接 SQL**，统一使用参数化查询
-- 文件上传限制：最大 10MB，白名单 MIME 类型（image/jpeg, image/png, image/webp, video/mp4）
-- 用户输入的富文本（评价、问答、产品描述）渲染前做 XSS 过滤
-- 敏感操作（支付、签章、审批）必须校验用户权限 + 资源归属
+校验规则、XSS 过滤与上传口径见需求文档 **GC38 / GC39 / GC6 / GC29**。一条理由保留在此：**XSS 过滤放在出库而非入库**——入库前过滤不可逆，规则升级后无法对历史数据回溯重放；WS 推送路径视同出库。
 
 ### 13.7 Go Workspace
 
-项目采用 Go workspace（`go.work`），所有服务和 `pkg/` 共享同一个 workspace：
-
-```
-ceramic-trade/
-├── go.work              # use(./services/* ./pkg)
-├── pkg/                 # 公共模块（独立 go.mod）
-└── services/
-    ├── gateway/go.mod   # 各服务独立 go.mod，通过 workspace 引用 pkg/
-    ├── order-svc/go.mod
-    └── ...
-```
+单仓库多模块：`go.work` 编排 `pkg/` + 8 个服务各自的独立 `go.mod`。目录树与布局约束见需求文档 **§八（ST1–ST7）**。
 
 ### 13.8 基础设施部署策略
 
-本地开发：全部基础设施（MySQL/Redis/Kafka/MongoDB/MinIO/ES/Filebeat/Jaeger/Prometheus/Grafana）通过 `docker-compose.infra.yml` 运行。K8s 部署：数据存储类（MySQL/Redis/Kafka/MongoDB/MinIO/Elasticsearch）以 **StatefulSet** 部署，可观测性工具（Jaeger/Prometheus/Grafana）以 **Deployment** 部署，Filebeat 以 **DaemonSet** 部署。微服务以 Deployment 部署。
+组件部署形态（本地 Docker / K8s）、版本基线（MySQL 8.4 LTS、`utf8mb4` 统一排序规则）、Ingress 三条路由、NetworkPolicy 放行矩阵、基础设施认证基线、备份策略**全部见需求文档 GC40–GC42 与 DP1**，本文不重复。
 
-| 组件 | 本地 | K8s |
-|------|------|-----|
-| MySQL | Docker 容器 | StatefulSet（每服务独立 Database，共享实例） |
-| Redis | Docker 容器 | StatefulSet（单实例，用于缓存+幂等键+Pub/Sub） |
-| Kafka | Docker 容器（KRaft 单节点） | StatefulSet（KRaft 模式，3 节点） |
-| MongoDB | Docker 容器 | StatefulSet（notify-svc 专用） |
-| MinIO | Docker 容器（单节点） | StatefulSet（单节点 + PVC，S3 兼容） |
-| Elasticsearch | Docker 容器（单节点） | StatefulSet（单节点，日志存储） |
-| Filebeat | Docker 容器（共享 logs 卷） | DaemonSet（每节点采集日志） |
-| Jaeger | Docker 容器（v2 单镜像） | Deployment（链路追踪，无持久化） |
-| Prometheus | Docker 容器 | Deployment + PVC（指标采集） |
-| Grafana | Docker 容器 | Deployment（监控面板） |
+一条口径保留在此：**网络层隔离是集群内唯一防线**——MVP 不启用 mTLS，gRPC 调用方白名单（`x-caller-service`）只是声明、无密码学保证，故 NetworkPolicy 放行矩阵必须与 §2.3 调用图严格一致，否则白名单形同虚设。
 
-备份策略：K8s PVC 通过 Velero 做定期快照；MySQL 额外通过 CronJob 按服务 `mysqldump` 备份。
+### 13.9 配置与环境变量
 
-> Redis 单实例承载多职责（CA 热缓存、refresh token、幂等键、Pub/Sub、限流计数器、cron leader 选举），MVP 阶段接受此 trade-off；生产环境应拆分到独立实例或 Redis Cluster。
-> 
-> Redis 数据不单独备份——无持久化要求的数据（幂等键 24h TTL、限流计数器）丢失后自动重建；refresh token（7d TTL）丢失后用户需重新登录；CA 证书热缓存丢失后 ca-svc 通过本地 MySQL 降级路径恢复（cert_id + public_key + CRL 权威数据均在 ca-svc MySQL）。如需 Redis 持久化，可开启 AOF + RDB 并纳入 Velero PVC 快照，但 MVP 阶段不要求。
-
-### 13.9 本地开发配置策略
-
-采用约定优于配置：仓库根目录 `.env` 文件定义共享变量（`JWT_SECRET`、`KAFKA_BROKER`、`REDIS_ADDR`、`DB_DSN` 等）。
-
-```
-docker-compose.yml → env_file: .env → 注入各容器环境变量
-各服务 → viper.AutomaticEnv() → 读取环境变量
-```
-
-> **容器内外地址差异：** `.env` 中 `MYSQL_HOST=localhost`、`KAFKA_BROKERS=localhost:9094` 供物理机直接调试使用。docker-compose 内启动的服务容器需通过容器 DNS 连接基础设施，因此在 `docker-compose.yml` 中通过每个服务的 `environment` 字段覆盖连接地址（如 `MYSQL_HOST=mysql`、`KAFKA_BROKERS=kafka:9092`）。物理机调试与容器内服务使用同一份 `.env`，容器内通过 compose 级别的变量覆盖实现地址切换。
-
-K8s 部署：Secret / ConfigMap 按环境各维护一份（dev / staging / prod），通过 `envFrom` 注入 Pod。
+本地 `.env` + `.env.example`（提交，不含真实值），K8s 每服务一个 Secret（不共享 `envFrom`）。**变量全表见需求文档 GC43 附表**；Kafka 可靠性参数（`acks=all` + 幂等生产端 / 手动 commit / ISR 配置）见 **GC44**。
 
 ### 13.10 数据库迁移编排
 
-数据库实例独立迁移存在隐式逻辑依赖（9 个 MySQL + 1 个 MongoDB 索引初始化）。迁移执行顺序（基于逻辑数据依赖关系，跨库无物理外键，此处指业务层面的数据引用顺序）：
-
-```
-1. user-svc        （无依赖）
-2. product-svc     （无依赖）
-3. coupon-svc      （无依赖）
-4. payment-svc     （无依赖）
-5. ca-svc          （无依赖）
-6. sourcing-svc    （引用 supplier_tags → user-svc）
-7. order-svc       （引用 user_id/product_id/sales_id）
-8. contract-svc    （引用 order_id FK + cert_id → ca-svc）
-9. review-svc      （引用 product_id/user_id/order_id）
-10. notify-svc     （MongoDB 索引初始化）
-```
-
-> ca-svc 有 MySQL（ca_db），参与迁移（第 5 步，无依赖，可与 1-4 并行）。标注"无依赖"的项目（1-5）可并行执行 `migrate up`；6-10 需等待所依赖服务迁移完成后串行。
-
-本地开发：`docker compose up -d` 后脚本按 batch 执行 `migrate up`（batch 1：1-5 并行；batch 2：6-10 串行；带重试，等待依赖服务 `/ready` 就绪）。K8s：Helm hook + init container 按 `depends_on` 语义执行。
+6 个 MySQL 库 + 1 个 MongoDB 索引初始化，分三批按业务引用顺序执行；**强制 expand-contract**（同一发布内只允许加表 / 加列 / 加索引，删除类变更隔一个发布周期）。批次、就绪门与执行载体见需求文档 **DP3 / CI1 / GC24**。
 
 ### 13.11 API 文档
 
-| 接口类型 | 工具 | 说明 |
-|----------|------|------|
-| REST | [swaggo/swag](https://github.com/swaggo/swag) | Gin handler 加注解（`@Summary`, `@Param`, `@Success`），`swag init` 生成 OpenAPI 3.0 spec，`/api/docs` 暴露 Swagger UI |
-| gRPC | [protoc-gen-doc](https://github.com/pseudomuto/protoc-gen-doc) | 从 proto 文件生成 Markdown/HTML，CI 自动产出，随 PR 查看 |
-
-> CI 流程：每次 PR 自动生成 API 文档，diff 作为 PR 评审的一部分。
+REST 用 swaggo（`/api/docs` Swagger UI）、gRPC 用 `protoc-gen-doc`（`docs/grpc/`）；**`ENV=prod` 不注册 `/api/docs`**。见需求文档 **GC45 / P7 / P8**。
 
 ### 13.12 全局审计日志规范
 
-所有微服务必须记录关键操作：
+格式 `[timestamp] [service] [trace_id] [user_id] [action] [resource] [result]`；`resource` = `{type}:{id}`（`id` 为业务 ID，带稳定前缀的单号按其自身口径，如 `cert_id` = `CERT-` + UUID）。
 
-```
-格式：[timestamp] [service] [trace_id] [user_id] [action] [resource] [result]
+**索引留存、脱敏字段清单、ES 查询代理约束等实现约束见需求文档 GC46 / GW5 / L14–L17；下表为审计动作清单的权威源（需求文档不复制）。**
 
-示例：
-2026-05-13T10:30:00.000Z order-svc trace-abc123 user-42 
-  action=sign_contract resource=order:ORD-001 result=signed
-```
+| 服务 | 审计动作 |
+|------|----------|
+| gateway | 鉴权失败（401 / 403）、限流触发（429）、路由转发异常（502 / 504）、审计日志查询本身 |
+| user-svc | 注册、登录、OTP 发送、登录失败锁定、**改密**、**改名**、角色变更、权限变更、销售分配、**员工账号管理（创建 / 编辑 / 禁用 / 管理员重置口令）**、**供应商注册提交 / 审核通过 / 审核拒绝（含原因）**、供应商主数据与能力标签变更、证书补发 |
+| product-svc | 产品创建 / 修改 / 删除、区域定价变更、媒体上传回流校验结果、优惠券模板创建 / 修改、发放（定时 / 行为 / 手动）、核验、核销、回滚 |
+| order-svc | 订单创建（含 `Idempotency-Key` 幂等重放与续跑）、价格复核失败（`result=price_mismatch`）、状态推进、指派驻场监造、出运登记与提单 `object_key` 落库、订单取消与补偿执行、卡单自动取消（`action=auto_cancel_stuck`）、退款受理 |
+| sourcing-svc | 寻源单生成、报价接收、排序结果、供应商选定（含 `selection_source`）、竞价中止 |
+| payment-svc | 支付单创建 / 成功 / 失败 / 关单 / 退款、重开超限、**幂等重放命中** |
+| ca-svc | 合同生成、签章验证（含 `hash_mismatch` / `cert_owner_mismatch`）、合同作废、证书签发 / 吊销（**无补发**：补发 = 吊销 + 签发，由 user-svc 编排并计入 user-svc 的"证书补发"） |
+| notify-svc | WebSocket 连接 / 断开、消息投递成功 / 失败、邮件发送、**`target_roles` 解析失败** |
 
-| 服务 | 需审计的操作 | 备注 |
-|------|------------|------|
-| gateway | 鉴权失败（401/403）、限流触发（429）、路由转发异常（502/504） | 无 DB，审计日志通过 stdout 输出，Filebeat 采集 |
-| user-svc | 登录、注册、角色变更、权限变更、销售分配 | |
-| product-svc | 产品创建/修改/删除、区域定价变更 | |
-| order-svc | 调价、状态推进、审批、提单录入 | |
-| contract-svc | 合同生成、签章验证、签章叠加 | |
-| sourcing-svc | 寻源发布、报价排序、竞价选定、竞价审批 | |
-| payment-svc | 支付成功/失败、退款 | |
-| ca-svc | 证书签发、验证、吊销 | |
-| coupon-svc | 优惠券创建/发放/核销 | |
-| review-svc | 评价提交、回答提交、评价审核（通过/驳回） | |
-| notify-svc | WebSocket 连接/断开、消息投递成功/失败、邮件发送 | |
+**SSR 页面访问不是审计事件：** 高频低价值，只进 `logs-app-*`（7 天），不得带 `action` 进入 365 天的 `logs-audit-*`——否则长留存索引被访问噪声主导，关键操作的可检索性反而下降。其余（索引 ILM、脱敏字段、代理参数白名单）见 **GC46 / GW5**。
 
 ### 13.13 媒体存储策略
 
-CeramicTrade 涉及的媒体数据（产品图/视频、宣传素材、评价图片/视频）统一通过 S3 兼容接口操作。MVP 阶段使用自建 MinIO，二期迁移到云 OSS，业务代码无需修改——仅切换 endpoint 和凭证。
+统一经 S3 兼容接口操作 RustFS，业务侧只持久化 `object_key`，更换存储实现不改业务代码。bucket 权限分级见 **GC29**，SDK / 部署 / 双端点 / 上传与下载流程见 **GC47**。
 
-**MVP 阶段：MinIO**
-
-- 本地：`docker-compose.infra.yml` 单节点 MinIO 容器，API 端口 9000，Web 控制台 9001
-- K8s：StatefulSet（单节点）+ PVC 持久化，Velero 一并备份
-- 服务代码使用 AWS S3 SDK（`github.com/aws/aws-sdk-go-v2/service/s3`），MinIO 完全兼容 S3 API
-
-**存储结构（Bucket 规划）：**
-
-| Bucket | 用途 | 访问控制 |
-|--------|------|----------|
-| `product-media` | 产品图片、视频 | 公开读（CDN 加速），product-svc 写 |
-| `review-media` | 评价图片、视频 | 公开读，review-svc 写 |
-| `promotion-media` | 宣传图、视频 | 公开读，管理后台写 |
-| `order-media` | 质检报告（QC）、提单相关附件 | 公开读，order-svc 写 |
-
-**上传流程：**
-
-```
-浏览器端（直传 MinIO）
-    │
-    ├── 1. 客户端请求 product-svc → 获取预签名 URL（PUT，有效期 5 分钟）
-    ├── 2. 浏览器直传文件到 MinIO（不经过后端，减少带宽占用）
-    ├── 3. 上传完成后回调 product-svc → 校验 + 记录元数据到 MySQL
-    └── 4. product-svc 异步生成缩略图（image/jpeg → WebP 多尺寸）
-```
-
-**安全约束：**
-- 文件上传限制：图片最大 10MB，视频最大 100MB
-- 白名单 MIME 类型：`image/jpeg, image/png, image/webp, video/mp4`
-- 预签名 URL 设置合理过期时间（上传 5min，下载 1h）
-- 评价图片需审核通过后才可公开访问
-
-**二期迁移到云 OSS：**
-
-- 候选：阿里云 OSS / AWS S3
-- 切换方式：修改 `.env` 中 `S3_ENDPOINT`、`S3_ACCESS_KEY`、`S3_SECRET_KEY`、`S3_BUCKET_PREFIX`
-- 历史数据：MinIO 存量文件通过 `rclone` 或 OSS 迁移工具批量同步
-- 业务代码无需修改（S3 SDK 统一抽象）
+两条口径保留在此：**① 双端点是硬性约束**——SigV4 把 Host 纳入签名，SDK 用 `S3_ENDPOINT`、预签名必须用 `S3_PUBLIC_ENDPOINT`，混用会导致浏览器直传与公开读校验失败；**② `order-media` 私有**（质检报告与提单属敏感贸易单据，且提单会随 #16 邮件外发），读取一律后端签发 1h 预签名 GET + 资源归属校验。
 
 ### 13.14 数据库访问层
 
-9 个 MySQL 服务统一使用 Go 标准库 `database/sql`。notify-svc 使用 MongoDB，gateway 无数据库。不引入 ORM 或第三方封装库——手动 `rows.Scan` 样板代码可控，复杂查询（order-svc 状态机转换、sourcing-svc 竞价排序）手写 SQL 最直观。单测通过 `testcontainers-go` 起真实 MySQL 验证 SQL 正确性。
+6 个 MySQL 服务统一 `database/sql` + `pkg/db`，手写 SQL、不引入 ORM；notify-svc 用 MongoDB 官方 driver；SQL 正确性由 `testcontainers-go` 起真实 MySQL 验证。连接池、`Paginate` / `InsertRow` / `WithTx` / `UpdateWithVersion` 等封装见需求文档 **D1–D9 / GC7**。
 
-方案选型理由见 `docs/adr/002-technical-decisions.md` 决策 7（标准库 vs ORM vs sqlx）。
+### 13.15 Redis 使用规范
 
-### 13.15 Redis Key 命名规范
+**Key 全清单（前缀 / 类型 / 用途 / TTL）与实例配置 / ACL 以需求文档 GC17 及其附表 A / B 为权威源**；实例配置（`maxmemory` / `noeviction`）、ACL 分账号、数据丢失后果见 **GC48**；leader 锁的抢锁 / 续约 / Lua 原子释放见 **GC28**。
 
-Redis 单实例承载多职责（CA 热缓存、refresh token、幂等键、Pub/Sub、限流计数器、cron leader 选举），通过统一的 key 命名前缀防止 key 冲突和误操作：
+一条理由保留在此：**必须用 `noeviction`**——幂等键、CRL、leader 锁、refresh token 都不允许被驱逐，写满宁可报错也不能静默丢关键键（驱逐的后果是双重扣款、双 leader、验签放行，全部是资损或安全事故）。
 
-| 前缀 | 用途 | 所属服务 | 示例 |
-|------|------|----------|------|
-| `ca:cert:{cert_id}` | 证书缓存（公钥 + 元数据，MySQL 为权威数据源） | ca-svc | `ca:cert:CERT-001` |
-| `ca:crl` | 证书吊销列表（Set） | ca-svc | `ca:crl` |
-| `user:refresh:{user_id}` | Refresh Token | user-svc | `user:refresh:U-042` |
-| `pay:idem:{key}` | 支付幂等键 | payment-svc | `pay:idem:ORD-001-DEPOSIT` |
-| `ratelimit:{type}:{id}` | 限流计数器 | gateway | `ratelimit:ip:192.168.1.1` |
-| `lock:{name}` | 分布式锁（SETNX） | coupon-svc 等 | `lock:cron-leader` |
-| `coupon:idem:{key}` | 优惠券核销幂等键 | coupon-svc | `coupon:idem:ORD-001` |
+### 13.16 CORS 与 CSP
 
-> 所有 key 必须设置 TTL（CA 缓存除外，启动时从 MySQL 重建）。`FLUSHDB` 仅限开发环境使用。
+MVP 三端 SSR 同源，浏览器不触发 CORS（仅 RustFS 直传 / Flutter / web-svc 拆分后需要）。**`CORS_ORIGINS` 配置与完整 CSP 头见需求文档 gateway 章节 GW15**（GC49 为指向该条的指针）。
 
-### 13.16 CORS 配置
+一条理由保留在此：**`'unsafe-inline'` 与"refresh token 存 localStorage"必须组合评估**——内联脚本可执行即意味着能读到 7 天期 refresh token，二者不能各自孤立地当作可接受项（已单列于 §13.17 风险清单）。
 
-三个前端（客户 Web / 管理后台 / 供应商 Web）从各自的源访问 Gateway API，部分场景（产品媒体上传）需浏览器直传 MinIO：
+### 13.17 安全基线
 
-> **SSR 模式适用说明：** MVP 阶段三个前端均为 Gateway Go 模板 SSR，页面与 REST API 同源（均来自 Gateway），浏览器不触发 CORS。Gateway CORS 配置为后续 Gateway SSR 拆分（§10.2 web-svc）预留。MinIO 直传和 Flutter 客户端（§10.2）仍需 CORS。
+身份来源（服务端自行验签）、gateway 头剥离、gRPC 调用方声明、内部调用鉴权的透传与豁免、逐端点 `RequireRole` + 归属校验、限流与依赖安全等**实现约束见需求文档 GC50 / M4 / M5**。
 
-| 组件 | CORS 配置 | 说明 |
-|------|-----------|------|
-| MinIO | 启动时配置允许的 origin + PUT/GET 方法 | 浏览器直传产品图/视频/评价图片 |
-| Gateway | HTTP 响应头添加 `Access-Control-Allow-Origin` | SSR 拆分后前端跨域访问 REST API（当前 SSR 同源不需要） |
+一条口径保留在此：**gRPC 调用方白名单不是认证**——`x-caller-service` 只是 metadata 声明、无签名无 mTLS，任何可触达端口的来源都能伪造，安全性 100% 依赖 NetworkPolicy；因此命名不得写成"认证"，以免实现者误以为有密码学保证。
 
-> 允许的 origin 通过环境变量配置（`CORS_ORIGINS=http://localhost:5173,http://localhost:5174,...`），开发环境可用通配符 `*`，生产环境必须显式指定。
+**已接受风险清单（MVP）：**
+
+| 风险 | 缓解 |
+|------|------|
+| access token 无状态，吊销后最坏 15min 权限残留 | `user:revoked_at` 校验；Redis 不可用时降级放行 + 计数告警 |
+| Redis 单实例承载多职责、无副本、不持久化 | `noeviction` + 启动重建 CRL + MySQL 权威兜底 |
+| RustFS 单节点无副本冗余 | PVC + Velero 快照 |
+| RustFS 项目成熟度（社区规模与生产验证有限，故障时缺乏外部参考案例） | 单节点 + "S3 兼容子集"自限（仅用 `GetObject` / `PutObject` / `DeleteObject` / 预签名，不依赖版本化 / 生命周期等高级特性）；业务侧仅持久化 `object_key`（§13.13 / §7 #16），保留迁移到其他 S3 实现的余地 |
+| 集群内服务间明文通信（无 mTLS） | NetworkPolicy + gRPC 调用方白名单 |
+| CSP 需 `'unsafe-inline'` | vendor 自托管、无外部脚本域、`html/template` 自动转义 |
+| 模拟支付 10% 失败率 | 同单重试 + `seq+1` 重开（5 张上限）+ 转人工 |
+| ca-svc 孤儿证书（签发后写 user 记录前崩溃） | 注册 Saga 补偿吊销；残留证书无对应 user 记录，永不被验签路径引用 |
+| #16 提单预签名 GET URL 经 `order-events` 对无关消费方（sourcing-svc / product-svc）暴露 | URL 等价持票人凭证，但仅集群内可达、24h 过期（时效放宽以覆盖邮件重试窗口，需求 FF8 / N20）、消费方均可信（NetworkPolicy 限定 §13.8），notify-svc 为唯一需要方。评估为可接受的内网低危暴露（§7 #16）；如需消除可改为 payload 只携 `bl_object_key` + notify-svc 按需向 order-svc 换取 1h URL，代价是通知链路引入对 order-svc 的同步依赖，MVP 不做 |
+| **8 个服务共享同一 HS256 `JWT_SECRET`** | 任一服务的密钥泄露 = 可伪造任意用户任意角色的 token，横向影响全系统。缓解：每服务独立 Secret 注入（§13.9）、禁止硬编码与入仓、双密钥轮换（§13.5）、无 mTLS 下靠 NetworkPolicy 收敛 blast radius；根治需按服务拆分密钥或改用非对称验签（MVP 不做） |
+| **CSP `'unsafe-inline'` + refresh token 存 localStorage 的组合** | 二者单独已列为接受项，但组合意味着"任意注入的内联脚本可直接读取 7 天期 refresh token"。缓解：refresh rotation + 60s 复用检测 + 首次判定即 `RevokeAll`（§13.5，攻击者先使用会触发吊销）、`html/template` 自动转义与出库 XSS 过滤（§13.6）、`connect-src 'self'` 限制外传；后续可给 refresh token 增加 UA / IP 绑定因子 |
+| **邮箱维度登录锁定可被武器化为受害者锁定 DoS** | 攻击者故意对受害者邮箱输错 5 次即锁定其账号至次日零点（§3.1）。**无自助解锁通道**，缓解只剩"等至次日零点"与 IP 维度限流（挡住单来源批量锁定），属可用性与安全的经典权衡，仅记录知悉 |
+
+### 13.18 指标与告警
+
+指标清单（既有 + 新增）、标签与告警阈值、8 个抓取目标**见需求文档 GC52 附表**。
+
+一条理由保留在此：**K8s 必须用 `kubernetes_sd_configs`，禁止静态抓取 ClusterIP Service**——微服务是多副本 Deployment，静态 target 每次随机命中一个 Pod，计数器在 Pod 间跳变会被 Prometheus 判为 reset，`rate()` / `increase()` 全错。不引入 prometheus-operator（原生 Prometheus Deployment 并不提供 ServiceMonitor CRD）。
 
 ---
 
-## 十四、附录：架构审查决议记录
+### 13.19 优雅停机与 HTTP 服务器硬化
 
-> 以下 11 项问题在 2026-05-16 架构审查中识别，已于 2026-05-17 全部决议。决议内容已融入正文对应章节。此附录为历史记录，2026-05-29 审查发现的新问题（§2.3/§8.3/§13.8 等）已直接修订正文。2026-06-03 审查新增 §3.3/§4 寻源异常路径（管理层直接指定/手动选取/无报价处理）。
+SIGTERM 后的停机顺序（摘流量 → 排空 → Kafka commit → Outbox 批次 → WS 关闭帧 → 释放 leader 锁 → 超时强退）、`SHUTDOWN_GRACE`、K8s `terminationGracePeriodSeconds` 与 HTTP 超时参数（`ReadHeaderTimeout` 5s / `Read` `Write` 30s / `Idle` 120s / 请求体 1MB）**见需求文档 GC53**。
 
-| # | 问题 | 决议 | 融入章节 |
-|---|------|------|----------|
-| 1 | notify-svc 存储策略 | MongoDB，migrations/ 保留用于索引初始化 | §2.2 |
-| 2 | WebSocket 认证 | JWT access token 作为查询参数，握手阶段验证 | §6.1 |
-| 3 | WebSocket 多副本路由 | Redis Pub/Sub 消息底板，本地连接表检查 | §6.3 |
-| 4 | Dashboard 聚合降级 | 部分降级，单服务失败不影响其他卡片 | §12.2 |
-| 5 | Outbox 重试/死信 | delivery_attempts（上限 10）+ 移入 outbox_dead_letter | §11.2 |
-| 6 | 熔断器错误分类 | `Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted` 计入 | §11.4 |
-| 7 | Kafka trace 传播 | outbox 存 trace_context，Worker 注入 W3C 消息头 | §11.2 |
-| 8 | 迁移编排 | 10 项 DB 迁移顺序定义（9 MySQL + 1 MongoDB），ca-svc 有独立 MySQL（ca_db）参与迁移 | §13.10 |
-| 9 | 配置策略 | 本地 .env + viper，K8s Secret/ConfigMap 复制 | §13.9 |
-| 10 | 基础设施部署 | K8s 内 StatefulSet，Velero + mysqldump 备份 | §13.8 |
-| 11 | 用户-销售映射 | WebSocket 连接建立时 gRPC 查 user-svc 缓存到连接上下文，不做持续同步 | §6.3 |
+一条理由保留在此：**Kafka 消费者必须"处理完已拉取批次并 commit 之后"才退出**——未 commit 即退出会重复消费，已 commit 未处理完则丢消息，两个方向都不能接受。
 
 ---
 
