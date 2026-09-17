@@ -16,7 +16,7 @@ CREATE TABLE outbox (
 	INDEX idx_poll_pending (published_at, created_at),
 	INDEX idx_poll_retry (published_at, next_retry_at),
 	INDEX idx_aggregate_id (aggregate_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE outbox_dead_letter (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层 google/uuid 生成',
@@ -31,4 +31,4 @@ CREATE TABLE outbox_dead_letter (
 	original_created_at DATETIME(3) NOT NULL COMMENT '原始 outbox 记录创建时间',
 	moved_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '移入死信时间',
 	INDEX idx_moved_at (moved_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

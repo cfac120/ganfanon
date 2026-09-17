@@ -1,8 +1,57 @@
 # values-prod.yaml — 生产环境覆盖：镜像标签 stable，全部外部托管服务，多副本高可用，大容量存储
+environment: prod
 global:
   image:
     tag: stable
     pullPolicy: IfNotPresent
+  # R540-1：CORS 白名单（非 dev 必填——configmap.yaml 有渲染期硬门）
+  config:
+    corsOrigins: "https://ceramic-trade.example.com"
+
+  # 必填密钥占位（M6：secrets.yaml 有非 dev 渲染硬门——空值/默认 JWT 值直接 fail；
+  # 部署前经外部 Secret Manager 覆盖为真实值，GC43 / GC55）
+  jwt:
+    secret: CHANGE_ME
+
+  # 生产：MySQL / Redis / Kafka / MongoDB / RustFS / ES 用外部托管服务（对应 infra.*.enabled=false）
+  # → 必须显式覆盖地址，否则 configmap 会渲染出集群内不存在的 <release>-mysql / -redis / -kafka 等（E2）。
+  # 可观测性三件套（Jaeger / Prometheus / Grafana）与 Filebeat 仍在集群内运行。
+  # 凭证类值仅作占位，部署前经外部 Secret Manager 注入同名 Secret（GC41 / §13.8）。
+  mysql:
+    host: mysql.prod.example.com
+    port: 3306
+    rootPassword: CHANGE_ME   # 仅集群内 MySQL 用（prod 为外部托管，此键实际不生效，保留占位）
+    password: CHANGE_ME
+  redis:
+    host: redis.prod.example.com
+    port: 6379
+    password: CHANGE_ME
+  kafka:
+    brokers: kafka.prod.example.com:9092
+  mongodb:
+    host: mongo.prod.example.com
+    port: 27017
+    user: notify
+    password: CHANGE_ME
+    database: notify_db
+  rustfs:
+    endpoint: s3.prod.example.com:9000
+    # 预签名 URL 对外端点（DP1b：Ingress 已把 s3.<domain>/ 路由到 RustFS :9000）
+    publicEndpoint: https://s3.ceramic-trade.example.com
+    accessKey: CHANGE_ME
+    secretKey: CHANGE_ME
+    bucketPrefix: ""       # 二期切云 OSS 时设置
+  elasticsearch:
+    url: https://es.prod.example.com:9200
+    # E4：生产用 API Key（不用账号密码）——gateway 只读 / Filebeat 只写，分开发放、可单独吊销；
+    # 真实值经外部 Secret Manager 注入（此处仅占位）
+    apiKey: CHANGE_ME
+    writerApiKey: CHANGE_ME
+    tls:
+      enabled: true
+      caSecretName: es-ca-cert   # 含 ca.crt 的 Secret（外部托管 ES 的 CA）
+# otel 不覆盖：Jaeger 仍在集群内（<release>-jaeger:4318，OT6：导出目标 = Jaeger Collector；
+# 如需外置 collector，须同时置 infra.jaeger.enabled=false 并覆盖 global.otel.endpoint——两者不可并存）
 
 # 生产不使用集群内基础设施
 infra:
@@ -14,11 +63,12 @@ infra:
     enabled: false
   mongodb:
     enabled: false
-  minio:
+  rustfs:
     enabled: false
   elasticsearch:
-    enabled: true
-    storage: 50Gi
+    # 生产用外部托管 ES（global.elasticsearch.url 已覆盖）：
+    # 集群内 ES 只能以 xpack.security.enabled=false 运行（§13.8 明文），违反 INF5 → 此处必须 false
+    enabled: false
   jaeger:
     enabled: true
   prometheus:
@@ -26,19 +76,28 @@ infra:
     storage: 50Gi
   grafana:
     enabled: true
+    adminPassword: CHANGE_ME   # GC41：部署前经 Secret Manager 覆盖（Grafana 不经 Ingress，但仍勿用默认凭据）
   filebeat:
     enabled: true
 
 ingress:
   enabled: true
   host: ceramic-trade.example.com
+  s3Host: s3.ceramic-trade.example.com   # DP1b 第三条路由（对象直链 / 预签名）
   tls:
     enabled: true
     secretName: ceramic-trade-prod-tls
 
+# 首个 senior_admin 引导（U18 / DP3）：生产凭证带外交付，不经 values 落盘；
+# 由外部 Secret Manager 注入 <release>-user-svc-seedadmin Secret（7 个 BOOTSTRAP_ADMIN_*）
+# 后将 enabled 置 true（或部署后手工执行 user-svc-seedadmin）。
+bootstrapAdmin:
+  enabled: false
+
 services:
   gateway:
     replicaCount: 3
+    ssrCookieKey: CHANGE_ME   # GC55 必填（≥32B base64）；部署前经 Secret Manager 覆盖
     resources:
       requests: { cpu: 200m, memory: 256Mi }
       limits: { cpu: 1000m, memory: 512Mi }
@@ -55,13 +114,9 @@ services:
     replicaCount: 2
   payment-svc:
     replicaCount: 3
+    hmacKey: CHANGE_ME        # GC43 必填；部署前经 Secret Manager 覆盖
   ca-svc:
     replicaCount: 2
-  coupon-svc:
-    replicaCount: 2
-  review-svc:
-    replicaCount: 2
+    masterKey: CHANGE_ME      # GC43 必填（≥32B base64）；部署前经 Secret Manager 覆盖
   notify-svc:
     replicaCount: 3
-  contract-svc:
-    replicaCount: 2

@@ -1,7 +1,14 @@
-# docker-compose.yml — 本地全栈联调（11 微服务 + 基础设施）
+# docker-compose.yml — 本地全栈联调（8 微服务 + 基础设施）
 # 用法：docker compose up -d
 # 说明：各服务镜像在 Phase 2+ 逐步补充，当前为骨架占位。
 # 基础设施请使用：docker compose -f docker-compose.infra.yml up -d
+#
+# 地址覆盖约定（方案 §13.9 / 需求 DP8）：.env 中的连接地址为宿主机物理机调试值（localhost），
+# 容器内服务经 Docker DNS 互访，因此各服务的 environment 字段覆盖为容器名（environment 优先级高于 env_file）。
+#
+# 日志卷约定（INF7）：业务容器把容器内日志目录挂到宿主 ./logs（LOG_DIR=./logs 相对 WORKDIR /app），
+# Filebeat 只读采集同一目录 → ES；容器以宿主 uid/gid 运行（HOST_UID/HOST_GID，见 .env.example），
+# 避免非 root 容器（镜像 USER app，uid 10001）写入宿主目录被拒。
 
 include:
   - docker-compose.infra.yml
@@ -16,6 +23,7 @@ services:
       dockerfile: services/gateway/Dockerfile
     container_name: ceramic-gateway
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     ports:
       - "8080:8080"
     env_file:
@@ -23,10 +31,33 @@ services:
       - services/gateway/.env
     environment:
       SERVICE_NAME: gateway
-      GIN_MODE: release
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      GIN_MODE: debug        # GC43-A：6 个 REST 服务注入（本地 debug / 集群 release）
+      # 容器内地址覆盖（§13.9）：限流计数器在 Redis（GC17 ratelimit:*）
+      REDIS_ADDR: redis:6379
+      # ES 代理查询（GW5 审计日志）；生产为 https + 只读账号（GC41）
+      ES_URL: http://elasticsearch:9200
+      # 下游 REST（反向代理与 SSR，附表 228）+ gRPC（Dashboard Get*Stats，§2.5）——R400-4
+      USER_SVC_ADDR: user-svc:8081
+      PRODUCT_SVC_ADDR: product-svc:8082
+      ORDER_SVC_ADDR: order-svc:8083
+      SOURCING_SVC_ADDR: sourcing-svc:8084
+      NOTIFY_SVC_ADDR: notify-svc:8089
+      ORDER_SVC_GRPC_ADDR: order-svc:8083
+      USER_SVC_GRPC_ADDR: user-svc:8081
+      PRODUCT_SVC_GRPC_ADDR: product-svc:8082
+      PAYMENT_SVC_GRPC_ADDR: payment-svc:8085
+      SOURCING_SVC_GRPC_ADDR: sourcing-svc:8084
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
-      mysql:
-        condition: service_healthy
       redis:
         condition: service_healthy
       elasticsearch:
@@ -41,15 +72,36 @@ services:
       dockerfile: services/user-svc/Dockerfile
     container_name: ceramic-user-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/user-svc/.env
     environment:
       SERVICE_NAME: user-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      GIN_MODE: debug
+      # 容器内地址覆盖（§13.9）
+      MYSQL_HOST: mysql
+      REDIS_ADDR: redis:6379
+      KAFKA_BROKERS: kafka:9092
+      CA_SVC_GRPC_ADDR: ca-svc:8086   # GC43 附表规范名（禁 CA_ADDRESS 别名）
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8081/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       kafka:
+        condition: service_healthy
+      ca-svc:
         condition: service_healthy
 
   # ============================================================
@@ -61,13 +113,33 @@ services:
       dockerfile: services/product-svc/Dockerfile
     container_name: ceramic-product-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/product-svc/.env
     environment:
       SERVICE_NAME: product-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      GIN_MODE: debug
+      # 容器内地址覆盖（§13.9）；product-media 预签名直传走 S3（§13.13）
+      MYSQL_HOST: mysql
+      REDIS_ADDR: redis:6379   # GC17 附表 A：coupon:* / upload:presign* / leader 锁 + user:revoked_at 校验（GC37）
+      KAFKA_BROKERS: kafka:9092
+      S3_ENDPOINT: rustfs:9000
+      USER_SVC_GRPC_ADDR: user-svc:8081   # 下游 gRPC（§2.5 / PR15 ①）——R400-4
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8082/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -81,33 +153,37 @@ services:
       dockerfile: services/order-svc/Dockerfile
     container_name: ceramic-order-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/order-svc/.env
     environment:
       SERVICE_NAME: order-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      GIN_MODE: debug
+      # 容器内地址覆盖（§13.9）；order-media（质检/提单）私有桶预签名走 S3（§13.13）
+      MYSQL_HOST: mysql
+      KAFKA_BROKERS: kafka:9092
+      S3_ENDPOINT: rustfs:9000
+      # 下游 gRPC（§2.5：payment / ca / product / user）——R400-4
+      PAYMENT_SVC_GRPC_ADDR: payment-svc:8085
+      CA_SVC_GRPC_ADDR: ca-svc:8086
+      PRODUCT_SVC_GRPC_ADDR: product-svc:8082
+      USER_SVC_GRPC_ADDR: user-svc:8081
+      REDIS_ADDR: redis:6379   # GC17 附表 A：order:seq:* / upload:presign* / leader 锁 + user:revoked_at 校验（GC37）
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8083/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mysql:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
-
-  # ============================================================
-  # contract-svc — 合同与签章（Phase 3）
-  # ============================================================
-  contract-svc:
-    build:
-      context: .
-      dockerfile: services/contract-svc/Dockerfile
-    container_name: ceramic-contract-svc
-    restart: unless-stopped
-    env_file:
-      - .env
-      - services/contract-svc/.env
-    environment:
-      SERVICE_NAME: contract-svc
-    depends_on:
-      mysql:
+      redis:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -121,13 +197,31 @@ services:
       dockerfile: services/sourcing-svc/Dockerfile
     container_name: ceramic-sourcing-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/sourcing-svc/.env
     environment:
       SERVICE_NAME: sourcing-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      GIN_MODE: debug
+      # 容器内地址覆盖（§13.9）；报价截止定时器需 Redis SETNX leader 选举（S7 lock:cron-leader-sourcing）
+      MYSQL_HOST: mysql
+      REDIS_ADDR: redis:6379
+      KAFKA_BROKERS: kafka:9092
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8084/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -141,11 +235,26 @@ services:
       dockerfile: services/payment-svc/Dockerfile
     container_name: ceramic-payment-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/payment-svc/.env
     environment:
       SERVICE_NAME: payment-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      # 容器内地址覆盖（§13.9）；支付幂等键在 Redis（GC17 pay:idem:*）
+      MYSQL_HOST: mysql
+      REDIS_ADDR: redis:6379
+      KAFKA_BROKERS: kafka:9092
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9085/metrics || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mysql:
         condition: service_healthy
@@ -163,55 +272,29 @@ services:
       dockerfile: services/ca-svc/Dockerfile
     container_name: ceramic-ca-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/ca-svc/.env
     environment:
       SERVICE_NAME: ca-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      # 容器内地址覆盖（§13.9）；CRL 吊销集合在 Redis（GC17 ca:crl）
+      MYSQL_HOST: mysql
+      REDIS_ADDR: redis:6379
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9086/metrics || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mysql:
         condition: service_healthy
       redis:
-        condition: service_healthy
-
-  # ============================================================
-  # coupon-svc — 优惠券（Phase 4）
-  # ============================================================
-  coupon-svc:
-    build:
-      context: .
-      dockerfile: services/coupon-svc/Dockerfile
-    container_name: ceramic-coupon-svc
-    restart: unless-stopped
-    env_file:
-      - .env
-      - services/coupon-svc/.env
-    environment:
-      SERVICE_NAME: coupon-svc
-    depends_on:
-      mysql:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-
-  # ============================================================
-  # review-svc — 评价（Phase 4）
-  # ============================================================
-  review-svc:
-    build:
-      context: .
-      dockerfile: services/review-svc/Dockerfile
-    container_name: ceramic-review-svc
-    restart: unless-stopped
-    env_file:
-      - .env
-      - services/review-svc/.env
-    environment:
-      SERVICE_NAME: review-svc
-    depends_on:
-      mysql:
-        condition: service_healthy
-      kafka:
         condition: service_healthy
 
   # ============================================================
@@ -223,13 +306,33 @@ services:
       dockerfile: services/notify-svc/Dockerfile
     container_name: ceramic-notify-svc
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
       - .env
       - services/notify-svc/.env
     environment:
       SERVICE_NAME: notify-svc
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      GIN_MODE: debug
+      # 容器内地址覆盖（§13.9）；MONGO_URI 是应用侧唯一入口（GC43 附表 213），
+      # 多副本 WebSocket 路由用 Redis Pub/Sub 消息底板（§6.3）
+      MONGO_URI: mongodb://notify:${MONGO_PASSWORD:-notify-dev}@mongodb:27017/notify_db   # 凭证随根 .env（MONGO_PASSWORD，与 init-mongo.js 同源）
+      REDIS_ADDR: redis:6379
+      KAFKA_BROKERS: kafka:9092
+      USER_SVC_GRPC_ADDR: user-svc:8081   # 下游 gRPC（§2.5 / N21）——R400-4
+    volumes:
+      - ./logs:/app/logs
+    # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8089/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       mongodb:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       kafka:
         condition: service_healthy

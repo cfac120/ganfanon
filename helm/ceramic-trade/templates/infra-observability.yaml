@@ -32,10 +32,14 @@ spec:
               name: otlp-grpc
             - containerPort: 4318
               name: otlp-http
+            # Jaeger v2 = OTel Collector 发行版：Health Check HTTP = 13133（ports.go CollectorV2HealthChecks）；
+            # v1 的 14269 admin 端口已废弃。distroless 镜像无 shell/curl，只能由 kubelet httpGet 探活
+            - containerPort: 13133
+              name: health
           livenessProbe:
             httpGet:
-              path: /health
-              port: 14269
+              path: /
+              port: 13133
             initialDelaySeconds: 5
             periodSeconds: 10
 ---
@@ -102,7 +106,8 @@ spec:
             name: {{ .Release.Name }}-prometheus-config
 ---
 # K8s 版 scrape 配置：静态 target 指向集群内 Service（compose 版见 configs/prometheus.yml）
-# 两类 target：REST 服务的业务端口；纯 gRPC 服务（payment-svc/ca-svc）的独立指标 HTTP 端口（metricsPort）
+# 两类 target：常规服务业务端口（/metrics 同端口）；独立指标端口（values.yaml metricsPort）：
+# user-svc :9081（h2c 混合端口外独立监听）与纯 gRPC 服务 payment-svc :9085 / ca-svc :9086（GC1）
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -115,25 +120,31 @@ data:
       scrape_interval: 15s
       evaluation_interval: 15s
 
+    # GC52：K8s 必须用 kubernetes_sd_configs（role: pod + prometheus.io/scrape 注解 + 按端口 relabel），
+    # 禁止静态抓取 ClusterIP Service（多副本 Deployment 下 target 随机命中 Pod，rate() 全错）。
+    # 端口来源：deployments.yaml 逐 Pod 写入的 prometheus.io/port 注解（metricsPort 优先，GC1 / 附表 205）。
     scrape_configs:
-      - job_name: ceramic-services
-        metrics_path: /metrics
-        static_configs:
-          - targets:
-            {{- range $name, $svc := .Values.services }}
-            {{- if and (not $svc.pureGrpc) (not $svc.metricsPort) }}
-            - "{{ $.Release.Name }}-{{ $name }}:{{ $svc.port }}"
-            {{- end }}
-            {{- end }}
-      - job_name: ceramic-grpc-metrics
-        metrics_path: /metrics
-        static_configs:
-          - targets:
-            {{- range $name, $svc := .Values.services }}
-            {{- if $svc.metricsPort }}
-            - "{{ $.Release.Name }}-{{ $name }}:{{ $svc.metricsPort }}"
-            {{- end }}
-            {{- end }}
+      - job_name: ceramic-pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: ["{{ .Release.Namespace }}"]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            regex: "true"
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            regex: (.+)
+            target_label: __metrics_path__
+            action: replace
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+            regex: (.+);(.+)
+            replacement: $2:$1
+            target_label: __address__
+            action: replace
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+            target_label: service
+            action: replace
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -178,6 +189,15 @@ spec:
       containers:
         - name: grafana
           image: {{ .Values.infra.grafana.image }}
+          env:
+            # GC41「Grafana 开登录」：admin 密码经 values 注入；空 = 默认 admin/admin（首登强制改密）
+            {{- if .Values.infra.grafana.adminPassword }}
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-grafana-admin
+                  key: password
+            {{- end }}
           ports:
             - containerPort: 3000
           livenessProbe:
@@ -186,6 +206,47 @@ spec:
               port: 3000
             initialDelaySeconds: 10
             periodSeconds: 10
+          volumeMounts:
+            # 数据源 provisioning（GC52：Grafana 数据源只有 Prometheus）——
+            # 副本权威源 = configs/grafana/datasources/（INF8：改动须两侧同步，URL 换集群内 Service DNS）
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+      volumes:
+        - name: datasources
+          configMap:
+            name: {{ .Release.Name }}-grafana-datasources
+{{- if .Values.infra.grafana.adminPassword }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-grafana-admin
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  password: "{{ .Values.infra.grafana.adminPassword }}"
+{{- end }}
+---
+# Grafana 数据源预置（K8s 副本；本地权威源 configs/grafana/datasources/prometheus.yml，INF8）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-grafana-datasources
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    apiVersion: 1
+
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://{{ .Release.Name }}-prometheus:9090
+        isDefault: true
+        editable: true
 ---
 apiVersion: v1
 kind: Service
@@ -219,6 +280,14 @@ spec:
       containers:
         - name: filebeat
           image: {{ .Values.infra.filebeat.image }}
+          env:
+            # E4：只写 Key（filebeat.yml 用 ${ES_WRITER_API_KEY} 引用）；dev 留空时不生效
+            - name: ES_WRITER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: ES_WRITER_API_KEY
+                  optional: true
           volumeMounts:
             - name: logs
               mountPath: /var/log/ceramic
@@ -227,6 +296,20 @@ spec:
               mountPath: /usr/share/filebeat/filebeat.yml
               subPath: filebeat.yml
               readOnly: true
+            {{- if and .Values.global.elasticsearch.tls.enabled .Values.global.elasticsearch.tls.caSecretName }}
+            - name: es-ca
+              mountPath: /etc/filebeat/certs
+              readOnly: true
+            {{- end }}
+          # 到 ES 输出的连通性探活（与 docker-compose.infra.yml 的 filebeat healthcheck 同款；
+          # 不检查采集进度——业务 Pod 未起时日志为空属正常）
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "filebeat test output"]
+            initialDelaySeconds: 30
+            periodSeconds: 30s
+            timeout: 10s
+            failureThreshold: 5
       volumes:
         - name: logs
           hostPath:
@@ -235,6 +318,12 @@ spec:
         - name: config
           configMap:
             name: {{ .Release.Name }}-filebeat-config
+        {{- if and .Values.global.elasticsearch.tls.enabled .Values.global.elasticsearch.tls.caSecretName }}
+        - name: es-ca
+          secret:
+            # 外部托管 ES 的 CA 证书（经 Secret Manager 注入，GC41）
+            secretName: {{ .Values.global.elasticsearch.tls.caSecretName }}
+        {{- end }}
 ---
 # Filebeat K8s 版配置：采集各服务写入节点 hostPath 的 JSON 日志，输出到集群内 ES
 # （compose 版见 configs/filebeat.yml）
@@ -255,19 +344,59 @@ data:
         parsers:
           - ndjson:
               target: ""
+              overwrite_keys: true
               add_error_key: true
 
     processors:
       - add_host_metadata: ~
-      - add_docker_metadata: ~
+      # 日志脱敏（N2 ②）：/ws/chat?token=<JWT> 握手 URL 必须剥离 query string 后入 ES（§6.1 / §13.8）
+      - if:
+          contains:
+            url: "/ws/chat"
+        then:
+          - gsub:
+              field: "url"
+              pattern: "\\?.*$"
+              replace_with: ""
+      - if:
+          contains:
+            path: "/ws/chat"
+        then:
+          - gsub:
+              field: "path"
+              pattern: "\\?.*$"
+              replace_with: ""
 
+    # E4：生产为「https + API Key」——ES_URL 由 values 覆盖为外部托管地址（dev 指向集群内 ES）
     output.elasticsearch:
-      hosts: ["{{ .Release.Name }}-elasticsearch:9200"]
-      index: "ceramic-logs-%{+yyyy.MM.dd}"
+      hosts: ["{{ tpl .Values.global.elasticsearch.url . }}"]
+      {{- if .Values.global.elasticsearch.tls.enabled }}
+      ssl.enabled: true
+      ssl.certificate_authorities: ["/etc/filebeat/certs/ca.crt"]   # 只校验 CA，禁止 verification_mode: none
+      {{- end }}
+      {{- if .Values.global.elasticsearch.writerApiKey }}
+      api_key: "${ES_WRITER_API_KEY}"   # 只写 Key（gateway 的只读 Key 不在本 Pod）
+      {{- else }}
+      # dev：集群内 ES 关闭 security（INF5 唯一豁免）→ 无认证直连
+      {{- end }}
+      # F1 / GC46 索引分级：审计（pkg/logger 的 Audit/AuditFailure → msg=audit / audit_failure）
+      # 落 logs-audit-*（365 天）；其余（含 SSR 页面访问）落 logs-app-*（7 天）。
+      # ILM 与索引模板由 ES 侧预置（files/init-es.sh → infra-init-jobs.yaml 的 Job）。
+      indices:
+        - index: "logs-audit-%{+yyyy.MM.dd}"
+          when.equals:
+            msg: "audit"
+        - index: "logs-audit-%{+yyyy.MM.dd}"
+          when.equals:
+            msg: "audit_failure"
+        - index: "logs-app-%{+yyyy.MM.dd}"   # 默认（无 when 条件）= 其余全部日志
 
-    setup.template.name: "ceramic-logs"
-    setup.template.pattern: "ceramic-logs-*"
+    # 采集端只需写权限（GC41：Filebeat 用只写 Key，无 manage_*）→ 关闭自身模板与 ILM 管理
+    setup.template.enabled: false
     setup.ilm.enabled: false
+
+    # 与本地权威源 configs/filebeat.yml 一致（INF8）：不启用 Filebeat 自身监控指标
+    monitoring.enabled: false
 
     logging.level: info
     logging.to_stderr: true

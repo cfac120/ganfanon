@@ -7,7 +7,7 @@
 CREATE TABLE regions (
     id TINYINT UNSIGNED NOT NULL PRIMARY KEY COMMENT '区域 ID（1-9），users.region_id 引用',
     name VARCHAR(64) NOT NULL COMMENT '区域名称（英文）'
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 INSERT INTO regions (id, name) VALUES
     (1, 'East Asia'),

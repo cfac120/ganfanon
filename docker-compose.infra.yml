@@ -1,5 +1,5 @@
-# docker-compose.infra.yml — 本地开发基础设施栈（MySQL/Redis/Kafka/MongoDB/MinIO/ES/Jaeger/Prometheus/Grafana）
-# 不含业务服务容器；业务服务通过 go run / Air 在宿主机运行，或走 docker-compose.services.yml
+# docker-compose.infra.yml — 本地开发基础设施栈（MySQL/Redis/Kafka/MongoDB/RustFS/ES/Jaeger/Prometheus/Grafana）
+# 不含业务服务容器；业务服务通过 go run / Air 在宿主机运行，或走 docker-compose.yml（全栈联调，INF10）
 
 services:
   # ============================================================
@@ -7,17 +7,16 @@ services:
   # ============================================================
   mysql:
     image: mysql:8.4
-    # # container_name: ceramic-mysql
+    container_name: ceramic-mysql
     restart: unless-stopped
     environment:
+      # 仅注入 root（GC41：root 仅用于初始化与迁移）；应用账号由 init-databases.sql 逐服务创建
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_USER: ${MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
     ports:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      # 首次启动（空数据卷）时自动创建 8 个业务库并授权 ceramic 用户
+      # 首次启动（空数据卷）时创建 6 个业务库 + 每服务独立账号（GC20 / GC41；见 scripts/init-databases.sql）
       - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
       # mysqladmin ping 比 TCP check 更可靠，能验证 MySQL 服务层已准备好接受连接
@@ -33,12 +32,30 @@ services:
     image: redis:8.4-alpine
     container_name: ceramic-redis
     restart: unless-stopped
+    # GC41：requirepass + ACL 分账号；GC17 附表 B：maxmemory 256mb + noeviction
+    # （宁可报错也不静默驱逐幂等键 / CRL / leader 锁）
+    # 账号文件：configs/redis/users.acl 为本地权威源（8 账号 = ca/user/payment/product/
+    # sourcing/order/gateway/notify，key 前缀见附表 B）；服务端用 REDIS_USERNAME 选择账号。
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD}
+      - --aclfile
+      - /etc/redis/users.acl
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}   # 供 healthcheck 使用
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
+      # 只读挂载：Redis 仅在本文件不可写时打一条 WARN（我们不使用 ACL SAVE），可忽略
+      - ./configs/redis/users.acl:/etc/redis/users.acl:ro
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]  # PING 返回 PONG 即确认 Redis 可用
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -74,14 +91,14 @@ services:
       timeout: 10s
       retries: 30  # CI 2CPU 环境下 KRaft 首次启动较慢，需更多重试
 
-  # Kafka topic 预创建 — 8 个 topic（需求 GC19）
+  # Kafka topic 预创建 — 5 个 topic（需求 GC19）
   # ============================================================
   kafka-init:
     image: apache/kafka:4.2.0
     container_name: ceramic-kafka-init
     depends_on:
       kafka:
-        condition: service_started
+        condition: service_healthy
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       KAFKA_TOPIC_PARTITIONS: "3"
@@ -102,6 +119,9 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
       MONGO_INITDB_DATABASE: ${MONGO_DATABASE}
+      # 应用账号（init-mongo.js 读 process.env 创建；与根 .env 的 MONGO_USER/MONGO_PASSWORD 单一来源联动）
+      MONGO_USER: ${MONGO_USER}
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
     ports:
       - "27017:27017"
     volumes:
@@ -115,41 +135,62 @@ services:
       retries: 10
 
   # ============================================================
-  # MinIO — S3 兼容对象存储（产品图 / 视频 / 评价图片）
+  # RustFS — S3 兼容对象存储（产品图 / 视频 / 评价图片）
+  #
+  # 选型变更（2026-08-30）：MinIO → RustFS。
+  #   MinIO 社区版仓库 2026-04-25 已归档、镜像自 2025-10 停发。
+  #   RustFS 为 Rust 实现的 S3 兼容存储，端口布局与 MinIO 一致（9000 API / 9001 控制台），
+  #   业务代码走 aws-sdk-go-v2，仅切 S3_ENDPOINT 与凭证，零改动。
   # ============================================================
-  minio:
-    image: minio/minio:RELEASE.2025-04-08T15-41-24Z
-    container_name: ceramic-minio
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: ceramic-rustfs
     restart: unless-stopped
-    command: server /data --console-address ":9001"  # Web 控制台在 9001 端口，S3 API 在 9000
+    # RustFS 的 <VOLUMES> 是命令末尾的必选位置参数（等价 MinIO 的 `server /data`）
+    command: ["--address", ":9000", "--console-enable", "/data"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      # 双写两套变量名：RUSTFS_ACCESS_KEY/SECRET_KEY 为当前官方文档写法，
+      # RUSTFS_ROOT_USER/ROOT_PASSWORD 见于部分 tag；同时注入确保跨 tag 都生效
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_ROOT_USER: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_ROOT_PASSWORD: ${RUSTFS_SECRET_KEY}
+      RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "9000:9000"   # S3 API
       - "9001:9001"   # Web 控制台
     volumes:
-      - minio_data:/data
+      - rustfs_data:/data
     healthcheck:
-      # /minio/health/live 检查 S3 API 存活；仅当 API 可接受请求时 minio-init 才运行
-      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      # RustFS 未公开稳定的 HTTP 健康端点，改用 TCP 连通性检查（官方镜像基于 Ubuntu，bash 可用）。
+      # S3 API 的真正就绪由 rustfs-init 内的 `aws s3api list-buckets` 重试循环兜底。
+      # ⚠️ 若 RustFS 默认启用 TLS（自签证书），S3_ENDPOINT 需改为 https 并关闭证书校验，
+      #    首次起栈时请确认 `docker logs ceramic-rustfs` 中的监听协议。
+      test: ["CMD-SHELL", "timeout 2 bash -c '</dev/tcp/127.0.0.1/9000' || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
-  # MinIO 初始化 — 创建 Bucket（依赖 MinIO healthy 后运行一次，幂等：--ignore-existing）
-  minio-init:
-    image: minio/mc:latest
-    container_name: ceramic-minio-init
+  # RustFS 初始化 — 创建 Bucket + 设置访问策略（幂等；依赖 rustfs 启动后运行一次）
+  # 客户端用 AWS CLI（标准 S3 API）而非 minio/mc：RustFS 100% 兼容 S3，
+  # 用标准客户端可彻底移除 MinIO 生态依赖，也与二期迁云 OSS 的口径一致。
+  rustfs-init:
+    # 锁具体版本（ECR 声明 latest 无向后兼容保证）；RustFS 侧镜像上游仅提供 latest，
+    # 其版本 tag 未能联网验证，暂留 latest 并在 INF1 记录"两侧版本一致"约束
+    image: amazon/aws-cli:2.34.7
+    container_name: ceramic-rustfs-init
     depends_on:
-      minio:
-        condition: service_started
+      rustfs:
+        condition: service_healthy
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1      # aws-cli 必需参数；RustFS 不使用区域概念，取值无影响
+      AWS_EC2_METADATA_DISABLED: "true"  # 禁止探测 EC2 metadata 端点，避免无谓的连接超时等待
+      RUSTFS_HOST: rustfs
     volumes:
-      - ./scripts/init-minio.sh:/init-minio.sh:ro
-    entrypoint: ["/bin/sh", "/init-minio.sh"]
+      - ./scripts/init-rustfs.sh:/init-rustfs.sh:ro
+    entrypoint: ["/bin/sh", "/init-rustfs.sh"]
 
   # ============================================================
   # Elasticsearch 9.3 — 日志存储
@@ -174,6 +215,23 @@ services:
       retries: 20  # ES 首次启动较慢（JVM + 索引恢复），需更多重试
 
   # ============================================================
+  # ES 索引模板 + ILM 保留策略预置（F1 / GC46：logs-app-* 7 天 / logs-audit-* 365 天）
+  # 与 helm files/init-es.sh 同一内容（INF4：单一事实源 = scripts/init-es.sh）
+  # ============================================================
+  es-init:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.4  # 与 ES 同镜像（内含 curl），不引入新镜像依赖
+    container_name: ceramic-es-init
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      ES_URL: http://elasticsearch:9200
+      ES_INDEX_REPLICAS: "0"   # 单节点（开发环境）；托管 ES 由运维侧设定
+    volumes:
+      - ./scripts/init-es.sh:/init-es.sh:ro
+    entrypoint: ["/bin/sh", "/init-es.sh"]
+
+  # ============================================================
   # Filebeat 9.3 — 日志采集（zap → ES），与服务共享 ./logs 卷
   # ============================================================
   filebeat:
@@ -182,7 +240,7 @@ services:
     restart: unless-stopped
     depends_on:
       elasticsearch:
-        condition: service_started
+        condition: service_healthy
     volumes:
       - ./logs:/var/log/ceramic:ro
       - ./configs/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
@@ -205,12 +263,10 @@ services:
       - "16686:16686"   # Query UI
       - "4317:4317"     # OTLP gRPC（Go 服务用 OTLP exporter 上报）
       - "4318:4318"     # OTLP HTTP
-      - "14269:14269"   # Admin / Health（健康检查端点）
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:14269/health || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+    # 健康探活：Jaeger v2 为 distroless 镜像（无 shell/curl/wget），容器内 CMD 探活不可行；
+    # Health Check HTTP = :13133（v2 口径，v1 的 14269 admin 已废弃）。本地无人 depends_on Jaeger
+    # （OT1：OTLP 不可达时降级 noop tracer、不阻断启动），故不设 healthcheck；
+    # K8s 侧由 kubelet httpGet :13133 探活（helm infra-observability.yaml）。
 
   # ============================================================
   # Prometheus 3.9 — 指标采集
@@ -253,12 +309,31 @@ services:
       timeout: 5s
       retries: 5
 
+  # ============================================================
+  # MailPit — 本地 SMTP mock（user-svc OTP / notify-svc 邮件联调；
+  # GC43 SMTP 默认 localhost:1025 的落点，INF1 本地栈组件——仅 compose，生产用真实 SMTP）
+  # tag 待联网锁定（上游 tag 未能本机验证，同 C8 rustfs 口径暂用 latest）
+  # ============================================================
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: ceramic-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"   # SMTP（GC43 默认值）
+      - "8025:8025"   # Web UI（本地查看邮件；INF9：控制台类端口仅本地，不进 Ingress）
+    healthcheck:
+      # axllent/mailpit 基于 alpine（busybox wget）；Web UI 根路径探活
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8025/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   mysql_data:
   redis_data:
   kafka_data:
   mongo_data:
-  minio_data:
+  rustfs_data:
   es_data:
   prometheus_data:
   grafana_data:

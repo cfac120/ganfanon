@@ -1,6 +1,6 @@
 # filebeat.yml — Filebeat 采集配置：zap 结构化 JSON 日志 → Elasticsearch
-# 用于 docker-compose.infra.yml 开发环境；生产环境 ES 须带 TLS + 认证
-# 开发环境：ES 无认证，HTTP 明文传输
+# 用于 docker-compose.infra.yml 开发环境；生产环境 ES 须带 TLS + 认证（§13.8 安全基线）
+# 开发环境：ES 无认证，HTTP 明文传输（§13.8 开发环境可豁免）
 
 filebeat.inputs:
   - type: filestream
@@ -10,17 +10,50 @@ filebeat.inputs:
       - /var/log/ceramic/*.json
     parsers:
       - ndjson:
-          keys_under_root: true    # 将 JSON 字段提升为 ES 文档顶级字段，避免嵌套在 message 内
+          target: ""               # 默认空 = JSON 字段提升到事件根级（与 helm K8s 副本一致，INF8；
+                                   # 注：ndjson parser 无 keys_under_root 键——那是 decode_json_fields 处理器的选项）
           overwrite_keys: true     # 用日志字段覆盖 Filebeat 元数据（如 level 字段以日志为准）
           add_error_key: true      # 解析失败时标记 error.message 字段，便于排查损坏行
 
-output.elasticsearch:
-  hosts: ["http://elasticsearch:9200"]  # 开发环境 HTTP 明文；生产环境须 https
-  index: "ceramic-%{+yyyy.MM.dd}"        # 按天滚动索引，便于保留策略和查询性能
+# 日志脱敏（N2 ②）：WebSocket 握手 URL 携带 JWT（/ws/chat?token=<JWT>），
+# 必须剥离 query string 后才能入 ES，禁止原始 URL 留存（§6.1 / §13.8）。
+# 应用层（notify-svc）另须只记 user_id 与连接结果（N2 ①），此处为采集层兑底。
+processors:
+  - if:
+      contains:
+        url: "/ws/chat"
+    then:
+      - gsub:
+          field: "url"
+          pattern: "\\?.*$"
+          replace_with: ""
+  - if:
+      contains:
+        path: "/ws/chat"
+    then:
+      - gsub:
+          field: "path"
+          pattern: "\\?.*$"
+          replace_with: ""
 
-setup.ilm.enabled: false          # 禁用 ILM（Index Lifecycle Management），手动管理索引
-setup.template.name: "ceramic"
-setup.template.pattern: "ceramic-*"
+# 索引分级（F1 / GC46）：审计日志 → logs-audit-*（365 天），其余 → logs-app-*（7 天）。
+# 判据 = pkg/logger 的 Audit/AuditFailure 输出（msg=audit / audit_failure，L14–L17）；
+# SSR 页面访问等普通日志 msg 不是这两个值 → 由最后一条（无 when）兜底进 logs-app-*。
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]  # 开发环境 HTTP 明文；生产环境须 https + 最小权限账号（§13.8）
+  indices:
+    - index: "logs-audit-%{+yyyy.MM.dd}"
+      when.equals:
+        msg: "audit"
+    - index: "logs-audit-%{+yyyy.MM.dd}"
+      when.equals:
+        msg: "audit_failure"
+    - index: "logs-app-%{+yyyy.MM.dd}"   # 默认（无 when 条件）= 其余全部日志
+
+# ILM 与索引模板由 ES 侧预置（scripts/init-es.sh，GC46/F1）：采集端只需写权限，
+# 故关闭 Filebeat 自身的模板与 ILM 管理（对应 GC41：Filebeat 用只写凭据，无 manage_* 权限）
+setup.ilm.enabled: false
+setup.template.enabled: false
 
 # 开发环境不启用 Filebeat 自身监控指标
 monitoring.enabled: false

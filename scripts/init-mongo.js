@@ -1,37 +1,47 @@
-// init-mongo.js — MongoDB 容器首次启动时的初始化脚本（按字典序执行）
-// 专用于 notify-svc（唯一使用 MongoDB 的微服务，架构 §二 2.2）
-// 涵盖需求 N16：聊天记录、站内消息、消息历史、Kafka 幂等、WebSocket 连接路由
+// init-mongo.js — MongoDB 容器首次启动初始化（notify_db 用户 / 集合 / 索引）
+//
+// ⚠️ 单一事实源（INF4）：helm 内嵌副本 helm/ceramic-trade/templates/infra-initdb-configmaps.yaml
+//    的 init-mongo.js 块由本文件生成，改动须两侧同步（与迁移 SQL 同理）。
+// 口径来源（requirements/4.8-notify-svc.md）：
+//   N16 — 三套集合（**集合名以 N16 为唯一源**）：messages / conversations / notifications
+//   N17 — 索引清单（含 N32 的 inbox 幂等唯一索引）
+//   N35 — inbox 与聊天记录均 TTL 180 天（由 MongoDB TTL 索引自动清理）
+//   N37 — processed_events（event_id 唯一索引）
+//   N42 — 会话元数据（**不设 TTL**：消息清理后会话仍需在列表可见）
+// 已废弃集合（本脚本不再创建，亦不做 drop 以免误删历史数据）：
+//   chat_messages → messages ／ inbox_messages → notifications ／ message_archive（N16 无此集合）
+//   ws_sessions（N16 明确 WebSocket 会话追踪用 Redis，非 MongoDB）
+// 说明：集合由 createIndex 隐式创建，故本脚本可重复执行；消费死信集合
+//   （MongoDB 等效 consumer_dead_letter，N16 / N37 / OR20 ④）由首次写入惰性创建。
 
-// === 1. notify 数据库 — 应用用户 + 集合 + 索引 ===
-db = db.getSiblingDB("notify_db");
+// 应用账号与库名经容器 env 注入（compose 的 MONGO_USER / MONGO_PASSWORD / MONGO_DATABASE、
+// helm StatefulSet 的同名 env），与根 .env / values 单一来源联动；缺省回退 dev 值
+const APP_DB = process.env.MONGO_DATABASE || "notify_db";
+const APP_USER = process.env.MONGO_USER || "notify";
+const APP_PASSWORD = process.env.MONGO_PASSWORD || "notify-dev";
 
-// 应用专用用户（仅 notify_db 读写权限，遵循最小权限原则）
+db = db.getSiblingDB(APP_DB);
+
+// === 1. 应用账号（GC41：MongoDB 用应用账号、禁 root 远程） ===
 db.createUser({
-  user: "notify",
-  pwd: "notify-dev",
-  roles: [{ role: "readWrite", db: "notify_db" }],
+  user: APP_USER,
+  pwd: APP_PASSWORD,
+  roles: [{ role: "readWrite", db: APP_DB }],
 });
 
-// N16: 聊天记录 — 客户-销售一对一消息 + 客户-客服消息
-db.createCollection("chat_messages");
-db.chat_messages.createIndex({ room_id: 1, created_at: 1 });   // 按房间查询历史
-db.chat_messages.createIndex({ user_id: 1, created_at: -1 });  // 按用户查全部对话
+// === 2. messages — 聊天记录（N16 / N26；会话维度 conversation_id + seq） ===
+db.messages.createIndex({ conversation_id: 1, seq: 1 });                                 // N17：按会话取增量（WS 补投 N24）
+db.messages.createIndex({ conversation_id: 1, client_msg_id: 1 }, { unique: true });     // N17：client_msg_id 去重
+db.messages.createIndex({ created_at: 1 }, { expireAfterSeconds: 15552000 });            // N35：TTL 180 天
 
-// N16: 站内消息 — 系统通知、营销通知、订单状态通知等
-db.createCollection("inbox_messages");
-db.inbox_messages.createIndex({ user_id: 1, read: 1, created_at: -1 });  // 未读消息优先
-db.inbox_messages.createIndex({ user_id: 1, created_at: -1 });            // 全量时间线
+// === 3. notifications — 站内消息 / inbox（N16 / N32） ===
+db.notifications.createIndex({ user_id: 1, read: 1, created_at: -1 });                   // N17：未读优先
+db.notifications.createIndex({ event_id: 1, target_user_id: 1 }, { unique: true });      // N32 幂等键——漏建则 Kafka 重复消费产生重复站内消息
+db.notifications.createIndex({ created_at: 1 }, { expireAfterSeconds: 15552000 });       // N35：TTL 180 天
 
-// N16: 消息历史 — 已读/已归档消息从 inbox 搬迁至此，保持 inbox 轻量
-db.createCollection("message_archive");
-db.message_archive.createIndex({ user_id: 1, created_at: -1 });
+// === 4. conversations — 会话元数据（N16 / N42；不设 TTL） ===
+db.conversations.createIndex({ customer_id: 1 }, { unique: true });                      // N17：一客一会话（并发创建冲突转读）
+db.conversations.createIndex({ "participants.user_id": 1, last_message_at: -1 });        // N17：会话列表按参与者
 
-// N16: Kafka 消费端幂等去重表（与 MySQL processed_events 同语义，§十一 11.5）
-db.createCollection("processed_events");
-db.processed_events.createIndex({ event_id: 1 }, { unique: true });  // 唯一索引保证幂等
-db.processed_events.createIndex({ processed_at: 1 });  // 按时间定期清理过期记录
-
-// N16: WebSocket 连接表 — notify-svc 多副本路由辅助（§六）
-db.createCollection("ws_sessions");
-db.ws_sessions.createIndex({ user_id: 1, connected_at: -1 });
-db.ws_sessions.createIndex({ ttl: 1 }, { expireAfterSeconds: 0 });  // TTL 索引自动清理过期连接
+// === 5. processed_events — Kafka 消费端幂等（N16 / N37） ===
+db.processed_events.createIndex({ event_id: 1 }, { unique: true });                      // N37

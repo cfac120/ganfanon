@@ -15,4 +15,4 @@ CREATE TABLE IF NOT EXISTS certificates (
     UNIQUE KEY uk_serial_number (serial_number),
     INDEX      idx_user_id (user_id),
     INDEX      idx_status (status)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

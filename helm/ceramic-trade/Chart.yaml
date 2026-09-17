@@ -8,6 +8,6 @@ description: CeramicTrade — 陶瓷餐具外贸管理系统
 type: application
 # Chart 自身版本号（SemVer）；每次 chart 变更 BUMP（CI/CD 跟踪）
 version: 0.1.0
-# 被部署应用的版本号；与镜像 tag 同步（如 ghcr.io/ceramic-trade/order-svc:0.1.0）
+# 被部署应用的版本号；与镜像 tag 同步（如 ghcr.io/cfac120/order-svc:0.1.0）
 # 单独维护以便 chart 模板调整时不影响应用版本
 appVersion: "0.1.0"

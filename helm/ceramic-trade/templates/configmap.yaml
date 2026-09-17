@@ -1,5 +1,10 @@
 # configmap.yaml — 非敏感共享配置（连接地址、端口、端点）
 # 所有服务通过 envFrom 注入；敏感凭证分离到 Secret
+
+# R540-1 硬门：非 dev 环境 CORS_ORIGINS 必须显式（GC43「生产必须显式列表」）
+{{- if and (ne .Values.environment "dev") (not (default "" .Values.global.config.corsOrigins)) }}
+{{- fail "非 dev 环境必须显式设置 global.config.corsOrigins（CORS_ORIGINS）" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -11,23 +16,41 @@ data:
   # MySQL 连接 — 各服务通过 DB_NAME 选择自己的 Database（见 deployments.yaml）
   MYSQL_HOST: {{ tpl .Values.global.mysql.host . | quote }}
   MYSQL_PORT: "{{ .Values.global.mysql.port }}"      # 默认 3306
-  # Redis 连接 — 用户服务/支付/限流等共享
-  REDIS_HOST: {{ tpl .Values.global.redis.host . | quote }}
-  REDIS_PORT: "{{ .Values.global.redis.port }}"      # 默认 6379
+  # Redis 连接 — GC43 附表规范名单值 REDIS_ADDR（禁 REDIS_HOST / REDIS_PORT 别名）；密码在 Secret
+  REDIS_ADDR: "{{ tpl .Values.global.redis.host . }}:{{ .Values.global.redis.port }}"
   # Kafka broker 列表（生产多 broker 写逗号分隔：kafka-0:9092,kafka-1:9092）
   KAFKA_BROKERS: {{ tpl .Values.global.kafka.brokers . | quote }}
-  # MongoDB — 仅 notify-svc 使用；其他服务不连
-  MONGO_HOST: {{ tpl .Values.global.mongodb.host . | quote }}
-  MONGO_PORT: "{{ .Values.global.mongodb.port }}"    # 默认 27017
-  # S3/MinIO 端点 — 媒体上传（产品图/评价图/质检报告/合同）
-  S3_ENDPOINT: {{ tpl .Values.global.minio.endpoint . | quote }} # host:port 格式
-  S3_BUCKET_PREFIX: "{{ .Values.global.minio.bucketPrefix }}"  # 桶名前缀（实际名：<prefix>-<bucket>）
-  # OpenTelemetry OTLP 端点（Jaeger 4317 gRPC 端口）
+  # MongoDB — 仅 notify-svc 使用；连接串 MONGO_URI 含凭证，放在 Secret（GC43 附表 213 唯一入口）
+  # S3/RustFS 端点 — 媒体上传（产品图/评价图/质检报告/合同）
+  S3_ENDPOINT: {{ tpl .Values.global.rustfs.endpoint . | quote }} # host:port 格式（SDK 出站）
+  # 预签名 URL 对外端点（GC47 双端点）：dev 由集群内端点派生；生产经 values 覆盖为 https://s3.<domain>（DP1b）
+  S3_PUBLIC_ENDPOINT: {{ if .Values.global.rustfs.publicEndpoint }}{{ tpl .Values.global.rustfs.publicEndpoint . | quote }}{{ else }}"http://{{ tpl .Values.global.rustfs.endpoint . }}"{{ end }}
+  S3_REGION: "us-east-1"                                     # aws-sdk-go-v2 必填；RustFS 不校验取值
+  S3_BUCKET_PREFIX: "{{ .Values.global.rustfs.bucketPrefix }}"  # 桶名前缀：自建 RustFS 无前缀（§13.13）；二期切云 OSS 时设置（<prefix>-<bucket>）
+  # OpenTelemetry OTLP 端点（pkg/otelx 用 OTLP/HTTP，须为 Jaeger 4318；4317 是 gRPC 端点，不可用）
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ tpl .Values.global.otel.endpoint . | quote }}
-  # CA 服务拨号地址 — user-svc/contract-svc 经 dns:// + headless Service 客户端负载均衡；
+  # Elasticsearch（gateway 审计查询 GW5 + Filebeat）；生产须 https + API Key（GC41 / E4）：
+  # ES_URL 非敏感留在此处；ES_API_KEY（gateway 只读）/ ES_WRITER_API_KEY（Filebeat 只写）在 Secret，
+  # 且 9200 仅放行 Filebeat 与 gateway（infra-elasticsearch-netpol.yaml）
+  ES_URL: {{ tpl .Values.global.elasticsearch.url . | quote }}
+  # CA 服务拨号地址 — GC43 附表规范名 CA_SVC_GRPC_ADDR（禁 CA_ADDRESS 别名）；
+  # user-svc/order-svc 经 dns:// + headless Service 客户端负载均衡；
   # port 取 values.yaml services.ca-svc.port 单一事实源，namespace 经模板渲染不硬编码；
   # 经 envFrom 注入全部 Pod（非敏感，仅地址）
-  CA_ADDRESS: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "ca-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.services.ca-svc.port }}"
+  CA_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "ca-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "ca-svc" "port" }}"
+  # 其余下游地址（R400-1）：gRPC 目标经 dns:// + headless Service（客户端负载均衡，values `headless: true` 的 6 个服务）；
+  # REST 目标用常规 Service DNS（notify-svc 无 headless）；port 取 values.yaml services.<name>.port 单一事实源；
+  # 经 envFrom 注入全部 Pod（非敏感，仅地址），各服务只读自己需要的键
+  USER_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "user-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "user-svc" "port" }}"
+  PRODUCT_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "product-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "product-svc" "port" }}"
+  ORDER_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "order-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "order-svc" "port" }}"
+  SOURCING_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "sourcing-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "sourcing-svc" "port" }}"
+  PAYMENT_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "payment-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "payment-svc" "port" }}"
+  USER_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "user-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "user-svc" "port" }}"
+  PRODUCT_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "product-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "product-svc" "port" }}"
+  ORDER_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "order-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "order-svc" "port" }}"
+  SOURCING_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "sourcing-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "sourcing-svc" "port" }}"
+  NOTIFY_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "notify-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "notify-svc" "port" }}"
   # SMTP 非敏感连接配置（凭证分离到 Secret）：user-svc OTP 直发（U2）+ notify-svc 纯邮件事件（N19）
   SMTP_HOST: "{{ .Values.global.smtp.host }}"
   SMTP_PORT: "{{ .Values.global.smtp.port }}"
@@ -38,3 +61,26 @@ data:
   LOG_MAX_SIZE_MB: "{{ .Values.global.logging.maxSizeMB }}"
   LOG_MAX_BACKUPS: "{{ .Values.global.logging.maxBackups }}"
   LOG_MAX_AGE_DAYS: "{{ .Values.global.logging.maxAgeDays }}"
+  # GC53：优雅停机排空上限（全部 8 服务；R500-1）
+  SHUTDOWN_GRACE: "{{ .Values.global.shutdownGrace }}"
+
+  # ============ 应用可调参数（R540-1：GC43 登记但此前未注入）============
+  # gateway — CORS 白名单（非 dev 由文件头硬门强制非空）
+  CORS_ORIGINS: "{{ .Values.global.config.corsOrigins }}"
+  # gateway — 限流（GW3a / GW3b）
+  RATELIMIT_IP_RPS: "{{ .Values.global.config.ratelimitIpRps }}"
+  {{- range $role, $rps := .Values.global.config.ratelimitRoleRps }}
+  RATELIMIT_ROLE_RPS_{{ $role | upper }}: "{{ $rps }}"
+  {{- end }}
+  # Kafka topic 名（GC19；须与 scripts/init-kafka-topics.sh 同步，INF4）
+  {{- range $topic, $name := .Values.global.config.kafkaTopics }}
+  KAFKA_TOPIC_{{ $topic | upper }}: "{{ $name }}"
+  {{- end }}
+  # notify-svc / product-svc
+  WS_MAX_CONNECTIONS: "{{ .Values.global.config.wsMaxConnections }}"
+  DEFAULT_REGION_ID: "{{ .Values.global.config.defaultRegionId }}"
+  # EV8 ②：sourcing 与 order 同键注入 = 天然两侧同步
+  SOURCING_QUOTE_WINDOW_HOURS: "{{ .Values.global.config.sourcingQuoteWindowHours }}"
+  # OB3：Outbox worker 周期与批量
+  OUTBOX_POLL_INTERVAL: "{{ .Values.global.config.outboxPollInterval }}"
+  OUTBOX_BATCH_SIZE: "{{ .Values.global.config.outboxBatchSize }}"

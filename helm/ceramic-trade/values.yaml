@@ -3,6 +3,10 @@
 # 环境差异见 values-dev.yaml / values-staging.yaml / values-prod.yaml
 # ============================================================
 
+# 环境标识（dev / staging / prod）：供模板做硬约束校验 —— 例如
+# "非 dev 不得以 xpack.security.enabled=false 部署集群内 ES"（INF5）。各环境 values 覆盖之。
+environment: dev
+
 # 全局配置 — 所有服务共享
 global:
   image:
@@ -10,10 +14,40 @@ global:
     tag: latest
     pullPolicy: IfNotPresent
 
+  # 优雅停机（GC53）：应用侧排空上限（注入 SHUTDOWN_GRACE）与 Pod grace 上限
+  shutdownGrace: "25s"                # = SHUTDOWN_GRACE（GC53 ②）
+  terminationGracePeriodSeconds: 40   # 必须 > shutdownGrace + preStop（5s）
+
+  # 应用可调参数（R540-1）：非敏感，经 configmap 注入全部业务 Pod（GC43 / GC43-A）
+  config:
+    corsOrigins: ""                  # gateway：CORS 白名单（逗号分隔）；**非 dev 不得为空**（configmap.yaml 硬门）
+    ratelimitIpRps: 10               # gateway：IP 限流阈值（GW3a 默认）
+    ratelimitRoleRps:                # gateway：角色限流阈值（GW3b 推荐默认；仅 6 角色，无 order_tracker 档）
+      customer: 5
+      supplier: 10
+      sales: 15
+      inspector: 10
+      admin: 20
+      senior_admin: 20
+    kafkaTopics:                     # 5 个 topic 名（GC19；须与 scripts/init-kafka-topics.sh 同步，INF4）
+      order: order-events
+      sourcing: sourcing-events
+      user: user-events
+      payment: payment-events
+      coupon: coupon-events
+    wsMaxConnections: 1000           # notify-svc：单实例 WS 连接上限（N10）
+    defaultRegionId: 1               # product-svc：未登录/无区域时的展示价区域（PR4）
+    sourcingQuoteWindowHours: 72     # sourcing + order 同键注入（EV8 ② 的"两侧同步"由单键保证）
+    outboxPollInterval: "5s"         # OB3：3 个 Outbox 服务的 worker 轮询间隔
+    outboxBatchSize: 100             # OB3：批量大小
+
   # 主机名均经 configmap.yaml 的 tpl 渲染；dev 默认指向集群内 infra（<release>-*），
   # 生产环境在 values-prod.yaml 覆盖为外部托管服务的真实地址
   mysql:
-    user: ceramic
+    # 注意：应用账号名不在本段——由 deployments/migration-hook 按服务名派生（user_svc 等，GC41）；
+    # 此处仅 root（集群内 MySQL 初始化用）与应用侧共享密码（生产建议拆 per-service Secret 独立密码）
+    rootPassword: ceramic-dev   # 仅集群内 MySQL StatefulSet 初始化；生产改强随机值（改值对既有数据卷无效，需手工 ALTER USER）
+    # 密码字符集约束：避免 URL 保留字符（@ : / ? # 等）——DSN 与 MONGO_URI 拼接不做 URL-encode
     password: ceramic-dev
     host: "{{ .Release.Name }}-mysql"
     port: 3306
@@ -21,6 +55,7 @@ global:
   redis:
     host: "{{ .Release.Name }}-redis"
     port: 6379
+    password: "redis-dev"   # dev 默认（与本地 .env.example 一致）；生产必须覆盖为强随机值（GC41 / GC17 附表 B）
 
   kafka:
     brokers: "{{ .Release.Name }}-kafka:9092"
@@ -32,14 +67,30 @@ global:
     host: "{{ .Release.Name }}-mongodb"
     port: 27017
 
-  minio:
-    endpoint: "{{ .Release.Name }}-minio:9000"
-    accessKey: minioadmin
-    secretKey: minioadmin
-    bucketPrefix: ceramic
+  rustfs:
+    # dev 专用凭据（非上游默认 rustfsadmin/rustfsadmin——GC41 禁用默认值；生产改最小权限专用账号）
+    endpoint: "{{ .Release.Name }}-rustfs:9000"
+    # 预签名 URL 对外端点（GC47 双端点）：空 = 由 endpoint 派生 `http://…`（dev）；
+    # 生产覆盖为 `https://s3.<domain>`（DP1b 的第三条 Ingress 路由）
+    publicEndpoint: ""
+    accessKey: ceramic-dev-s3
+    secretKey: ceramic-dev-s3-secret
+    bucketPrefix: ""   # 桶名前缀：自建 RustFS 桶无前缀（product-media 等，§13.13 与 scripts/init-rustfs.sh）；二期切云 OSS 时设置
+
+  # Elasticsearch（gateway 审计查询 GW5 + Filebeat 输出；GC41 / E4）
+  # 生产：https + **API Key**（不用账号密码）——gateway 只读 Key / Filebeat 只写 Key，
+  # 分开发放、可单独吊销；dev 关闭 security 时留空即无认证直连。
+  elasticsearch:
+    url: "http://{{ .Release.Name }}-elasticsearch:9200"
+    apiKey: ""          # gateway 只读（GW5 审计查询代理）
+    writerApiKey: ""    # Filebeat 只写（logs-app-* / logs-audit-*）
+    tls:
+      enabled: false           # 生产 true：Filebeat 校验服务端证书（禁止 verification_mode: none）
+      caSecretName: ""         # 含 ca.crt 的 Secret（外部托管 ES 的 CA；经 Secret Manager 注入）
 
   jwt:
     secret: change-me-in-production
+    secretPrev: ""   # JWT_SECRET_PREV（附表 210）：轮换期保留的上一把密钥，默认空
 
   # SMTP 邮件发送（user-svc OTP 直发 U2；notify-svc 纯邮件事件 N19 共用）
   smtp:
@@ -50,7 +101,8 @@ global:
     password: change-me-in-production
 
   otel:
-    endpoint: "{{ .Release.Name }}-jaeger:4317"
+    # pkg/otelx 用 OTLP/HTTP，端点须为 Jaeger 的 4318（4317 是 gRPC 端点，不可用）
+    endpoint: "{{ .Release.Name }}-jaeger:4318"
 
   logging:
     mode: production               # development=console+file / production=file only
@@ -59,17 +111,21 @@ global:
     maxBackups: 10                 # old log files to keep
     maxAgeDays: 30                 # retention days
 
+  # Gin 运行模式（GC43-A：仅 6 个 REST 服务注入；集群 release，本地 compose 为 debug）
+  ginMode: release
+
   # Pod 放置策略
   nodeSelector: {}
   tolerations: []
   affinity: {}
 
-# 11 微服务定义
+# 8 微服务定义
 services:
   gateway:
     port: 8080
+    ssrCookieKey: ""  # SSR_COOKIE_KEY（GC55）：HMAC 签名 SSR 会话 cookie，≥32B base64；生产必填
     db: false
-    redis: false
+    redis: true       # IP/角色限流计数器（GC17 ratelimit:{type}:{id}）
     kafka: false
     grpc: false
     replicaCount: 2
@@ -93,7 +149,7 @@ services:
   product-svc:
     port: 8082
     db: product_db
-    redis: false
+    redis: true       # 优惠券模块：定时发放 cron leader（GC28）+ 核销幂等/互斥键（GC17 coupon:*）
     kafka: true
     grpc: true
     headless: true    # gRPC 被调方（order-svc/gateway 拨号）
@@ -105,7 +161,7 @@ services:
   order-svc:
     port: 8083
     db: order_db
-    redis: true
+    redis: true       # GC17 附表 B 的 order 账号：order:seq:*（OR18 日序号取号）+ lock:cron-leader-order + upload:presign*（GC29a 单据预签名）
     kafka: true
     grpc: true
     headless: true    # gRPC 被调方（gateway 拨号）
@@ -117,10 +173,10 @@ services:
   sourcing-svc:
     port: 8084
     db: sourcing_db
-    redis: false
+    redis: true       # 报价截止定时器 SETNX leader 选举（S7：lock:cron-leader-sourcing，多副本防重复截止判定）
     kafka: true
     grpc: true
-    headless: true    # gRPC 被调方（order-svc/gateway 拨号）
+    headless: true    # gRPC 被调方（仅 gateway 拨号；order-svc 与本服务纯 Kafka 通信，见 S18）
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -128,13 +184,14 @@ services:
 
   payment-svc:
     port: 8085
+    metricsPort: 9085 # 纯 gRPC 服务的独立指标 HTTP 端点（/metrics，Prometheus 抓取，GC1）
+    hmacKey: ""       # PAYMENT_HMAC_KEY（附表 210）：支付回调 HMAC 校验密钥，生产必填
     db: payment_db
     redis: true       # 支付幂等去重（idempotency_key 基于 Redis）
     kafka: true
     grpc: true        # 提供 gRPC server（供 order-svc 调用）
     headless: true    # gRPC 被调方（order-svc 拨号）
     pureGrpc: true    # 纯 gRPC 服务，无 HTTP server → 用 K8s 原生 gRPC 探针（GC1）
-    logLevel: debug   # 支付服务调试模式，便于排查交易问题
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -146,34 +203,11 @@ services:
     db: ca_db
     redis: true       # CRL 吊销列表（ca:crl Set，TOCTOU 收窄层；权威源为 MySQL）
     kafka: false      # CA 是同步证书签发服务，不消费也不生产领域事件
-    grpc: true        # 提供 gRPC server（供 contract-svc/user-svc 调用）
-    headless: true    # gRPC 被调方（user-svc/contract-svc 拨号）
+    grpc: true        # 提供 gRPC server（供 order-svc/user-svc 调用）
+    headless: true    # gRPC 被调方（user-svc/order-svc 拨号）
     pureGrpc: true    # 纯 gRPC 服务，无 HTTP server → 用 K8s 原生 gRPC 探针（GC1）
     masterKey: ""     # CA 根证书私钥加密主密钥（32 字节 base64，生成: openssl rand -base64 32）
     replicaCount: 1
-    resources:
-      requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 500m, memory: 256Mi }
-
-  coupon-svc:
-    port: 8087
-    db: coupon_db
-    redis: true
-    kafka: true
-    grpc: true
-    headless: true    # gRPC 被调方（order-svc 拨号）
-    replicaCount: 2
-    resources:
-      requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 500m, memory: 256Mi }
-
-  review-svc:
-    port: 8088
-    db: review_db
-    redis: false
-    kafka: true
-    grpc: false       # REST-only 服务，无 gRPC 端点（前端直接调用）
-    replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }
@@ -189,18 +223,6 @@ services:
       requests: { cpu: 100m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }
 
-  contract-svc:
-    port: 8090
-    db: contract_db
-    redis: false
-    kafka: true
-    grpc: true
-    headless: true    # gRPC 被调方（order-svc 拨号）
-    replicaCount: 2
-    resources:
-      requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 500m, memory: 256Mi }
-
 # NetworkPolicy 服务间最小放行（requirements.md DP1）
 # 放行矩阵来源：requirements.md §2.1（同步 gRPC 依赖）+ §五 GW2（gateway REST 路由）+
 # §六（WebSocket 经 Ingress 直连 notify-svc，不经过 gateway）。
@@ -210,46 +232,74 @@ services:
 # 强制执行 CNI 下 kubelet 探针流量亦受策略约束，需另行放行 kubelet 网段（见模板注释）。
 networkPolicy:
   enabled: true
-  # 业务端口入站矩阵（值为同 namespace 组件名列表；"ingress-all" = 放行全部 namespace，
-  # 供独立 namespace 的 Ingress 控制器访问 gateway/notify-svc）
+  # Ingress 控制器所在 namespace（R420-2）：`ingress-all` 按 namespace 标签精确匹配，
+  # 不再放行任意 namespace（K8s 自动为每个 namespace 打 `kubernetes.io/metadata.name` 标签）
+  ingressNamespace: ingress-nginx
+  # kubelet 探针网段（R420-3）：非空时在业务端口规则追加 ipBlock——强制 NetworkPolicy 的 CNI 下
+  # kubelet 的 /health /ready 探针同样受策略约束（k3s 可填节点 PodCIDR）；留空 = 不渲染
+  kubeletPodCIDR: ""
+  # 业务端口入站矩阵（值为同 namespace 组件名列表；"ingress-all" = 放行 ingressNamespace 下的
+  # Ingress 控制器，供其访问 gateway/notify-svc）
   ingress:
     gateway: ["ingress-all"]
-    user-svc: ["gateway", "notify-svc"]
+    user-svc: ["gateway", "notify-svc", "order-svc", "product-svc"]   # DP1a：:8081 额外放行 notify-svc（N5/N21）+ order-svc（CR2①/OR15）+ product-svc（PR15/PR14③）
     product-svc: ["gateway", "order-svc"]
     order-svc: ["gateway"]
     sourcing-svc: ["gateway"]
-    payment-svc: ["order-svc", "gateway"]
-    ca-svc: ["user-svc", "contract-svc"]
-    coupon-svc: ["gateway", "order-svc"]
-    review-svc: ["gateway"]
-    notify-svc: ["ingress-all"]
-    contract-svc: ["gateway", "order-svc"]
+    payment-svc: ["order-svc", "gateway"]   # DP1a ④：:8085 放行 order-svc（Create/Query/Close/Refund）+ gateway（GW6 GetPaymentStats）
+    ca-svc: ["user-svc", "order-svc"]   # DP1a：:8086 仅放行 order-svc（合同模块签章验签）/ user-svc（注册签发）
+    notify-svc: ["gateway", "ingress-all"]   # DP1a：:8089 放行 gateway + Ingress Controller（/ws/chat 经 Ingress 直连，DP1b）
 
 # 数据库迁移 Job（Helm hook）
 migration:
   enabled: true
-  image: migrate/migrate:v4
+  image: migrate/migrate:v4.20.1   # 与 CI 安装版本一致（CI2）；勿用浮动 v4 tag
+  # DP3a 就绪门：各持库服务的 schema_migrations 期望版本 —— deployments.yaml 仅在值 > 0 时
+  # 为该服务渲染 wait-for-migrations init container（轮询到 version ≥ 期望值才放行应用容器）。
+  # 新增迁移文件后必须同步上调（取值 = helm/migrations/<svc>/ 的最大序号）。
+  # 取值 = services/<svc>/migrations/ 的最大序号（chart 内副本由 make helm-sync-migrations 同步，
+  # CI 有漂移门禁）；当前只有 user-svc / ca-svc 有迁移，其余服务待有迁移后再上调。
+  expectedVersions:
+    user-svc: 5      # 000001_create_users … 000005_add_users_indexes
+    product-svc: 0
+    order-svc: 0
+    sourcing-svc: 0
+    payment-svc: 0
+    ca-svc: 2        # 000001_create_certificates + 000002_create_ca_root
   # batch 1: 无跨服务 schema 依赖，并行迁移（权重 0，Helm 不保证执行顺序即并行语义）
+  # DP3：user_db / product_db（含优惠券模板 / 实例 / 核销表）/ payment_db / ca_db（含合同与签名表）
   batch1:
     - user-svc
     - product-svc
-    - coupon-svc
     - payment-svc
     - ca-svc
-  # batch 2: 依赖 batch1 的迁移已完成（需求 §13.10 顺序：sourcing(6) → order(7) →
-  # contract(8) → review(9) → notify(10)），通过递增 hook-weight 由 Helm 串行执行
+  # batch 2: 依赖 batch1 的迁移已完成（DP3：sourcing_db -> order_db 串行；
+  # notify-svc 为 MongoDB 索引初始化占位），通过递增 hook-weight 由 Helm 串行执行
   batch2:
     - sourcing-svc
     - order-svc
-    - contract-svc
-    - review-svc
     - notify-svc
+
+# 首个 senior_admin 引导（U18 / DP3）：迁移完成后一次性执行独立二进制 user-svc-seedadmin。
+# 凭证原则上带外交付（生产经外部 Secret Manager 注入）；enabled: false 时不渲染
+# seedadmin Job 与对应 Secret。幂等：已存在 senior_admin 则记 INFO 直接成功（U18）。
+bootstrapAdmin:
+  enabled: false
+  email: ""
+  password: ""
+  name: ""
+  employeeNo: ""
+  regionId: ""
+  country: ""
+  language: ""
 
 # Gateway Ingress（开发/预发可选，生产必开）
 ingress:
   enabled: false
   className: nginx
   host: ceramic-trade.local
+  # DP1b：第三条路由的 Host —— s3.<domain>/ → RustFS :9000（对象直链与预签名对外入口）
+  s3Host: s3.ceramic-trade.local
   tls:
     enabled: false
     secretName: ceramic-trade-tls
@@ -262,6 +312,14 @@ infra:
     enabled: false
     image: mysql:8.4
     storage: 20Gi
+    # 按服务 mysqldump 备份（GC42 / DP7）：仅集群内 MySQL 时渲染；生产为外部托管时由托管方负责
+    # ⚠️ 备份 PVC 为 RWO：6 个 CronJob 同刻（02:00）调度时必须落在同一节点（单节点集群天然满足）；
+    #    多节点集群须改用 RWX 存储类，或将 6 个 CronJob 的 schedule 错峰（backup-cronjobs.yaml 同注释）
+    backup:
+      enabled: true
+      schedule: "0 2 * * *"   # 每日 02:00（Asia/Shanghai，见 GC28 ④ / GC42）
+      storage: 20Gi           # 备份 PVC 容量（Velero 快照最低集之一：见 GC42）
+      retentionDays: 7        # 各库 dump 文件的保留天数
   redis:
     enabled: false
     image: redis:8.4-alpine
@@ -274,12 +332,16 @@ infra:
     enabled: false
     image: mongo:8.0
     storage: 10Gi
-  minio:
+  rustfs:
     enabled: false
-    image: minio/minio:RELEASE.2025-04-08T15-41-24Z
+    image: rustfs/rustfs:latest
     storage: 20Gi
   elasticsearch:
+    # in-cluster ES 仅允许 dev：非 dev 必须改用外部托管 ES（enabled=false + global.elasticsearch.*），
+    # 否则 xpack.security.enabled=false = K8s 内明文 ES，违反 INF5（模板内有 fail 硬门，见 infra-statefulsets.yaml）
     enabled: false
+    security:
+      enabled: false   # dev 唯一豁免（INF5）；置 true 需同时配置 http/transport TLS 证书（§13.8 / E4-B）
     image: docker.elastic.co/elasticsearch/elasticsearch:9.3.4
     storage: 20Gi
   jaeger:
@@ -292,6 +354,9 @@ infra:
   grafana:
     enabled: false
     image: grafana/grafana:13.0.1
+    # GC41「Grafana 开登录」：注入 GF_SECURITY_ADMIN_PASSWORD；空 = Grafana 默认 admin/admin（首登强制改密）。
+    # 数据源 provisioning 见 infra-observability.yaml 的 grafana-datasources ConfigMap（副本权威源 configs/grafana/）
+    adminPassword: ""
   filebeat:
     enabled: false
     image: docker.elastic.co/beats/filebeat:9.3.4

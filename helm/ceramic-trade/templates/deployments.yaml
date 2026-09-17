@@ -21,35 +21,97 @@ spec:
     metadata:
       labels:
         {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 8 }}
+      annotations:
+        # GC52：Prometheus（kubernetes_sd_configs role: pod）按本注解发现并抓取；
+        # 端口优先取独立 METRICS_PORT（user-svc 9081 / payment 9085 / ca 9086，GC1 / 附表 205）
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "{{ if $svc.metricsPort }}{{ $svc.metricsPort }}{{ else }}{{ $svc.port }}{{ end }}"
     spec:
-      containers:
-        - name: {{ $name }}
-          image: "{{ $.Values.global.image.registry }}/{{ $name }}:{{ $.Values.global.image.tag }}"
-          imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
-          ports:
-            - containerPort: {{ $svc.port }}
-              protocol: TCP
-          # 三层注入：ConfigMap → 共享 Secret → 服务专属 Secret
+      {{- $expected := int (index $.Values.migration.expectedVersions $name | default 0) }}
+      initContainers:
+        # R520-1 / INF7：业务容器以非 root（UID 10001）运行，而 hostPath 日志目录由 kubelet 以 root:root 创建
+        # （DirectoryOrCreate；fsGroup 对 hostPath 无效）——先以 root 修正属主，否则日志写入必然失败
+        - name: fix-log-dir-owner
+          image: busybox:1.36
+          command: ["sh", "-c", "chown -R 10001:10001 {{ $.Values.global.logging.dir }}"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: logs
+              mountPath: {{ $.Values.global.logging.dir }}
+        {{- if gt $expected 0 }}
+        # DP3a 就绪门：等本服务的 schema_migrations.version ≥ 期望版本（migration-hook 跑完才放行）
+        - name: wait-for-migrations
+          image: {{ $.Values.infra.mysql.image }}
+          command:
+            - sh
+            - -c
+            - |
+              until row=$(mysql -h"$MYSQL_HOST" -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" -D"$DB_NAME" -Nse 'SELECT CONCAT(version, ":", dirty) FROM schema_migrations LIMIT 1' 2>/dev/null); [ -n "$row" ] && [ "${row%%:*}" -ge {{ $expected }} ] && [ "${row##*:}" = "0" ]; do
+                echo "waiting for migrations: expected={{ $expected }} current=${row:-pending} (dirty=${row##*:})"; sleep 3;
+              done
+              # dirty=1（迁移半途失败）时上方条件恒假、持续等待——不放行不一致 schema（fail-safe），
+              # 须人工修复 schema_migrations 后 Pod 才放行
+          env:
+            - name: DB_NAME
+              value: "{{ $svc.db }}"
+            # GC41：每服务独立账号（账号名 = 服务名下划线形式）
+            - name: MYSQL_USER
+              value: "{{ $name | replace "-" "_" }}"
+            # DP3a 就绪门期望版本（附表 210；与 values.migration.expectedVersions 同源）
+            - name: MIGRATION_EXPECTED_VERSION
+              value: "{{ $expected }}"
           envFrom:
             - configMapRef:
                 name: {{ $.Release.Name }}-config
             - secretRef:
-                name: {{ $.Release.Name }}-secrets
-            {{- if eq $name "ca-svc" }}
+                # GC43：每服务一个 Secret（不共享 envFrom）
+                name: {{ $.Release.Name }}-{{ $name }}-secrets
+      {{- end }}
+      # GC53：Pod grace 必须 > SHUTDOWN_GRACE（25s）+ preStop（5s）
+      terminationGracePeriodSeconds: {{ $.Values.global.terminationGracePeriodSeconds }}
+      containers:
+        - name: {{ $name }}
+          image: "{{ $.Values.global.image.registry }}/{{ $name }}:{{ $.Values.global.image.tag }}"
+          imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
+          # GC40：非 root（UID/GID 10001，镜像 USER app）——K8s 层显式声明作深度防御（镜像被覆盖时兜底）
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+          ports:
+            - containerPort: {{ $svc.port }}
+              protocol: TCP
+          # GC53 ①：preStop 期先等 Service endpoints 摘除（sleep 5），再接 SIGTERM 优雅停机
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          # 两层注入：ConfigMap（非敏感共享）→ 服务专属 Secret（GC43：不使用跨服务共享 envFrom）
+          # 键清单 = secrets.yaml 的 $svcKeys（来源：§一 末尾附表 210/213/226）
+          envFrom:
+            - configMapRef:
+                name: {{ $.Release.Name }}-config
             - secretRef:
-                name: {{ $.Release.Name }}-ca-svc-secrets
-            {{- end }}
+                name: {{ $.Release.Name }}-{{ $name }}-secrets
           env:
             - name: SERVICE_NAME
               value: "{{ $name }}"
+            # GC17 附表 B：本服务在 Redis ACL 中的账号名（非敏感，密码在服务专属 Secret）
+            - name: REDIS_USERNAME
+              value: "{{ $name | trimSuffix "-svc" }}"
+            {{- if not $svc.pureGrpc }}
+            # GC43-A：GIN_MODE 仅 6 个 REST 服务（纯 gRPC 服务不适用）
+            - name: GIN_MODE
+              value: "{{ $.Values.global.ginMode }}"
+            {{- end }}
             {{- if $svc.logLevel }}
             - name: LOG_LEVEL
               value: "{{ $svc.logLevel }}"
             {{- end }}
-            - name: SERVICE_PORT
-              value: "{{ $svc.port }}"
-            # 监听端口显式注入：代码侧缺省值（8081/9081 等）与 values 对齐，
-            # 防止 values 改端口而代码默认值未同步导致探针失效；未读取该 env 的服务不受影响
+            # 监听端口显式注入（R540-2：SERVICE_PORT 已删——代码 0 处读取；HTTP_PORT 由 user-svc / ca-svc 读取）：
+            # 代码侧缺省值与 values 对齐，防止 values 改端口而代码默认值未同步导致探针失效
             - name: HTTP_PORT
               value: "{{ $svc.port }}"
             {{- if $svc.metricsPort }}
@@ -59,6 +121,10 @@ spec:
             {{- if $svc.db }}
             - name: DB_NAME
               value: "{{ $svc.db }}"
+            # GC41：每服务独立账号（账号名 = 服务名下划线形式，见 scripts/init-databases.sql）；
+            # 密码来自共享 Secret（生产改 per-service Secret 独立密码）
+            - name: MYSQL_USER
+              value: "{{ $name | replace "-" "_" }}"
             {{- end }}
           # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET
           {{- if $svc.pureGrpc }}

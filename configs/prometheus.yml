@@ -1,5 +1,7 @@
 # prometheus.yml — 本地 docker-compose 开发环境 Prometheus 采集配置
-# 通过服务名（Docker DNS）发现目标，不适用于 K8s 生产环境（届时用 ServiceMonitor CRD）
+# 通过服务名（Docker DNS）发现目标（GC52：本地单副本可行）。K8s 不用本文件——
+# 用 kubernetes_sd_configs（role: pod + prometheus.io/* 注解，见 helm infra-observability.yaml 内嵌副本），
+# 不引入 prometheus-operator（无 ServiceMonitor CRD，GC52）
 
 global:
   scrape_interval: 15s      # 采集间隔；生产环境可能调大为 30s 减少开销
@@ -11,21 +13,23 @@ scrape_configs:
       - targets: ["localhost:9090"]
 
   # 微服务指标端点（Docker Compose 网络内通过服务名发现）
-  # 各服务通过独立的 HTTP listener 暴露 /metrics 端点：
-  #   - REST 服务：指标端口 = gRPC 端口（与业务接口共用 HTTP server）
-  #   - 纯 gRPC 服务（payment-svc / ca-svc）：独立 HTTP server 暴露指标，
-  #     使用 gRPC Health Checking Protocol 做健康检查
+  # 指标端口约定（GC1 / helm values.yaml metricsPort）：
+  #   - 常规 REST 服务：/metrics 与业务端口同端口（gateway/product/order/sourcing/notify）
+  #   - user-svc：:8081 为 REST+gRPC h2c 混合端口，指标由独立 :9081 暴露（values.yaml metricsPort）
+  #   - 纯 gRPC 服务（payment-svc / ca-svc）：无业务 HTTP，独立 METRICS_PORT 暴露 /metrics
   - job_name: "ceramic-services"
     static_configs:
       - targets:
           - "gateway:8080"
-          - "user-svc:8081"
           - "product-svc:8082"
           - "order-svc:8083"
           - "sourcing-svc:8084"
-          - "ca-svc:9086"
-          - "coupon-svc:8087"
-          - "review-svc:8088"
           - "notify-svc:8089"
-          - "contract-svc:8090"
-          - "payment-svc:9087"
+
+  # 独立指标端口（业务端口不承载 /metrics 的服务）
+  - job_name: "ceramic-metrics-standalone"
+    static_configs:
+      - targets:
+          - "user-svc:9081"      # h2c 混合端口之外的独立指标监听（values.yaml metricsPort: 9081）
+          - "ca-svc:9086"        # 纯 gRPC 服务的独立 METRICS_PORT（GC1）
+          - "payment-svc:9085"   # 纯 gRPC 服务的独立 METRICS_PORT（GC1）

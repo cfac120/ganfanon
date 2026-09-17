@@ -1,25 +1,32 @@
--- init-databases.sql — MySQL 容器首次启动时自动创建 9 个服务独立数据库 + 授权
--- 匹配架构 §一 (1.3)：每服务独立 Database，禁止跨库 JOIN
--- 9 个数据库对应 9 个使用 MySQL 的服务（notify-svc 使用 MongoDB，不在此列）
+-- init-databases.sql — MySQL 容器首次启动时自动创建 6 个服务独立数据库 + 每服务独立账号
+-- 口径：GC20（每服务独立 Database，禁止跨库 JOIN）+ GC40（字符集/排序规则统一 utf8mb4 + utf8mb4_0900_ai_ci，禁止混用）
+--      + GC41（MySQL 每服务独立账号、仅授权自身库；
+--      root 仅用于初始化与迁移）。账号名 = 服务名下划线形式（user_svc / product_svc / ...）。
+-- 密码：dev 统一值 ceramic-dev（与各服务 .env.example 的 MYSQL_PASSWORD 一致）；
+--      生产改由 K8s per-service Secret 注入独立密码（GC43；per-service Secret 待落地）。
+-- 执行时机：MySQL 官方镜像 entrypoint 仅在"空数据卷首次启动"时执行；改本文件对既有卷无效，
+--          需 docker compose down -v 重建（INF6）。
 
-CREATE DATABASE IF NOT EXISTS user_db     CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS product_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS order_db    CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS sourcing_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS payment_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS coupon_db   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS review_db   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS contract_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS ca_db      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS user_db     CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS product_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS order_db    CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS sourcing_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS payment_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE DATABASE IF NOT EXISTS ca_db       CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
-GRANT ALL PRIVILEGES ON user_db.*     TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON product_db.*  TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON order_db.*    TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON sourcing_db.* TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON payment_db.*  TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON coupon_db.*   TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON review_db.*   TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON contract_db.* TO 'ceramic'@'%';
-GRANT ALL PRIVILEGES ON ca_db.*       TO 'ceramic'@'%';
+-- 每服务独立账号（GC41）：仅授权自身库，禁止跨库
+CREATE USER IF NOT EXISTS 'user_svc'@'%'     IDENTIFIED BY 'ceramic-dev';
+CREATE USER IF NOT EXISTS 'product_svc'@'%'  IDENTIFIED BY 'ceramic-dev';
+CREATE USER IF NOT EXISTS 'order_svc'@'%'    IDENTIFIED BY 'ceramic-dev';
+CREATE USER IF NOT EXISTS 'sourcing_svc'@'%' IDENTIFIED BY 'ceramic-dev';
+CREATE USER IF NOT EXISTS 'payment_svc'@'%'  IDENTIFIED BY 'ceramic-dev';
+CREATE USER IF NOT EXISTS 'ca_svc'@'%'       IDENTIFIED BY 'ceramic-dev';
+
+GRANT ALL PRIVILEGES ON user_db.*     TO 'user_svc'@'%';
+GRANT ALL PRIVILEGES ON product_db.*  TO 'product_svc'@'%';
+GRANT ALL PRIVILEGES ON order_db.*    TO 'order_svc'@'%';
+GRANT ALL PRIVILEGES ON sourcing_db.* TO 'sourcing_svc'@'%';
+GRANT ALL PRIVILEGES ON payment_db.*  TO 'payment_svc'@'%';
+GRANT ALL PRIVILEGES ON ca_db.*       TO 'ca_svc'@'%';
 
 FLUSH PRIVILEGES;

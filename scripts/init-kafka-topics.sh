@@ -1,7 +1,7 @@
 #!/bin/sh
-# init-kafka-topics.sh — 预创建 8 个服务级 Kafka topic（需求 GC19：按服务聚合 topic）
+# init-kafka-topics.sh — 预创建 5 个服务级 Kafka topic（需求 GC19：按服务聚合 topic）
 # 在 Docker Compose 网络内运行，kafka 主机名通过 Docker DNS 解析
-# 8 个 topic 对应 8 个有事件发布需求的微服务（event_type 字段区分 topic 内不同事件类型）
+# 5 个 topic 对应 5 个发布服务（event_type 字段区分 topic 内不同事件类型）
 
 set -e
 
@@ -13,16 +13,14 @@ until /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP" --lis
   sleep 2
 done
 
-# 8 个 topic（需求 GC19：按服务聚合 + event_type 字段区分事件类型）
+# 5 个 topic（需求 GC19：按服务聚合 + event_type 字段区分事件类型）：
+# ca-svc 不接 Kafka（CT9）；product-svc 的券事件走 coupon-events；无 review 域
 TOPICS="
 order-events
 sourcing-events
-product-events
 user-events
 payment-events
-contract-events
 coupon-events
-review-events
 "
 
 # 主题参数：分区数 3（开发环境），副本 1（单节点 KRaft）

@@ -1,0 +1,197 @@
+# infra-networkpolicies.yaml — 基础设施入站最小放行（DP1a ⑥⑦⑧⑨⑪⑫）
+# 口径来源：requirements.md DP1a；其中 ⑩（ES :9200）单独在 infra-elasticsearch-netpol.yaml（E4）。
+#
+# 说明：
+# - 各 infra 组件的 liveness/readiness 探针均走容器内 localhost（mysqladmin ping / redis-cli /
+#   kafka-broker-api-versions / mongosh / curl），不受 NetworkPolicy 影响；
+# - **一次性 Job 的 Pod 标签**由 migration-hook.yaml（component: migration / seedadmin）与
+#   infra-init-jobs.yaml（init-kafka-topics / init-rustfs / init-es）显式打上——否则严格 CNI 下
+#   迁移与初始化 Job 会被策略挡在库外（DP1a ⑥ 明确要求放行 migration hook Job）；
+# - 放行来源按 values 的结构化字段派生（`db` / `kafka`），不硬编码服务清单；
+# - 仅放行入站，不定义 egress（集群无 egress 策略）。
+# - 开关语义：本文件六个策略与业务策略（networkpolicy.yaml）、ES 策略（infra-elasticsearch-netpol.yaml）
+#   一致，统一受 networkPolicy.enabled 控制（置 false 时全部 NetworkPolicy 不渲染）。
+{{- if and .Values.networkPolicy.enabled .Values.infra.mysql.enabled }}
+---
+# DP1a ⑥：MySQL :3306 ← 6 个持库服务 + 迁移 / 引导 Job
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-mysql-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: mysql
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 3306
+          protocol: TCP
+      from:
+        {{- range $svc, $cfg := .Values.services }}
+        {{- if $cfg.db }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $svc }}
+        {{- end }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: migration
+        # seedadmin 引导 Job（U18）同样直连 user_db
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: seedadmin
+        # mysqldump 备份 CronJob（GC42 / DP7；每服务一个，见 backup-cronjobs.yaml）
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: mysql-backup
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.infra.redis.enabled }}
+---
+# DP1a ⑦：Redis :6379 ← 8 个服务（GC17 附表 B 的 ACL 账号各自受限）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-redis-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 6379
+          protocol: TCP
+      from:
+        {{- range $svc, $cfg := .Values.services }}
+        {{- if $cfg.redis }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $svc }}
+        {{- end }}
+        {{- end }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.infra.kafka.enabled }}
+---
+# DP1a ⑧：Kafka :9092 ← 6 个 Kafka 客户端服务（**gateway 与 ca-svc 不放**）+ topic 初始化 Job
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-kafka-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kafka
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 9092
+          protocol: TCP
+      from:
+        {{- range $svc, $cfg := .Values.services }}
+        {{- if $cfg.kafka }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $svc }}
+        {{- end }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: init-kafka-topics
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.infra.mongodb.enabled }}
+---
+# DP1a ⑨：MongoDB :27017 ← 仅 notify-svc
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-mongodb-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: mongodb
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 27017
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: notify-svc
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.infra.rustfs.enabled }}
+---
+# DP1a ⑪：RustFS :9000 ← Ingress Controller（s3.<domain> 直链 / 预签名）+ product-svc + order-svc
+# + bucket 初始化 Job（9001 控制台不经 Ingress 暴露，GC41）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-rustfs-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: rustfs
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 9000
+          protocol: TCP
+      from:
+        # Ingress Controller 位于独立 namespace（DP1b 第三条路由 s3.<domain>/ → rustfs:9000，R420-2 精确匹配）
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace | quote }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: product-svc
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: order-svc
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: init-rustfs
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.infra.jaeger.enabled }}
+---
+# DP1a ⑫：Jaeger Collector :4318 ← 全部 8 服务（OTLP/HTTP；端口不通时按 OT1 降级 noop tracer，
+# 但仍须显式放行，否则链路静默全丢）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-jaeger-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: jaeger
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 4318
+          protocol: TCP
+      from:
+        {{- range $svc, $cfg := .Values.services }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $svc }}
+        {{- end }}
+{{- end }}

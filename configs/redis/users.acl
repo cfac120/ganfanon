@@ -1,0 +1,9 @@
+user default on >redis-dev ~* &* +@all
+user ca on >redis-dev ~ca:* +@all -flushdb -flushall
+user user on >redis-dev ~user:* ~lock:cron-leader-user +@all -flushdb -flushall
+user payment on >redis-dev ~pay:idem:* +@all -flushdb -flushall
+user product on >redis-dev ~coupon:* ~upload:presign* ~lock:cron-leader-product %R~user:revoked_at:* +@all -flushdb -flushall
+user sourcing on >redis-dev ~lock:cron-leader-sourcing %R~user:revoked_at:* +@all -flushdb -flushall
+user order on >redis-dev ~lock:cron-leader-order ~order:seq:* ~upload:presign* %R~user:revoked_at:* +@all -flushdb -flushall
+user gateway on >redis-dev ~ratelimit:* %R~user:revoked_at:* +@all -flushdb -flushall
+user notify on >redis-dev ~notify:role_members:* %R~user:revoked_at:* &notify:ws:broadcast +@all -flushdb -flushall

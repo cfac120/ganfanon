@@ -1,5 +1,5 @@
-# gateway-ingress.yaml — 外部流量入口，仅路由到 gateway 服务
-# TLS 终止在 Ingress（nginx），gateway 不处理证书（见 ADR-002）
+# gateway-ingress.yaml — 外部流量入口：主路由指向 gateway，/ws/chat 单列直达 notify-svc（DP1）
+# TLS 终止在 Ingress（nginx），gateway 不处理证书；wss:// 亦在此终止（N1）
 {{- if .Values.ingress.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -10,6 +10,12 @@ metadata:
   annotations:
     # 仅当 TLS 启用时强制 HTTPS 重定向（生产环境通常 true）
     nginx.ingress.kubernetes.io/ssl-redirect: "{{ .Values.ingress.tls.enabled }}"
+    # WebSocket 长连接（/ws/chat）：延长空闲超时，避免 nginx 默认 60s 断开在线聊天（N1）
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # N2 ③：Ingress 访问日志不得记录 query string（/ws/chat?token=<JWT>）——需在
+    # ingress-nginx controller 级 log-format-upstream 配置中剔除 $args（控制器配置，
+    # 不在本 chart 范围）；即使遗漏，Filebeat 采集层对 /ws/chat 的剥离规则（N2 ②）兜底。
 spec:
   # 关联到集群中名为 <className> 的 IngressClass（部署 nginx-ingress-controller 时指定）
   ingressClassName: {{ .Values.ingress.className }}
@@ -17,14 +23,36 @@ spec:
   tls:
     - hosts:
         - {{ .Values.ingress.host }}
-      # Secret 类型必须为 kubernetes.io/tls（含 tls.crt + tls.key）
+        - {{ .Values.ingress.s3Host }}
+      # Secret 类型必须为 kubernetes.io/tls（含 tls.crt + tls.key）；需同时覆盖两个 Host
       secretName: {{ .Values.ingress.tls.secretName }}
   {{- end }}
   rules:
+    # DP1b 第三条路由：s3.<domain>/ → RustFS :9000 —— 对象直链与预签名 PUT/GET 的对外入口
+    # （RustFS 9001 控制台不经 Ingress 暴露，GC41）
+    - host: {{ .Values.ingress.s3Host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-rustfs
+                port:
+                  number: 9000
     - host: {{ .Values.ingress.host }}  # 路由匹配规则：仅匹配此 Host 头的请求
       http:
         paths:
-          - path: /                       # 匹配所有路径
+          # DP1：WebSocket 不经 gateway（N1）——/ws/chat 单列直达 notify-svc:8089，
+          # wss:// 在此终止 TLS；该路径访问日志脱敏要求见 N2
+          - path: /ws/chat
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-notify-svc
+                port:
+                  number: {{ index .Values.services "notify-svc" "port" }}
+          - path: /                       # 其余全部路径走 gateway
             pathType: Prefix              # 前缀匹配（与 ImplementationSpecific 相比语义明确）
             backend:
               service:

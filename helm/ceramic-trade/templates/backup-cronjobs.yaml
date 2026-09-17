@@ -1,0 +1,88 @@
+# backup-cronjobs.yaml — MySQL 按服务 mysqldump 备份（GC42 / DP7）
+# 口径：GC42「K8s PVC 经 Velero 定期快照 + MySQL 按服务 `mysqldump` CronJob」——本文件落地后半句。
+#   · **Velero 是集群级组件，不随本 chart 发布**；其快照范围须覆盖 **GC42 的快照最低集**：
+#     `mongodb` / `rustfs` / `elasticsearch` / 本文件创建的 `<release>-mysql-backup` PVC（DP7 注记）。
+#   · 仅在集群内 MySQL（`infra.mysql.enabled`；dev/staging）时渲染；生产为外部托管 MySQL 时
+#     备份由托管方承担（与 DP7「生产建议用托管服务」一致）。
+#   · 每个持库服务一个 CronJob，各自用**本服务专属账号**（GC41 每服务独立账号）+ 本服务 Secret，
+#     不使用 root；dump 文件按 `<db>-<时间戳>.sql.gz` 落 PVC，按 `retentionDays` 自清理。
+#   · 备份 Pod 打 `app.kubernetes.io/component: mysql-backup` 标签——MySQL 的 NetworkPolicy
+#     按该标签放行（DP1a ⑥：放行「6 个持库服务 + migration hook Job」，备份 Job 属同一类）。
+{{- if and .Values.infra.mysql.enabled .Values.infra.mysql.backup.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-mysql-backup
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  # 单节点集群（in-cluster MySQL 的典型部署形态）下 6 个 CronJob 共享同一卷；
+  # 多节点集群须改用 RWX 存储类，或按节点分片（values 注释已说明）
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.infra.mysql.backup.storage }}
+{{- range $svc, $cfg := .Values.services }}
+{{- if $cfg.db }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $.Release.Name }}-mysqldump-{{ $svc }}
+  labels:
+    {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $svc) | nindent 4 }}
+spec:
+  schedule: "{{ $.Values.infra.mysql.backup.schedule }}"
+  timeZone: "Asia/Shanghai"        # GC28 ④：内部调度统一 Asia/Shanghai（需 K8s ≥1.27）
+  concurrencyPolicy: Forbid          # 上一次未跑完则不叠加（避免同名卷并发写）
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900     # dump 超时上限（默认 15min）
+      template:
+        metadata:
+          labels:
+            # DP1a ⑥：MySQL NetworkPolicy 按此标签放行备份 Job
+            app.kubernetes.io/component: mysql-backup
+            app.kubernetes.io/backup-service: {{ $svc }}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: mysqldump
+              image: {{ $.Values.infra.mysql.image }}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  ts="$(date +%Y%m%d-%H%M%S)"
+                  out="/backup/{{ $cfg.db }}-${ts}.sql.gz"
+                  echo "mysqldump {{ $cfg.db }} → ${out}"
+                  mysqldump --single-transaction --quick --routines --triggers \
+                    -h"$MYSQL_HOST" -P"$MYSQL_PORT" -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
+                    "{{ $cfg.db }}" | gzip > "${out}"
+                  # 保留策略：仅删本库自己的旧 dump（retentionDays 天）
+                  find /backup -name '{{ $cfg.db }}-*.sql.gz' -mtime +{{ $.Values.infra.mysql.backup.retentionDays }} -delete
+                  echo "done；当前保留：$(ls -1 /backup/{{ $cfg.db }}-*.sql.gz | wc -l) 份"
+              env:
+                # GC41：账号名 = 服务名下划线形式（与 deployments/migration-hook 同口径）
+                - name: MYSQL_USER
+                  value: "{{ $svc | replace "-" "_" }}"
+              envFrom:
+                - configMapRef:
+                    name: {{ $.Release.Name }}-config      # MYSQL_HOST / MYSQL_PORT
+                - secretRef:
+                    name: {{ $.Release.Name }}-{{ $svc }}-secrets   # MYSQL_PASSWORD（GC43 每服务一个 Secret）
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: {{ $.Release.Name }}-mysql-backup
+{{- end }}
+{{- end }}
+{{- end }}

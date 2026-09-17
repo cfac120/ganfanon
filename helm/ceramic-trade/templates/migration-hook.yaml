@@ -13,7 +13,7 @@
 # 迁移完成后 Job 自动清理（ttlSecondsAfterFinished: 300），避免遗留 Pod 堆积。
 {{- if .Values.migration.enabled }}
 # ============================================================
-# Batch 1: 无依赖服务（user/product/coupon/payment/ca）
+# Batch 1: 无依赖服务（user/product/payment/ca）
 # ============================================================
 {{- range .Values.migration.batch1 }}
 {{- $svc := . }}
@@ -32,6 +32,9 @@ spec:
   ttlSecondsAfterFinished: 300
   activeDeadlineSeconds: 300
   template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: migration   # DP1a：供基础设施 NetworkPolicy 按标签放行
     spec:
       restartPolicy: Never
       initContainers:
@@ -45,16 +48,26 @@ spec:
       containers:
         - name: migrate
           image: {{ $.Values.migration.image }}
+          # H2：空迁移目录前置拦截——golang-migrate 对无 *.sql 的目录报 "no migrations found"，
+          # Job 会失败阻断 helm install（骨架期 product/payment 等无迁移属正常）；
+          # 与 scripts/migrate.sh 的 has_sql 跳过同款口径
           command:
-            - migrate
-            - -path
-            - /migrations
-            - -database
-            - "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ index $.Values.services $svc "db" }}"
-            - up
+            - sh
+            - -c
+            - |
+              if ! ls /migrations/*.up.sql >/dev/null 2>&1; then
+                echo "skip: no migration files in /migrations (skeleton phase)"
+                exit 0
+              fi
+              exec migrate -path /migrations -database "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ index $.Values.services $svc "db" }}" up
+          env:
+            # GC41：每服务独立账号（账号名 = 服务名下划线形式）；MYSQL_PASSWORD 来自本服务专属 Secret
+            - name: MYSQL_USER
+              value: "{{ $svc | replace "-" "_" }}"
           envFrom:
+            # GC43：每服务一个 Secret（不共享 envFrom）
             - secretRef:
-                name: {{ $.Release.Name }}-secrets
+                name: {{ $.Release.Name }}-{{ $svc }}-secrets
             - configMapRef:
                 name: {{ $.Release.Name }}-config
           volumeMounts:
@@ -67,7 +80,7 @@ spec:
 {{- end }}
 
 # ============================================================
-# Batch 2: 串行迁移（sourcing → order → contract → review → notify）
+# Batch 2: 串行迁移（sourcing → order → notify）
 # 通过递增 hook-weight（10, 20, 30...）保证 Helm 按序执行 Job；
 # batch1 已先完成，上游服务的 schema 必然就绪（DP3：等"迁移完成"而非"服务 /ready"）
 # ============================================================
@@ -90,6 +103,9 @@ spec:
   ttlSecondsAfterFinished: 300
   activeDeadlineSeconds: 300
   template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: migration   # DP1a：供基础设施 NetworkPolicy 按标签放行
     spec:
       restartPolicy: Never
       {{- if ne $svc "notify-svc" }}
@@ -113,17 +129,25 @@ spec:
             - |
               echo "MongoDB indexes initialized via mongodb initdb script"
           {{- else }}
+          # H2：空迁移目录前置拦截（同 batch1；sourcing/order 骨架期无迁移）
           command:
-            - migrate
-            - -path
-            - /migrations
-            - -database
-            - "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ $svcConfig.db }}"
-            - up
+            - sh
+            - -c
+            - |
+              if ! ls /migrations/*.up.sql >/dev/null 2>&1; then
+                echo "skip: no migration files in /migrations (skeleton phase)"
+                exit 0
+              fi
+              exec migrate -path /migrations -database "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ $svcConfig.db }}" up
           {{- end }}
+          env:
+            # GC41：每服务独立账号（账号名 = 服务名下划线形式；notify-svc 为空操作容器，不使用该变量）
+            - name: MYSQL_USER
+              value: "{{ $svc | replace "-" "_" }}"
           envFrom:
+            # GC43：每服务一个 Secret（不共享 envFrom）
             - secretRef:
-                name: {{ $.Release.Name }}-secrets
+                name: {{ $.Release.Name }}-{{ $svc }}-secrets
             - configMapRef:
                 name: {{ $.Release.Name }}-config
           {{- if ne $svc "notify-svc" }}
@@ -138,5 +162,60 @@ spec:
             name: {{ $.Release.Name }}-migrations-{{ $svc }}
       {{- end }}
 {{- $weight = add $weight 10 }}
+{{- end }}
+
+# ============================================================
+# 首个 senior_admin 引导（U18 / DP3）：迁移全部完成后一次性执行。
+# 使用 user-svc 镜像内的独立二进制 user-svc-seedadmin（仅连 MySQL，不拉起主服务运行时）；
+# hook-weight 60 高于 batch2 最大值，保证在全部迁移之后执行。引导失败非零退出，
+# Helm hook 判定失败阻断部署（U18：部署侧依赖退出码判定）。
+# ============================================================
+{{- if .Values.bootstrapAdmin.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $.Release.Name }}-seedadmin
+  labels:
+    {{- include "ceramic.labels" $ | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,pre-upgrade
+    "helm.sh/hook-weight": "60"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 300
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: seedadmin   # DP1a：供基础设施 NetworkPolicy 按标签放行
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: wait-for-mysql
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - 'until nc -z {{ $.Release.Name }}-mysql 3306; do echo "waiting for mysql..."; sleep 2; done'
+      containers:
+        - name: seedadmin
+          image: "{{ $.Values.global.image.registry }}/user-svc:{{ $.Values.global.image.tag }}"
+          imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
+          command: ["user-svc-seedadmin"]
+          env:
+            # GC41：本 Job 固定跑 user-svc 的 seedadmin 二进制 → 账号固定 user_svc（密码来自共享 Secret）
+            - name: MYSQL_USER
+              value: "user_svc"
+            - name: DB_NAME
+              value: "{{ index $.Values.services "user-svc" "db" }}"
+          envFrom:
+            # 引导凭证（一次性 Job 专属）+ user-svc 运行凭证（GC43：不回退共享 Secret）
+            - secretRef:
+                name: {{ $.Release.Name }}-user-svc-seedadmin
+            - secretRef:
+                name: {{ $.Release.Name }}-user-svc-secrets
+            - configMapRef:
+                name: {{ $.Release.Name }}-config
 {{- end }}
 {{- end }}

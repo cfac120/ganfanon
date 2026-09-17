@@ -35,16 +35,8 @@ spec:
                 secretKeyRef:
                   name: {{ .Release.Name }}-secrets
                   key: MYSQL_ROOT_PASSWORD
-            - name: MYSQL_USER
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: MYSQL_USER
-            - name: MYSQL_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-secrets
-                  key: MYSQL_PASSWORD
+          # 不注入应用账号：GC41 要求"每服务独立账号"，全部由 initdb 脚本以 root 创建，
+          # 应用侧账号由 deployments.yaml / migration-hook.yaml 按服务名派生注入
           livenessProbe:
             exec:
               command: ["mysqladmin", "ping", "-h", "localhost"]
@@ -56,7 +48,7 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 5
           volumeMounts:
-            # 首次启动（空数据卷）创建 9 个业务库并授权（infra-initdb-configmaps.yaml）
+            # 首次启动（空数据卷）创建 6 个业务库与每服务独立账号（infra-initdb-configmaps.yaml；GC20 / GC41）
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
       volumes:
@@ -106,18 +98,45 @@ spec:
       containers:
         - name: redis
           image: {{ .Values.infra.redis.image }}
+          # GC41：requirepass（密码来自 Secret）；GC17 附表 B：maxmemory 256mb + noeviction
+          # （宁可写报错也不静默驱逐幂等键 / CRL / leader 锁）。
+          # ACL 分账号来自 Secret <release>-redis-acl（GC17 附表 B；与 configs/redis/users.acl 同步）。
+          args:
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            - --aclfile
+            - /etc/redis/users.acl
+            - --maxmemory
+            - 256mb
+            - --maxmemory-policy
+            - noeviction
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: REDIS_PASSWORD
+          volumeMounts:
+            # ACL 分账号文件（GC17 附表 B）；只读挂载：Redis 仅在不可写时打 WARN（不使用 ACL SAVE）
+            - name: acl
+              mountPath: /etc/redis
+              readOnly: true
           ports:
             - containerPort: 6379
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: ["sh", "-c", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command: ["sh", "-c", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
             initialDelaySeconds: 5
             periodSeconds: 5
+      volumes:
+        - name: acl
+          secret:
+            secretName: {{ .Release.Name }}-redis-acl
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -169,6 +188,7 @@ spec:
               value: "1"
             - name: KAFKA_PROCESS_ROLES
               value: "broker,controller"
+            # 单节点仅适用 dev（§13.8：K8s 生产应 3 节点 KRaft，届时需扩 replicas 并配置 quorum voters 与副本因子）
             - name: KAFKA_CONTROLLER_QUORUM_VOTERS
               value: "1@localhost:9093"
             - name: KAFKA_LISTENERS
@@ -241,8 +261,21 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ .Release.Name }}-secrets
-                  key: MONGO_USER
+                  key: MONGO_ROOT_USER
             - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MONGO_ROOT_PASSWORD
+            # 应用账号（init-mongo.js 经 process.env 创建；与 MONGO_URI 同源，compose 侧同款）
+            - name: MONGO_DATABASE
+              value: "{{ .Values.global.mongodb.database }}"
+            - name: MONGO_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: MONGO_USER
+            - name: MONGO_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Release.Name }}-secrets
@@ -284,48 +317,64 @@ spec:
     app.kubernetes.io/component: mongodb
 {{- end }}
 
-{{- if .Values.infra.minio.enabled }}
+{{- if .Values.infra.rustfs.enabled }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Release.Name }}-minio
+  name: {{ .Release.Name }}-rustfs
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
 spec:
-  serviceName: {{ .Release.Name }}-minio
+  serviceName: {{ .Release.Name }}-rustfs
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/component: minio
+      app.kubernetes.io/component: rustfs
   template:
     metadata:
       labels:
-        app.kubernetes.io/component: minio
+        app.kubernetes.io/component: rustfs
     spec:
       containers:
-        - name: minio
-          image: {{ .Values.infra.minio.image }}
-          command: ["minio", "server", "/data", "--console-address", ":9001"]
+        - name: rustfs
+          image: {{ .Values.infra.rustfs.image }}
+          # RustFS 的 <VOLUMES> 是命令末尾的必选位置参数（等价 MinIO 的 `server /data`）
+          args: ["--address", ":9000", "--console-enable", "/data"]
           ports:
             - containerPort: 9000
               name: api
             - containerPort: 9001
               name: console
           env:
-            - name: MINIO_ROOT_USER
+            # 双写两套变量名以兼容不同 tag：RUSTFS_ACCESS_KEY/SECRET_KEY 为当前官方文档写法，
+            # RUSTFS_ROOT_USER/ROOT_PASSWORD 见于部分历史 tag（同 docker-compose.infra.yml）
+            - name: RUSTFS_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Release.Name }}-secrets
                   key: S3_ACCESS_KEY
-            - name: MINIO_ROOT_PASSWORD
+            - name: RUSTFS_SECRET_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ .Release.Name }}-secrets
                   key: S3_SECRET_KEY
+            - name: RUSTFS_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: S3_ACCESS_KEY
+            - name: RUSTFS_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: S3_SECRET_KEY
+            - name: RUSTFS_CONSOLE_ENABLE
+              value: "true"
           livenessProbe:
-            httpGet:
-              path: /minio/health/live
+            # RustFS 未公开稳定的 HTTP 健康端点，改用 TCP 探针。
+            # S3 API 的真正就绪由 rustfs-init Job（aws s3api list-buckets 重试）兜底。
+            tcpSocket:
               port: 9000
             initialDelaySeconds: 10
             periodSeconds: 10
@@ -336,12 +385,12 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
-            storage: {{ .Values.infra.minio.storage }}
+            storage: {{ .Values.infra.rustfs.storage }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-minio
+  name: {{ .Release.Name }}-rustfs
 spec:
   clusterIP: None
   ports:
@@ -350,10 +399,16 @@ spec:
     - port: 9001
       name: console
   selector:
-    app.kubernetes.io/component: minio
+    app.kubernetes.io/component: rustfs
 {{- end }}
 
 {{- if .Values.infra.elasticsearch.enabled }}
+{{- if and (ne (.Values.environment | default "dev") "dev") (not .Values.infra.elasticsearch.security.enabled) }}
+{{- fail "非 dev 环境不得以 xpack.security.enabled=false 部署集群内 ES（INF5）：请改用外部托管 ES（infra.elasticsearch.enabled=false + global.elasticsearch.url/apiKey/writerApiKey）或开启 infra.elasticsearch.security（§13.8 / E4-B）" }}
+{{- end }}
+# ES 安全基线（§13.8）：集群内 infra 仅 dev 启用（单节点、xpack=false 的开发豁免，INF5）。
+# 非 dev 使用外部托管 ES：https + API Key（gateway 只读 / Filebeat 只写），
+# 且 NetworkPolicy 仅放行 Filebeat 与 gateway 访问 9200（infra-elasticsearch-netpol.yaml）。
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -381,7 +436,11 @@ spec:
             - name: discovery.type
               value: "single-node"
             - name: xpack.security.enabled
-              value: "false"
+              # 默认（dev）豁免：关闭认证与 TLS（INF5）；非 dev 由本模板头部的 fail 硬门拦截
+              value: "{{ .Values.infra.elasticsearch.security.enabled }}"
+            # 固定堆避免 GC 抖动与无限制占用（与 docker-compose.infra.yml 同款；dev 日志量 512MB 足够）
+            - name: ES_JAVA_OPTS
+              value: "-Xms512m -Xmx512m"
           livenessProbe:
             exec:
               command:

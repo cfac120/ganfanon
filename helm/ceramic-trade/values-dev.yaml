@@ -2,14 +2,15 @@
 global:
   image:
     tag: latest
-    pullPolicy: IfNotPresent
+    pullPolicy: Always   # latest tag 配 IfNotPresent 有陈旧镜像风险；dev 用 Always
   mysql:
+    rootPassword: ceramic-dev
     password: ceramic-dev
   mongodb:
     password: notify-dev
-  minio:
-    accessKey: minioadmin
-    secretKey: minioadmin
+  rustfs:
+    accessKey: ceramic-dev-s3
+    secretKey: ceramic-dev-s3-secret
 
 # 开发环境在集群内运行基础设施
 infra:
@@ -25,7 +26,7 @@ infra:
   mongodb:
     enabled: true
     storage: 5Gi
-  minio:
+  rustfs:
     enabled: true
     storage: 5Gi
   elasticsearch:
@@ -38,6 +39,7 @@ infra:
     storage: 5Gi
   grafana:
     enabled: true
+    adminPassword: admin-dev   # dev 专用（GC41：K8s 侧开登录；本地 compose 才有匿名 Admin 豁免，INF9）
   filebeat:
     enabled: true
 
@@ -45,10 +47,24 @@ ingress:
   enabled: true
   host: ceramic-trade-dev.local
 
+# 开发环境启用首个 senior_admin 引导（U18 / DP3）；生产环境凭证带外交付，
+# 不经 values 落盘（values-prod 保持 enabled: false，由外部 Secret Manager 注入）。
+bootstrapAdmin:
+  enabled: true
+  email: admin@dev.local
+  password: Admin-Dev-123       # 满足注册强度校验（≥8 位含字母+数字）；首登必换（must_change_password=1）
+  name: Dev Bootstrap
+  employeeNo: E0001
+  regionId: 1
+  country: CN
+  language: zh
+
 # 单副本节省资源
 services:
   gateway:
     replicaCount: 1
+    # H4：GC55 必填（≥32B base64）——dev 专用值（HMAC 签名 SSR 会话 cookie）
+    ssrCookieKey: "3M4gYKwHonUzHdi3Tw8ZlotLlYpxUuWl+6eZsB+6qiw="
   user-svc:
     replicaCount: 1
   product-svc:
@@ -59,13 +75,12 @@ services:
     replicaCount: 1
   payment-svc:
     replicaCount: 1
+    # H4：GC43 必填（支付回调 HMAC 校验）——dev 专用值；调试日志（仅 dev）
+    hmacKey: "f1c26f83b5dd0829a3d585afdcda0b0794d4607857c169b5"
+    logLevel: debug   # 支付服务调试模式（仅 dev；staging/prod 默认 info）
   ca-svc:
     replicaCount: 1
-  coupon-svc:
-    replicaCount: 1
-  review-svc:
-    replicaCount: 1
+    # H4：GC43 必填（≥32B base64，AES-256-GCM 加密 CA 根私钥）——dev 专用值
+    masterKey: "n48j++VESWPebPOUQe6T+WJApApdkV+4eV25Yhntn9s="
   notify-svc:
-    replicaCount: 1
-  contract-svc:
     replicaCount: 1

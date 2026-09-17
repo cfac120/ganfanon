@@ -8,15 +8,19 @@
 # 约束说明：
 # - k3s 默认 Flannel CNI 不强制执行 NetworkPolicy（Calico/Cilium/kube-router 等支持）；
 #   本策略为声明式基线，部署到强制执行 CNI 时生效。
-# - 强制执行 CNI 下 kubelet 的 /health /ready 探针流量同样受策略约束，届时需为本模板
-#   追加放行 kubelet 网段的 ipBlock 规则（k3s 可按节点 PodCIDR 取值，经 values 注入）。
-# - gateway/notify-svc 业务端口放行全部 namespace（"ingress-all"）：Ingress 控制器
-#   （如 ingress-nginx）位于独立 namespace，经 namespaceSelector: {} 匹配；WebSocket
-#   亦由 Ingress 直连 notify-svc（§六），不经过 gateway。
-# - metrics：REST 服务 /metrics 与业务端口同端口（Prometheus 一并放行业务端口）；
-#   独立 metricsPort（ca-svc :9086 / user-svc :9081）单独放行 Prometheus。
-# - 基础设施（MySQL/Redis/Kafka/MongoDB/MinIO/ES）与迁移 Job 不设策略（DP1 未要求），
-#   避免误伤 Helm hook Job 与 Init 容器的连通性。
+# - 强制执行 CNI 下 kubelet 的 /health /ready 探针流量同样受策略约束：把节点 PodCIDR 填进
+#   `networkPolicy.kubeletPodCIDR`（values）即为业务端口规则追加 ipBlock（留空 = 不渲染）。
+# - gateway/notify-svc 业务端口的 "ingress-all"：Ingress 控制器（如 ingress-nginx）位于独立
+#   namespace，经 namespaceSelector 按标签精确匹配 networkPolicy.ingressNamespace（R420-2，
+#   不用 namespaceSelector: {} 放行任意 namespace）；WebSocket 亦由 Ingress 直连 notify-svc
+#   （§六），不经过 gateway。
+# - metrics：常规服务 /metrics 与业务端口同端口（Prometheus 一并放行业务端口）；
+#   独立 metricsPort（user-svc :9081 / payment-svc :9085 / ca-svc :9086）单独放行 Prometheus。
+# - 基础设施策略（DP1a ⑥–⑫）**已落地**：ES 见 infra-elasticsearch-netpol.yaml，
+#   MySQL / Redis / Kafka / MongoDB / RustFS / Jaeger 见 infra-networkpolicies.yaml
+#   （含对迁移与初始化 Job 的按标签放行）；本文件只负责 8 个业务服务的入站矩阵。
+#   **唯一例外 = Elasticsearch**：:9200 仅放行 Filebeat 与 gateway（§13.8 / E4），
+#   见同目录的 infra-elasticsearch-netpol.yaml。
 {{- if .Values.networkPolicy.enabled }}
 {{- range $name, $svc := .Values.services }}
 {{- $sources := list }}
@@ -47,12 +51,21 @@ spec:
           protocol: TCP
       from:
         {{- if $hasAll }}
-        - namespaceSelector: {}          # Ingress 控制器（跨 namespace）
+        # Ingress 控制器（跨 namespace，R420-2）：按 namespace 标签精确匹配，
+        # 不再用 `namespaceSelector: {}` 放行任意 namespace 的任意 Pod
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Values.networkPolicy.ingressNamespace | quote }}
         {{- end }}
         {{- range $podSources }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: {{ . }}
+        {{- end }}
+        {{- with $.Values.networkPolicy.kubeletPodCIDR }}
+        # kubelet 探针网段（R420-3）：强制 CNI 下 /health /ready 探针受策略约束
+        - ipBlock:
+            cidr: {{ . | quote }}
         {{- end }}
         {{- if and (not $svc.pureGrpc) (not $svc.metricsPort) }}
         - podSelector:

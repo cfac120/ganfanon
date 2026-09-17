@@ -1,10 +1,49 @@
-# values-staging.yaml — 预发环境覆盖：镜像标签 staging，DB/Kafka/Redis 使用外部托管服务，可观测性组件集群内运行
+# values-staging.yaml — 预发环境覆盖：镜像标签 staging；MySQL/Redis/Kafka/MongoDB/RustFS/ES 用外部托管服务，
+# 可观测性三件套（Jaeger/Prometheus/Grafana）与 Filebeat 在集群内运行
+environment: staging
 global:
   image:
     tag: staging
     pullPolicy: Always
+  # R540-1：CORS 白名单（非 dev 必填——configmap.yaml 有渲染期硬门）
+  config:
+    corsOrigins: "https://ceramic-trade-staging.example.com"
 
-# 预发不使用集群内基础设施
+  # 预发：外部托管基础设施（下方 infra.*.enabled=false）→ 必须显式覆盖地址，
+  # 否则 configmap 会渲染出集群内不存在的 <release>-mysql / -redis / -kafka 等（E2）。
+  # 凭证类值仅占位，部署前经外部 Secret Manager 注入（GC41）。
+  mysql:
+    host: mysql.staging.example.com
+    rootPassword: CHANGE_ME
+    password: CHANGE_ME
+  redis:
+    host: redis.staging.example.com
+    password: CHANGE_ME
+  kafka:
+    brokers: kafka.staging.example.com:9092
+  mongodb:
+    host: mongo.staging.example.com
+    user: notify
+    password: CHANGE_ME
+  rustfs:
+    endpoint: s3.staging.example.com:9000
+    publicEndpoint: https://s3.ceramic-trade-staging.example.com
+    accessKey: CHANGE_ME
+    secretKey: CHANGE_ME
+  elasticsearch:
+    url: https://es.staging.example.com:9200
+    apiKey: CHANGE_ME          # gateway 只读（GW5）
+    writerApiKey: CHANGE_ME    # Filebeat 只写（E4）
+    tls:
+      enabled: true
+      caSecretName: es-ca-cert
+  # otel 不覆盖：Jaeger 仍在集群内（<release>-jaeger:4318）
+  # 必填密钥占位（M6：secrets.yaml 有非 dev 渲染硬门——空值/默认 JWT 值直接 fail；
+  # 部署前经外部 Secret Manager 覆盖为真实值，GC43 / GC55）
+  jwt:
+    secret: CHANGE_ME
+
+# 预发不使用集群内数据库 / 对象存储 / ES（ES 关闭原因：非 dev 不得以 xpack=false 明文部署，INF5）
 infra:
   mysql:
     enabled: false
@@ -14,11 +53,10 @@ infra:
     enabled: false
   mongodb:
     enabled: false
-  minio:
+  rustfs:
     enabled: false
   elasticsearch:
-    enabled: true
-    storage: 10Gi
+    enabled: false
   jaeger:
     enabled: true
   prometheus:
@@ -26,12 +64,14 @@ infra:
     storage: 10Gi
   grafana:
     enabled: true
+    adminPassword: CHANGE_ME   # GC41：部署前经 Secret Manager 覆盖（Grafana 不经 Ingress，但仍勿用默认凭据）
   filebeat:
     enabled: true
 
 ingress:
   enabled: true
   host: ceramic-trade-staging.example.com
+  s3Host: s3.ceramic-trade-staging.example.com   # DP1b 第三条路由（对象直链 / 预签名）
   tls:
     enabled: true
     secretName: ceramic-trade-staging-tls
@@ -39,5 +79,10 @@ ingress:
 services:
   gateway:
     replicaCount: 2
+    ssrCookieKey: CHANGE_ME   # GC55 必填（≥32B base64）；部署前经 Secret Manager 覆盖
   order-svc:
     replicaCount: 2
+  ca-svc:
+    masterKey: CHANGE_ME      # GC43 必填（≥32B base64）；部署前经 Secret Manager 覆盖
+  payment-svc:
+    hmacKey: CHANGE_ME        # GC43 必填；部署前经 Secret Manager 覆盖

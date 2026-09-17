@@ -16,5 +16,5 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 COPY --from=builder /out/payment-svc /usr/local/bin/payment-svc
 USER app
-EXPOSE 8085
+EXPOSE 8085 9085
 ENTRYPOINT ["payment-svc"]

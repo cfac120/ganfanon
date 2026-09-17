@@ -1,0 +1,37 @@
+# infra-elasticsearch-netpol.yaml — ES :9200 入站最小放行（E4 / §13.8）
+# 口径来源：infra-statefulsets.yaml 的 ES 段注释 ——「NetworkPolicy 仅放行 Filebeat 与 gateway 访问 9200」。
+# 说明：
+# - ES 是**唯一**单独设策略的基础设施组件（其余 infra 不设策略的理由见 networkpolicy.yaml 头部注释）；
+# - ES 自身的 liveness/readiness 探针走容器内 localhost，不受 NetworkPolicy 影响；
+# - 仅放行入站，出站不限制（集群未定义 egress 策略）。
+{{- if and .Values.networkPolicy.enabled .Values.infra.elasticsearch.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-elasticsearch-netpol
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: elasticsearch
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 9200
+          protocol: TCP
+      from:
+        # Filebeat：只写（logs-app-* 7 天 / logs-audit-* 365 天）
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: filebeat
+        # gateway：只读（GW5 审计查询代理）
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: gateway
+        # es-init Job：预置 ILM 与索引模板（F1；Pod 标签见 infra-init-jobs.yaml）
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: init-es
+{{- end }}

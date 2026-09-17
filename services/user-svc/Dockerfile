@@ -18,5 +18,5 @@ RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 COPY --from=builder /out/user-svc /usr/local/bin/user-svc
 COPY --from=builder /out/user-svc-seedadmin /usr/local/bin/user-svc-seedadmin
 USER app
-EXPOSE 8081
+EXPOSE 8081 9081
 ENTRYPOINT ["user-svc"]

@@ -1,0 +1,175 @@
+# infra-init-jobs.yaml — 基础设施初始化 Job（K8s 侧，C9）
+# 本地由 docker-compose.infra.yml 的 kafka-init / rustfs-init 容器承担同一职责（INF4：
+# 脚本单一事实源在 scripts/，本模板通过 files/ 内嵌副本执行，两处须同步）。
+# hook-weight 取负值，保证在 migration hook（0/10/20/30）之前完成 —— 服务 Pod 起来时
+# topic 与 bucket 必须已存在（GC19 / GC29）。
+# 生产为外部托管 Kafka / RustFS（values-prod 的 infra.*.enabled=false），故本模板不渲染，
+# 对应资源由托管侧预建（GC44 的 rf=3 亦由托管侧设置）。
+{{- if .Values.infra.kafka.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-init-kafka-topics
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  init-kafka-topics.sh: |
+{{ .Files.Get "files/init-kafka-topics.sh" | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-init-kafka-topics
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600      # 脚本自带等待 loop（等 broker 就绪）
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: init-kafka-topics   # DP1a：供基础设施 NetworkPolicy 按标签放行
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: init-kafka-topics
+          image: {{ .Values.infra.kafka.image }}
+          command: ["/bin/sh", "/scripts/init-kafka-topics.sh"]
+          env:
+            - name: KAFKA_BOOTSTRAP
+              value: "{{ tpl .Values.global.kafka.brokers . }}"
+            - name: KAFKA_TOPIC_PARTITIONS
+              value: "3"
+            - name: KAFKA_TOPIC_REPLICATION
+              value: "1"          # 集群内为单 broker（values.yaml infra.kafka）
+            - name: KAFKA_TOPIC_RETENTION_MS
+              value: "604800000"  # 7 天（GC19）
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ .Release.Name }}-init-kafka-topics
+            defaultMode: 0755
+{{- end }}
+{{- if .Values.infra.elasticsearch.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-init-es
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  init-es.sh: |
+{{ .Files.Get "files/init-es.sh" | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-init-es
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600      # 脚本自带等待 loop（等 ES _cluster/health）
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: init-es   # DP1a：供基础设施 NetworkPolicy 按标签放行
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: init-es
+          # 与 ES StatefulSet 同镜像（内含 curl），不引入新镜像依赖
+          image: {{ .Values.infra.elasticsearch.image }}
+          command: ["/bin/sh", "/scripts/init-es.sh"]
+          env:
+            - name: ES_URL
+              value: "{{ tpl .Values.global.elasticsearch.url . }}"
+            - name: ES_INDEX_REPLICAS
+              value: "0"          # 集群内单节点（INF5：集群内 ES 仅 dev；托管 ES 由运维侧设定）
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ .Release.Name }}-init-es
+            defaultMode: 0755
+{{- end }}
+{{- if .Values.infra.rustfs.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-init-rustfs
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  init-rustfs.sh: |
+{{ .Files.Get "files/init-rustfs.sh" | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-init-rustfs
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600      # 脚本自带等待 loop（等 S3 API 就绪）
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: init-rustfs   # DP1a：供基础设施 NetworkPolicy 按标签放行
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: init-rustfs
+          # 与 docker-compose.infra.yml 同版本（amazon/aws-cli:2.34.7，2026-09-15 实测可拉取）
+          image: amazon/aws-cli:2.34.7
+          command: ["/bin/sh", "/scripts/init-rustfs.sh"]
+          env:
+            - name: RUSTFS_HOST
+              value: "{{ .Release.Name }}-rustfs"
+            - name: AWS_DEFAULT_REGION
+              value: "us-east-1"
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: S3_ACCESS_KEY
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-secrets
+                  key: S3_SECRET_KEY
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ .Release.Name }}-init-rustfs
+            defaultMode: 0755
+{{- end }}

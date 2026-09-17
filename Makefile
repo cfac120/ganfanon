@@ -3,6 +3,10 @@
 
 .PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down docker-build docker-push helm-sync-migrations
 
+# 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
+# 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
+TAG ?= latest
+
 help: ## 显示帮助
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
@@ -38,7 +42,7 @@ test: ## 运行所有测试（各服务在自身模块上下文执行；无 Go �
 
 # 本地 Go 编译（生成 services/<svc>/<svc> 可执行文件，供本地 `go run`/调试）
 # 注意：与 docker-build 不同 —— `build` 不产出 Docker 镜像，仅生成二进制；
-#  CI 构建请用 docker-build（产出 ghcr.io/ceramic-trade/<svc> 镜像供 K8s 部署）。
+#  CI 构建请用 docker-build（产出 ghcr.io/cfac120/<svc> 镜像供 K8s 部署）。
 build: ## 构建所有服务（本地 Go 编译；cmd/ 尚无 Go 代码的服务自动跳过）
 	@for svc in services/*/; do \
 		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
@@ -55,6 +59,8 @@ clean: ## 清理构建产物
 
 setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已有文件）
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env"; else echo ".env already exists, skipping"; fi
+	@# 日志卷挂载锚点：由开发者身份预创建（容器以 ${HOST_UID} 运行，见 docker-compose.yml；INF7）
+	@mkdir -p logs && echo "logs/ ready for the shared log volume"
 	@for svc in services/*/.env.example; do \
 		dir=$$(dirname $$svc); \
 		if [ ! -f "$$dir/.env" ]; then cp "$$svc" "$$dir/.env" && echo "Created $$dir/.env"; \
@@ -64,7 +70,7 @@ setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已�
 
 # === 基础设施（docker-compose.infra.yml） ===
 
-dev-up: ## 启动基础设施栈（MySQL/Redis/Kafka/MongoDB/MinIO/ES/Filebeat/Jaeger/Prometheus/Grafana）
+dev-up: ## 启动基础设施栈（MySQL/Redis/Kafka/MongoDB/RustFS/ES/Filebeat/Jaeger/Prometheus/Grafana）
 	docker compose -f docker-compose.infra.yml up -d
 
 dev-down: ## 停止基础设施栈
@@ -72,73 +78,49 @@ dev-down: ## 停止基础设施栈
 
 # === 数据库迁移（CI1：本地分批执行，K8s 走 Helm hook Job） ===
 
-# 批量 1：无上游依赖的服务，schema 不引用其他服务表，可并行执行
-# user-svc 是基础（其他服务记录 created_by），但它不依赖别人所以放在 batch1
-MIGRATE_BATCH1 := user-svc product-svc coupon-svc payment-svc ca-svc
-# 批量 2：依赖 batch1 迁移完成后的 schema，必须串行（需求 §13.10 顺序：
-# sourcing(6) → order(7) → contract(8) → review(9) → notify(10)）
-MIGRATE_BATCH2 := sourcing-svc order-svc contract-svc review-svc notify-svc
+# 分批 / 重试 / 就绪门口径见需求 DP3、DP3a，唯一实现在 scripts/migrate.sh
+# （batch1 并行 -> batch2 串行；notify-svc 走 MongoDB 索引初始化，不在 MySQL 批内）。
+# 本变量供 helm-sync-migrations 使用，须与 scripts/migrate.sh 的 batch 列表保持一致。
+MIGRATE_SERVICES := user-svc product-svc payment-svc ca-svc sourcing-svc order-svc
 
-# DSN 从 .env 读取（MIGRATE_DSN_<SERVICE>，见 .env.example），shell 间接展开取值；
+# DSN 从 .env 读取（MIGRATE_DSN_<SERVICE>，见 .env.example），脚本内按变量名间接取值；
 # 未设置对应 DSN 的服务自动跳过（骨架期 migrations/ 为空属正常）
-migrate-up: ## 本地分批执行数据库迁移（batch 1 并行 → batch 2 串行）
-	@set -a; [ -f ./.env ] && . ./.env; set +a; \
-	echo "=== Batch 1: $(MIGRATE_BATCH1) (并行) ==="; \
-	for svc in $(MIGRATE_BATCH1); do \
-		var="MIGRATE_DSN_$$(echo $$svc | tr a-z- A-Z_)"; \
-		dsn=$$(eval echo \"\$$$$var\"); \
-		if [ -z "$$dsn" ]; then echo "Skipping $$svc ($$var not set)"; continue; fi; \
-		echo "Migrating $$svc..."; \
-		(cd services/$$svc && migrate -path migrations -database "$$dsn" up) & \
-	done; \
-	wait; \
-	echo "=== Batch 2: $(MIGRATE_BATCH2) (串行) ==="; \
-	for svc in $(MIGRATE_BATCH2); do \
-		var="MIGRATE_DSN_$$(echo $$svc | tr a-z- A-Z_)"; \
-		dsn=$$(eval echo \"\$$$$var\"); \
-		if [ -z "$$dsn" ]; then echo "Skipping $$svc ($$var not set)"; continue; fi; \
-		echo "Migrating $$svc..."; \
-		(cd services/$$svc && migrate -path migrations -database "$$dsn" up) || exit 1; \
-	done; \
-	echo "All migrations completed."
+migrate-up: ## 本地分批执行数据库迁移（batch1 并行 -> batch2 串行，带重试）
+	@scripts/migrate.sh up
 
-migrate-down: ## 回滚最后一次迁移（仅当前服务；批量回滚需逐服务手动执行）
-	@set -a; [ -f ./.env ] && . ./.env; set +a; \
-	for svc in $(MIGRATE_BATCH1) $(MIGRATE_BATCH2); do \
-		var="MIGRATE_DSN_$$(echo $$svc | tr a-z- A-Z_)"; \
-		dsn=$$(eval echo \"\$$$$var\"); \
-		if [ -z "$$dsn" ]; then echo "Skipping $$svc ($$var not set)"; continue; fi; \
-		echo "Rolling back $$svc..."; \
-		(cd services/$$svc && migrate -path migrations -database "$$dsn" down 1) || exit 1; \
-	done
+migrate-down: ## 回滚最后一次迁移（batch2 逆序 -> batch1，每服务回滚一步）
+	@scripts/migrate.sh down
 
 # === 镜像构建与推送（CI1：GHCR） ===
+# registry 与 values.yaml global.image.registry / CI push 保持一致（ghcr.io/cfac120）
 
 # 构建前必须先生成 proto 代码（Dockerfile COPY proto/，proto/gen 不提交 git）
-docker-build: proto ## 构建所有服务镜像（ghcr.io/ceramic-trade/<service>；cmd/ 无代码的服务自动跳过）
+docker-build: proto ## 构建所有服务镜像（ghcr.io/cfac120/<service>:$(TAG)；cmd/ 无代码的服务自动跳过）
 	@for svc in services/*/; do \
 		name=$$(basename $$svc); \
 		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
 			echo "Skipping $$name (no Go code in cmd/ yet)"; continue; \
 		fi; \
 		echo "Building $$name..."; \
-		docker build -t ghcr.io/ceramic-trade/$$name:latest -f $$svc/Dockerfile . || exit 1; \
+		docker build -t ghcr.io/cfac120/$$name:$(TAG) -f $$svc/Dockerfile . || exit 1; \
 	done
 
 # Helm chart 的 migrations ConfigMap 数据源在 chart 内（Helm .Files 无法读 chart 外文件），
 # 提交 helm 部署前需先执行本目标同步各服务迁移 SQL
 helm-sync-migrations: ## 同步 services/<svc>/migrations/*.sql 到 helm/ceramic-trade/migrations/
-	@for svc in $(MIGRATE_BATCH1) $(MIGRATE_BATCH2); do \
-		[ "$$svc" = "notify-svc" ] && continue; \
+	@for svc in $(MIGRATE_SERVICES); do \
 		mkdir -p helm/ceramic-trade/migrations/$$svc; \
 		rm -f helm/ceramic-trade/migrations/$$svc/*.sql; \
 		cp services/$$svc/migrations/*.sql helm/ceramic-trade/migrations/$$svc/ 2>/dev/null || true; \
 	done
 	@echo "Migrations synced to helm/ceramic-trade/migrations/"
 
-docker-push: ## 推送所有服务镜像到 GHCR
+docker-push: ## 推送所有服务镜像到 GHCR（ghcr.io/cfac120/<service>:$(TAG)；TAG=stable 即 promotion）
 	@for svc in services/*/; do \
 		name=$$(basename $$svc); \
+		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
+			echo "Skipping $$name (no Go code in cmd/ yet)"; continue; \
+		fi; \
 		echo "Pushing $$name..."; \
-		docker push ghcr.io/ceramic-trade/$$name:latest || exit 1; \
+		docker push ghcr.io/cfac120/$$name:$(TAG) || exit 1; \
 	done
