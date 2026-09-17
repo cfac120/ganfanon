@@ -37,7 +37,7 @@ message GetSourcingStatsRequest {
 message GetSourcingStatsResponse {
   // 状态概览
   int64 active_auctions = 1;     // 进行中的竞价数
-  int64 pending_review = 2;      // 待审阅的竞价数
+  int64 pending_review = 2;      // 待管理层选定供应商的竞价数（v3.6：销售审阅与审批环节取消；字段名沿用，避免 wire 不兼容）
   int64 completed_auctions = 3;  // 已完成的竞价数
 
   // 参与度

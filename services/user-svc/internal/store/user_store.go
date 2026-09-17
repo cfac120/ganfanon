@@ -378,7 +378,7 @@ func (s *mysqlStore) ListStaff(ctx context.Context, q StaffQuery) ([]*model.User
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list staff: %w", err)
 	}
-	base := " FROM users u WHERE u.role IN ('sales','order_tracker','inspector','admin','senior_admin')"
+	base := " FROM users u WHERE u.role IN ('sales','inspector','admin','senior_admin')"
 	args := make([]any, 0, 4)
 	if q.Search != "" {
 		base += " AND (u.email LIKE ? OR u.name LIKE ?)"

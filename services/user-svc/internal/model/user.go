@@ -19,20 +19,19 @@ const (
 	UserStatusDisabled      = "disabled"
 )
 
-// 7 角色常量——pkg/jwtx/roles.go 是跨服务共享词汇的单一事实源（users.role 列、
-// JWT claims、gateway X-User-Role header 同值；单角色模型，多角色 MVP 不支持），
+// 6 角色常量——pkg/jwtx/roles.go 是跨服务共享词汇的单一事实源（users.role 列、
+// JWT claims、限流档位（GW3b）同值；单角色模型，多角色 MVP 不支持；无 order_tracker，U7），
 // 此处别名转发保持本包调用方稳定，各服务不应再散落硬编码角色字符串。
 const (
-	RoleCustomer     = jwtx.RoleCustomer
-	RoleSales        = jwtx.RoleSales
-	RoleOrderTracker = jwtx.RoleOrderTracker
-	RoleInspector    = jwtx.RoleInspector
-	RoleAdmin        = jwtx.RoleAdmin
-	RoleSeniorAdmin  = jwtx.RoleSeniorAdmin
-	RoleSupplier     = jwtx.RoleSupplier
+	RoleCustomer    = jwtx.RoleCustomer
+	RoleSales       = jwtx.RoleSales
+	RoleInspector   = jwtx.RoleInspector
+	RoleAdmin       = jwtx.RoleAdmin
+	RoleSeniorAdmin = jwtx.RoleSeniorAdmin
+	RoleSupplier    = jwtx.RoleSupplier
 )
 
-// ValidRole 校验角色名是否在固定 7 角色白名单内（转发 pkg/jwtx 单一事实源，
+// ValidRole 校验角色名是否在固定 6 角色白名单内（转发 pkg/jwtx 单一事实源，
 // 与语言/国家白名单同口径）。
 func ValidRole(role string) bool { return jwtx.ValidRole(role) }
 

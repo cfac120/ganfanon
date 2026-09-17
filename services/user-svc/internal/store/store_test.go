@@ -486,7 +486,7 @@ func TestStore_ListStaff(t *testing.T) {
 	ctx := context.Background()
 
 	q := store.StaffQuery{Search: "b%ob_er", Role: model.RoleSales, Page: 1, PageSize: 10}
-	base := " FROM users u WHERE u.role IN ('sales','order_tracker','inspector','admin','senior_admin') AND (u.email LIKE ? OR u.name LIKE ?) AND u.role = ?"
+	base := " FROM users u WHERE u.role IN ('sales','inspector','admin','senior_admin') AND (u.email LIKE ? OR u.name LIKE ?) AND u.role = ?"
 
 	// 搜索词含 LIKE 通配符，断言经 escapeLike 转义后传入（与 ListCustomers 同口径）
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*)"+base)).

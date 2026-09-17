@@ -25,19 +25,19 @@ var baseConfigEnvBindings = []struct {
 	{"mysql.port", "MYSQL_PORT"},
 	{"mysql.user", "MYSQL_USER"},
 	{"mysql.password", "MYSQL_PASSWORD"},
-	{"redis.host", "REDIS_HOST"},
-	{"redis.port", "REDIS_PORT"},
+	{"redis.addr", "REDIS_ADDR"},
+	{"redis.password", "REDIS_PASSWORD"},
+	{"redis.username", "REDIS_USERNAME"},
 	{"kafka.brokers", "KAFKA_BROKERS"},
 	{"jwt.secret", "JWT_SECRET"},
 	{"s3.endpoint", "S3_ENDPOINT"},
+	{"s3.public_endpoint", "S3_PUBLIC_ENDPOINT"},
+	{"s3.region", "S3_REGION"},
 	{"s3.access_key", "S3_ACCESS_KEY"},
 	{"s3.secret_key", "S3_SECRET_KEY"},
 	{"s3.bucket_prefix", "S3_BUCKET_PREFIX"},
-	{"mongodb.host", "MONGO_HOST"},
-	{"mongodb.port", "MONGO_PORT"},
-	{"mongodb.user", "MONGO_USER"},
-	{"mongodb.password", "MONGO_PASSWORD"},
-	{"mongodb.database", "MONGO_DATABASE"},
+	// MongoDB 唯一入口是 MONGO_URI（凭证与库名都在 URI 内，GC43 附表 213）：
+	// 不设 MONGO_HOST / MONGO_PORT / MONGO_USER / MONGO_PASSWORD / MONGO_DATABASE，防第二事实源
 	{"mongodb.uri", "MONGO_URI"},
 }
 
@@ -92,7 +92,7 @@ type BaseConfig struct {
 	Redis RedisConfig `mapstructure:"redis"`
 	Kafka KafkaConfig `mapstructure:"kafka"`
 	JWT   JWTConfig   `mapstructure:"jwt"`
-	MinIO MinIOConfig `mapstructure:"s3"`
+	S3    S3Config    `mapstructure:"s3"`
 	Mongo MongoConfig `mapstructure:"mongodb"`
 }
 
@@ -106,14 +106,14 @@ type DBConfig struct {
 }
 
 // RedisConfig holds the Redis connection settings.
+// Addr 为单值 "host:port"（GC43 附表规范名 REDIS_ADDR）；Password 为空时不发 AUTH
+// （本地无 requirepass 可留空；生产按 GC41 设 requirepass + ACL 分账号）。
 type RedisConfig struct {
-	Host string `mapstructure:"host"`
-	Port int    `mapstructure:"port"`
-}
-
-// Addr returns the Redis server address in "host:port" format.
-func (r RedisConfig) Addr() string {
-	return fmt.Sprintf("%s:%d", r.Host, r.Port)
+	Addr     string `mapstructure:"addr"`
+	Password string `mapstructure:"password"`
+	// Username 为 ACL 分账号名（GC17 附表 B：user / ca / payment / product / sourcing /
+	// order / gateway / notify）；为空表示用 default 账号（本地未启用 ACL 时的回退）。
+	Username string `mapstructure:"username"`
 }
 
 // KafkaConfig holds the Kafka broker settings.
@@ -126,22 +126,23 @@ type JWTConfig struct {
 	Secret string `mapstructure:"secret"`
 }
 
-type MinIOConfig struct {
-	Endpoint     string `mapstructure:"endpoint"`
-	AccessKey    string `mapstructure:"access_key"`
-	SecretKey    string `mapstructure:"secret_key"`
-	BucketPrefix string `mapstructure:"bucket_prefix"`
+// S3Config holds the S3-compatible object storage settings.
+// 类型名与字段名刻意保持存储中立（不叫 MinIOConfig）：MVP 自建 RustFS，二期迁云 OSS
+// 时只改 S3_ENDPOINT 与凭证，本结构体与调用方代码均无需改动（方案 §13.13）。
+type S3Config struct {
+	Endpoint       string `mapstructure:"endpoint"`        // SDK 出站端点（GC47 双端点之一）
+	PublicEndpoint string `mapstructure:"public_endpoint"` // 预签名 URL 的对外端点（GC47 双端点之二）
+	Region         string `mapstructure:"region"`          // aws-sdk-go-v2 必填；RustFS 不校验取值
+	AccessKey      string `mapstructure:"access_key"`
+	SecretKey      string `mapstructure:"secret_key"`
+	BucketPrefix   string `mapstructure:"bucket_prefix"`
 }
 
 // MongoConfig holds the MongoDB connection settings (notify-svc 专用)。
-// uri 优先；若 uri 为空则按 host/port/user/password/database 拼接。
+// 唯一来源是 MONGO_URI（GC43 附表 213）：凭证与库名都在 URI 内，
+// 不另设 host/port/user/password/database 字段（防第二事实源）。
 type MongoConfig struct {
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	User     string `mapstructure:"user"`
-	Password string `mapstructure:"password"`
-	Database string `mapstructure:"database"`
-	URI      string `mapstructure:"uri"`
+	URI string `mapstructure:"uri"`
 }
 
 // UnmarshalBaseConfig unmarshals viper state into a BaseConfig.

@@ -170,7 +170,7 @@ func integrationDB(t *testing.T) *sql.DB {
 
 	dbName := fmt.Sprintf("user_db_test_%d", time.Now().UnixNano())
 	_, err = rootDB.ExecContext(context.Background(),
-		fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", dbName))
+		fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci", dbName))
 	require.NoError(t, err, "create test database")
 	t.Cleanup(func() {
 		rootDB.ExecContext(context.Background(),

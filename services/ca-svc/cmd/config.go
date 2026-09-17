@@ -9,7 +9,7 @@ import (
 
 // svcConfig ca-svc 特有配置（BaseConfig 已覆盖 DB/Redis 公共项，本结构收敛
 // 服务专项——配置项集中声明，不允许多处散落 viper.GetString，服务模板约定
-// 见 docs/service-template.md）。
+// 见需求文档 §八 ST8）。
 type svcConfig struct {
 	HTTPAddr    string // gRPC 监听地址（helm 统一以 HTTP_PORT 键注入端口，纯 gRPC 服务同键）
 	MetricsAddr string // /metrics 监听地址

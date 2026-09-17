@@ -8,9 +8,9 @@ import (
 
 // svcConfig user-svc 特有配置（BaseConfig 已覆盖 DB/Redis/JWT/Kafka 公共项，
 // 本结构收敛服务专项——配置项集中声明，不允许多处散落 viper.GetString，
-// 服务模板约定见 docs/service-template.md）。
+// 服务模板约定见需求文档 §八 ST8）。
 type svcConfig struct {
-	CAAddress    string
+	CASvcAddr    string // ca-svc gRPC 地址（GC43 附表规范名 CA_SVC_GRPC_ADDR，禁 CA_ADDRESS 别名）
 	SMTPHost     string
 	SMTPPort     string
 	SMTPFrom     string
@@ -24,7 +24,7 @@ type svcConfig struct {
 // loadSvcConfig 读取服务专项 env：BindEnv 集中声明 + 端口缺省。
 // DB 名经 DB_NAME env 逐服务注入（deployments.yaml 下发），本地裸跑回退 user_db。
 func loadSvcConfig() svcConfig {
-	_ = viper.BindEnv("ca.address", "CA_ADDRESS")
+	_ = viper.BindEnv("ca.svc_addr", "CA_SVC_GRPC_ADDR")
 	_ = viper.BindEnv("smtp.host", "SMTP_HOST")
 	_ = viper.BindEnv("smtp.port", "SMTP_PORT")
 	_ = viper.BindEnv("smtp.username", "SMTP_USERNAME")
@@ -40,7 +40,7 @@ func loadSvcConfig() svcConfig {
 		dbName = "user_db"
 	}
 	return svcConfig{
-		CAAddress:    viper.GetString("ca.address"),
+		CASvcAddr:    viper.GetString("ca.svc_addr"),
 		SMTPHost:     viper.GetString("smtp.host"),
 		SMTPPort:     viper.GetString("smtp.port"),
 		SMTPFrom:     viper.GetString("smtp.from"),

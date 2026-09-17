@@ -164,7 +164,7 @@ type changePasswordReq struct {
 }
 
 // ChangePassword POST /api/v1/auth/change-password（登录态全角色，U6）。
-// user_id 取自认证上下文（self 组 AuthFromHeaders），路径无 id。
+// user_id 取自认证上下文（self 组挂 M4 JWTAuth 中间件，自行验签），路径无 id。
 func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	userID := middleware.CtxUserID(c)
 	if userID == "" {

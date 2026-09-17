@@ -24,14 +24,14 @@ type Client interface {
 	Revoke(ctx context.Context, certID, reason, operatorID string) (bool, error)
 }
 
-// grpcClient 包装生成的 CAServiceClient，完成领域类型 ↔ proto 转换。
+// grpcClient 包装生成的 CertificateServiceClient，完成领域类型 ↔ proto 转换。
 type grpcClient struct {
-	cc cav1.CAServiceClient
+	cc cav1.CertificateServiceClient
 }
 
 // NewClient 将已建立的 gRPC 连接包装为 Client。
 func NewClient(conn grpc.ClientConnInterface) Client {
-	return &grpcClient{cc: cav1.NewCAServiceClient(conn)}
+	return &grpcClient{cc: cav1.NewCertificateServiceClient(conn)}
 }
 
 // NewCAConn 建立到 ca-svc 的长连接，调用方身份由拦截器自动注入。

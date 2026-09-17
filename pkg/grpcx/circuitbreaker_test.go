@@ -278,7 +278,7 @@ func TestCB_PerServiceIsolation(t *testing.T) {
 	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cbPayment := grpcx.NewCircuitBreaker("payment-svc", 3, 100*time.Millisecond)
-	cbCoupon := grpcx.NewCircuitBreaker("coupon-svc", 3, 100*time.Millisecond)
+	cbProduct := grpcx.NewCircuitBreaker("product-svc", 3, 100*time.Millisecond)
 
 	// 将 payment-svc 的 CB 熔断。
 	for range 3 {
@@ -287,8 +287,8 @@ func TestCB_PerServiceIsolation(t *testing.T) {
 	}
 	assert.False(t, cbPayment.Allow(), "payment-svc 应已熔断")
 
-	// coupon-svc 的 CB 完全独立，仍应放行。
-	assert.True(t, cbCoupon.Allow(), "coupon-svc 独立实例不应受 payment-svc 熔断影响")
+	// product-svc 的 CB 完全独立，仍应放行。
+	assert.True(t, cbProduct.Allow(), "product-svc 独立实例不应受 payment-svc 熔断影响")
 }
 
 // ⑫ State change logging：状态变更日志调用不 panic，且含 service 标识。

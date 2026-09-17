@@ -1,26 +1,18 @@
-// rbac.go 是 gateway 后所有服务共用的 REST 身份中间件——它编码的是 gateway
-// 的注入契约（GW1：gateway 验签 JWT 后剥离 Authorization、注入 X-User-ID/
-// X-User-Role），不属于任何单一服务的领域知识；各服务路由统一以
-// AuthFromHeaders + RequireRole 组合声明门禁（AD2/AD63）。
+// rbac.go 是 REST 服务的身份消费与角色门禁中间件（M5/M6 + GC54）。
+//
+// 身份来源：一律由 pkg/jwtx 的 JWTAuth 中间件**自行验签**后写入 ctx（M4 / GW1 /
+// GC50）——gateway 注入的 `X-User-ID` / `X-User-Role` **不参与鉴权**，仅供日志与
+// 链路标注；本包**不提供 header 信任型身份中间件**（直连端口伪造 header 不成立）。
 package middleware
 
 import (
-	"os"
-	"sync"
-
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/pkg/logger"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
+// ctxKeyUserID / ctxKeyRole 与 pkg/jwtx 注入的 key 命名一致（M4 / M6）。
 const (
-	// headerUserID / headerUserRole 由 gateway 验签后注入（GW1）。
-	// 服务信任 gateway 注入的 header，不二次验 JWT（REST 认证模型）。
-	headerUserID   = "X-User-ID"
-	headerUserRole = "X-User-Role"
-
-	// ctxKeyUserID / ctxKeyRole 与 pkg/jwtx 注入的 key 命名一致。
 	ctxKeyUserID = "user_id"
 	ctxKeyRole   = "role"
 )
@@ -31,44 +23,18 @@ func abortWithAppErr(ctx *gin.Context, appErr *apperr.AppError) {
 		apperr.NewErrorResponse(appErr, apperr.TraceIDFromCtx(ctx.Request.Context())))
 }
 
-// AuthFromHeaders 读 gateway 注入的 X-User-ID/X-User-Role 写入 gin.Context，
-// 供 CtxUserID/CtxUserRole/RequireRole 消费；任一缺失 → 401。
+// RequireRole 角色门禁：ctx 中角色不在允许列表 → 403（M5）。
 //
-// 信任模型（已知限制 1）：本地绕过 gateway 直连服务端口可伪造 header，
-// 生产防伪边界由 gateway 剥离前端同名 header + K8s NetworkPolicy 保证（DP1）。
-// 开发模式（LOG_MODE=development）下首次请求记录 WARN 提示身份可伪造。
-func AuthFromHeaders() gin.HandlerFunc {
-	devMode := os.Getenv("LOG_MODE") == "development"
-	var spoofWarnOnce sync.Once
-	return func(ctx *gin.Context) {
-		userID := ctx.GetHeader(headerUserID)
-		role := ctx.GetHeader(headerUserRole)
-		if userID == "" || role == "" {
-			abortWithAppErr(ctx, apperr.ErrUnauthorized.WithMessage("missing identity headers"))
-			return
-		}
-
-		ctx.Set(ctxKeyUserID, userID)
-		ctx.Set(ctxKeyRole, role)
-
-		if devMode {
-			spoofWarnOnce.Do(func() {
-				logger.L().Warn("identity trusted from gateway-injected headers; direct port access allows spoofing (dev mode)",
-					zap.String("user_id", userID))
-			})
-		}
-
-		ctx.Next()
-	}
-}
-
-// RequireRole 角色门禁：ctx 中角色不在允许列表 → 403。
-// 允许列表由各服务 router 路由注册处按端点声明（AD2/AD63）；入参建议用
-// jwtx.RoleXxx 常量而非裸字符串。
+// 内置唯一包含关系（GC54）：**入参含 admin 时自动把 senior_admin 追加进允许集**，
+// 路由注册处不必逐个补写（§9 中"角色 = A"等价于"A / SA"）；其余角色不做任何隐式扩展。
+// 入参建议用 jwtx.Role* 常量而非裸字符串。
 func RequireRole(roles ...string) gin.HandlerFunc {
-	allowed := make(map[string]struct{}, len(roles))
+	allowed := make(map[string]struct{}, len(roles)+1)
 	for _, r := range roles {
 		allowed[r] = struct{}{}
+	}
+	if _, ok := allowed[jwtx.RoleAdmin]; ok {
+		allowed[jwtx.RoleSeniorAdmin] = struct{}{}
 	}
 	return func(ctx *gin.Context) {
 		role := ctx.GetString(ctxKeyRole)
@@ -80,8 +46,8 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 	}
 }
 
-// CtxUserID 返回 AuthFromHeaders 注入的 user_id，缺失返回空串。
+// CtxUserID 返回认证中间件注入的 user_id，缺失返回空串。
 func CtxUserID(c *gin.Context) string { return c.GetString(ctxKeyUserID) }
 
-// CtxUserRole 返回 AuthFromHeaders 注入的 role，缺失返回空串。
+// CtxUserRole 返回认证中间件注入的 role，缺失返回空串。
 func CtxUserRole(c *gin.Context) string { return c.GetString(ctxKeyRole) }

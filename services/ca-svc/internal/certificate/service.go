@@ -28,10 +28,10 @@ const (
 	MinRSAKeyBits = 2048
 )
 
-// Service 实现 proto 定义的 CAServiceServer 接口。
+// Service 实现 proto 定义的 CertificateServiceServer 接口。
 // 嵌入 UnimplementedCAServiceServer 保证向前兼容：proto 新增 RPC 方法不会导致编译错误。
 type Service struct {
-	ca.UnimplementedCAServiceServer
+	ca.UnimplementedCertificateServiceServer
 	store    Store
 	cache    Cache
 	rootCert *x509.Certificate

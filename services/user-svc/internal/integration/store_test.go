@@ -242,7 +242,7 @@ func TestIntegration_ListStaff_RoleFilter(t *testing.T) {
 	st := store.NewMySQLStore(database)
 	ctx := t.Context()
 
-	for _, role := range []string{model.RoleSales, model.RoleSales, model.RoleAdmin, model.RoleOrderTracker} {
+	for _, role := range []string{model.RoleSales, model.RoleSales, model.RoleAdmin} {
 		u := baseUser(role, mustUUID(t)+"@staff.com")
 		u.ID = mustUUID(t)
 		u.PasswordHash = "h"
@@ -254,11 +254,11 @@ func TestIntegration_ListStaff_RoleFilter(t *testing.T) {
 	cust.PasswordHash = "h"
 	seedUser(t, database, st, cust)
 
-	// 无 role 过滤：全部 4 名员工，不含客户
+	// 无 role 过滤：全部 3 名员工（sales ×2 + admin），不含客户；order_tracker 已删除（角色 6 个口径）
 	all, total, err := st.ListStaff(ctx, store.StaffQuery{Page: 1, PageSize: 10})
 	require.NoError(t, err)
-	assert.Len(t, all, 4)
-	assert.Equal(t, int64(4), total)
+	assert.Len(t, all, 3)
+	assert.Equal(t, int64(3), total)
 
 	// role=sales 精确过滤
 	sales, total, err := st.ListStaff(ctx, store.StaffQuery{Role: model.RoleSales, Page: 1, PageSize: 10})

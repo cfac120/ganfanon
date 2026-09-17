@@ -21,7 +21,7 @@ import (
 // fakeCAService 模拟 ca-svc 服务端：记录收到的调用方身份，
 // 缺 x-caller-service 时按 ca-svc CA8 的语义返 PermissionDenied。
 type fakeCAService struct {
-	ca.UnimplementedCAServiceServer
+	ca.UnimplementedCertificateServiceServer
 	caller chan string
 	// deadline 记录服务端收到请求时 ctx 的 deadline（客户端 TimeoutInterceptor
 	// 注入的超时经 wire 传播到服务端）。为 nil 时不记录。
@@ -60,7 +60,7 @@ func newTestClient(t *testing.T, fake *fakeCAService) client.Client {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	ca.RegisterCAServiceServer(srv, fake)
+	ca.RegisterCertificateServiceServer(srv, fake)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 

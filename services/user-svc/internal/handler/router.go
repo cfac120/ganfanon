@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/cfac120/ganfanon/pkg/health"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/middleware"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,11 @@ type Deps struct {
 	DB             *sql.DB
 	RDB            *redis.Client
 
+	// JWTSecret 为 M4 身份中间件的验签密钥（J0：来自配置，禁止字面量）。
+	JWTSecret string
+	// Revocation 为 access token 吊销检查的可选来源（M4 / GC37 校验侧）；nil = 仅校验 exp。
+	Revocation jwtx.RevocationChecker
+
 	AuthSvc      authSvc
 	RegisterSvc  registerSvc
 	OTPSvc       otpSvc
@@ -35,7 +41,8 @@ type Deps struct {
 }
 
 // NewRouter 构造 Gin 引擎：中间件链 recovery → otelgin（入站 HTTP span）。
-// AuthFromHeaders 不挂全局——/health /ready 探针无认证头，随 self/admin 组创建时挂组级。
+// M4 身份中间件不挂全局——/health /ready 探针无 token，随 self/admin 组创建时挂组级；
+// 身份一律来自 JWT 自行验签（GW1：gateway 注入头不参与鉴权）。
 // public/self/admin 组随各 handler 步创建并追加路由注册。
 func NewRouter(deps Deps) *gin.Engine {
 	r := gin.New()
@@ -54,7 +61,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	public.POST("/register", authH.Register)
 	public.POST("/login", authH.Login)
 	public.POST("/refresh", authH.Refresh)
-	self := r.Group("/api/v1", middleware.AuthFromHeaders()) // 登录态（全角色），无角色门禁
+	self := r.Group("/api/v1", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation)) // 登录态（全角色），无角色门禁
 	self.POST("/auth/change-password", authH.ChangePassword)
 	self.POST("/auth/logout", authH.Logout)
 
@@ -63,7 +70,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	self.POST("/users/me/certificate/reissue", userH.CertReissue)
 
 	certH := NewCertHandler(deps.CertAdminSvc)
-	admin := r.Group("/api/v1/admin", middleware.AuthFromHeaders()) // 管理端点：登录态 + 逐端点角色门禁
+	admin := r.Group("/api/v1/admin", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation)) // 管理端点：登录态 + 逐端点角色门禁
 	admin.GET("/certificates", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.List)
 	admin.POST("/certificates/:certID/revoke", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.Revoke)
 	admin.POST("/certificates/verify", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.Verify)

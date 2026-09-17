@@ -80,7 +80,7 @@ func TestIPRateLimit_BlocksOverLimit(t *testing.T) {
 
 	assert.Equal(t, http.StatusTooManyRequests, w.Code)
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
-	assert.Contains(t, w.Body.String(), "rate limit exceeded")
+	assert.Contains(t, w.Body.String(), "操作过于频繁，请稍后再试")
 
 }
 
@@ -128,19 +128,52 @@ func TestIPRateLimit_XRealIP(t *testing.T) {
 		ctx.JSON(http.StatusOK, gin.H{})
 	})
 
-	// 同一 X-Real-IP 首次请求通过
-	req1 := httptest.NewRequest("GET", "/ip_limit", nil)
-	req1.Header.Set("X-Real-IP", "10.0.0.1")
-	w1 := httptest.NewRecorder()
-	router.ServeHTTP(w1, req1)
-	assert.Equal(t, http.StatusOK, w1.Code)
+	do := func(remoteAddr, realIP string) int {
+		req := httptest.NewRequest("GET", "/ip_limit", nil)
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("X-Real-IP", realIP)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code
+	}
 
-	// 同一 X-Real-IP 第二次请求被限
-	req2 := httptest.NewRequest("GET", "/ip_limit", nil)
-	req2.Header.Set("X-Real-IP", "10.0.0.1")
-	w2 := httptest.NewRecorder()
-	router.ServeHTTP(w2, req2)
-	assert.Equal(t, http.StatusTooManyRequests, w2.Code)
+	// 同一 X-Real-IP、不同 RemoteAddr → 命中同一桶（第二次 429）：
+	// 证明按头计数而非 RemoteAddr（否则两个不同 RemoteAddr 会各自放行）。
+	assert.Equal(t, http.StatusOK, do("192.0.2.1:1111", "10.0.0.1"))
+	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.2:2222", "10.0.0.1"))
+
+	// 不同 X-Real-IP → 各自独立桶（均 200）。
+	assert.Equal(t, http.StatusOK, do("192.0.2.3:3333", "10.0.0.2"))
+}
+
+// TestIPRateLimit_XForwardedForFirstSegment 锁 M1：多段 X-Forwarded-For 取**首段**
+// （GW2：gateway 覆盖该头为 Ingress 已校验的客户端 IP）。
+func TestIPRateLimit_XForwardedForFirstSegment(t *testing.T) {
+	initTestLogger(t)
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	handler, err := middleware.RateLimitMiddleware(middleware.WithIPLimit(1, 1))
+	require.NoError(t, err)
+	router.Use(handler)
+	router.GET("/ip_limit", func(ctx *gin.Context) {
+		ctx.JSON(http.StatusOK, gin.H{})
+	})
+
+	do := func(remoteAddr, xff string) int {
+		req := httptest.NewRequest("GET", "/ip_limit", nil)
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("X-Forwarded-For", xff)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// 首段相同、第二段不同 → 同一桶：第二次 429（取首段）。
+	assert.Equal(t, http.StatusOK, do("192.0.2.9:9999", "1.2.3.4, 10.0.0.1"))
+	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.9:9999", "1.2.3.4, 10.0.0.2"))
+
+	// 首段不同 → 独立桶（200）。
+	assert.Equal(t, http.StatusOK, do("192.0.2.9:9999", "5.6.7.8, 10.0.0.1"))
 }
 
 func TestIPRateLimit_IPv6Address(t *testing.T) {
@@ -242,7 +275,7 @@ func TestRoleRateLimit_DifferentRolesDifferentRates(t *testing.T) {
 	wC := httptest.NewRecorder()
 	router.ServeHTTP(wC, reqC)
 	assert.Equal(t, http.StatusTooManyRequests, wC.Code)
-	assert.Contains(t, wC.Body.String(), "rate limit exceeded (customer)")
+	assert.Contains(t, wC.Body.String(), "操作过于频繁，请稍后再试")
 
 	// admin: burst=20，前 20 个通过，第 21 个触发角色限流。
 	for range 20 {
@@ -258,7 +291,7 @@ func TestRoleRateLimit_DifferentRolesDifferentRates(t *testing.T) {
 	wA := httptest.NewRecorder()
 	router.ServeHTTP(wA, reqA)
 	assert.Equal(t, http.StatusTooManyRequests, wA.Code)
-	assert.Contains(t, wA.Body.String(), "rate limit exceeded (admin)")
+	assert.Contains(t, wA.Body.String(), "操作过于频繁，请稍后再试")
 }
 
 func TestRoleRateLimit_SameRoleIndependentUsers(t *testing.T) {
@@ -292,7 +325,7 @@ func TestRoleRateLimit_SameRoleIndependentUsers(t *testing.T) {
 	wA := httptest.NewRecorder()
 	router.ServeHTTP(wA, reqA)
 	assert.Equal(t, http.StatusTooManyRequests, wA.Code)
-	assert.Contains(t, wA.Body.String(), "rate limit exceeded (customer)")
+	assert.Contains(t, wA.Body.String(), "操作过于频繁，请稍后再试")
 
 	// 用户 B（同角色 customer，不同 user_id）仍可发 3 次请求。
 	for range 3 {
@@ -308,7 +341,7 @@ func TestRoleRateLimit_SameRoleIndependentUsers(t *testing.T) {
 	wB := httptest.NewRecorder()
 	router.ServeHTTP(wB, reqB)
 	assert.Equal(t, http.StatusTooManyRequests, wB.Code)
-	assert.Contains(t, wB.Body.String(), "rate limit exceeded (customer)")
+	assert.Contains(t, wB.Body.String(), "操作过于频繁，请稍后再试")
 }
 
 func TestRoleRateLimit_NoRoleSkipsCheck(t *testing.T) {
@@ -392,7 +425,7 @@ func TestRoleRateLimit_IPAndRoleBothLimited(t *testing.T) {
 	wA := httptest.NewRecorder()
 	router.ServeHTTP(wA, reqA)
 	assert.Equal(t, http.StatusTooManyRequests, wA.Code)
-	assert.Contains(t, wA.Body.String(), "rate limit exceeded (customer)")
+	assert.Contains(t, wA.Body.String(), "操作过于频繁，请稍后再试")
 
 	// Phase 2: 用户 B（customer，不同 user_id），同一默认 IP。
 	// IP 桶剩余 6-4=2（IP 跨用户共享），角色桶全新（key=usr_b，burst=3）。
@@ -410,7 +443,7 @@ func TestRoleRateLimit_IPAndRoleBothLimited(t *testing.T) {
 	wB := httptest.NewRecorder()
 	router.ServeHTTP(wB, reqB)
 	assert.Equal(t, http.StatusTooManyRequests, wB.Code)
-	assert.Contains(t, wB.Body.String(), "rate limit exceeded (192.0.2.1)")
+	assert.Contains(t, wB.Body.String(), "操作过于频繁，请稍后再试")
 }
 
 func TestConfig_InvalidIPLimit(t *testing.T) {
@@ -489,10 +522,10 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		for scanner.Scan() {
 			var m map[string]any
 			_ = json.Unmarshal(scanner.Bytes(), &m)
-			if m["msg"] == "audit_failure" && m["action"] == "rate_limit_exceeded" {
+			if m["msg"] == "audit_failure" && m["action"] == "ratelimit_exceeded" {
 				assert.Equal(t, "warn", m["level"])
-				assert.Equal(t, "blocked", m["result"])
-				if res, ok := m["resource"].(string); ok && len(res) > 3 && res[:3] == "ip:" {
+				assert.Equal(t, "quota_exceeded", m["result"])
+				if res, ok := m["resource"].(string); ok && res == "-" {
 					foundIP = true
 					assert.Equal(t, "", m["user_id"])
 				}
@@ -543,10 +576,10 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		for scanner.Scan() {
 			var m map[string]any
 			_ = json.Unmarshal(scanner.Bytes(), &m)
-			if m["msg"] == "audit_failure" && m["action"] == "rate_limit_exceeded" {
+			if m["msg"] == "audit_failure" && m["action"] == "ratelimit_exceeded" {
 				assert.Equal(t, "warn", m["level"])
-				assert.Equal(t, "blocked", m["result"])
-				if res, ok := m["resource"].(string); ok && res == "role:customer" {
+				assert.Equal(t, "quota_exceeded", m["result"])
+				if res, ok := m["resource"].(string); ok && res == "-" {
 					foundRole = true
 					assert.Equal(t, "usr_test", m["user_id"])
 				}
@@ -556,4 +589,31 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 		assert.NoError(t, scanner.Err())
 	}
 	assert.True(t, foundRole, "role audit log entry not found")
+}
+
+// TestRoleLimitRPS_DefaultsBurstDouble 验证 WithRoleLimitRPS 的 burst = rps × 2（GW3d / R560-4）。
+func TestRoleLimitRPS_DefaultsBurstDouble(t *testing.T) {
+	initTestLogger(t)
+	token, _ := jwtx.GenerateAccessToken("usr_burst", "customer", "test_secret")
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	handler, err := middleware.RateLimitMiddleware(
+		middleware.WithIPLimit(100, 100),
+		middleware.WithRoleLimitRPS("customer", 2), // burst = 4
+	)
+	require.NoError(t, err)
+	router.Use(jwtx.JWTAuthMiddleware("test_secret"), handler)
+	router.GET("/burst", func(ctx *gin.Context) { ctx.JSON(http.StatusOK, gin.H{}) })
+
+	// burst=4：前 4 个立即通过，第 5 个触发角色限流。
+	statuses := make([]int, 0, 5)
+	for range 5 {
+		req := httptest.NewRequest("GET", "/burst", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		statuses = append(statuses, w.Code)
+	}
+	require.Equal(t, []int{200, 200, 200, 200, 429}, statuses)
 }

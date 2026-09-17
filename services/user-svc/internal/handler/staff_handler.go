@@ -38,7 +38,7 @@ func NewStaffHandler(staffSvc staffSvc) *StaffHandler {
 type staffListQuery struct {
 	middleware.PagingQuery
 	Q    string `form:"q"`
-	Role string `form:"role" binding:"omitempty,oneof=sales order_tracker inspector admin senior_admin"`
+	Role string `form:"role" binding:"omitempty,oneof=sales inspector admin senior_admin"`
 }
 
 // List GET /api/v1/admin/staff（U18 分页列表）。
@@ -72,7 +72,7 @@ type staffCreateReq struct {
 	RegionID   int    `json:"region_id" binding:"required,min=1,max=9"`
 	Country    string `json:"country" binding:"required"`
 	Language   string `json:"language" binding:"required"`
-	Role       string `json:"role" binding:"required,oneof=sales order_tracker inspector admin senior_admin"`
+	Role       string `json:"role" binding:"required,oneof=sales inspector admin senior_admin"`
 }
 
 // Create POST /api/v1/admin/staff（U18）。成功 201。
@@ -123,7 +123,7 @@ func (h *StaffHandler) Get(c *gin.Context) {
 type staffUpdateReq struct {
 	Name     string `json:"name" binding:"required"`
 	Language string `json:"language" binding:"required"`
-	Role     string `json:"role" binding:"omitempty,oneof=sales order_tracker inspector admin senior_admin"`
+	Role     string `json:"role" binding:"omitempty,oneof=sales inspector admin senior_admin"`
 }
 
 // Update PUT /api/v1/admin/staff/:id（U18 编辑，含角色变更）。成功 204。

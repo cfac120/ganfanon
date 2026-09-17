@@ -12,6 +12,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/cfac120/ganfanon/pkg/health"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/handler"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
@@ -32,9 +33,20 @@ type fakeChecker struct {
 func (f fakeChecker) Name() string                    { return f.name }
 func (f fakeChecker) Check(ctx context.Context) error { return f.err }
 
+// testJWTSecret 与各 Deps.JWTSecret 同值：测试身份经 M4 中间件自行验签（不信任 X-User-* 头）。
+const testJWTSecret = "test_secret"
+
+// mustToken 为测试签发 access token（M4）。
+func mustToken(t *testing.T, userID, role string) string {
+	t.Helper()
+	tok, err := jwtx.GenerateAccessToken(userID, role, testJWTSecret)
+	require.NoError(t, err)
+	return tok
+}
+
 // newTestRouter 构造零依赖 router（仅探针路由，不触发 MySQL/Redis checker）。
 func newTestRouter() http.Handler {
-	return handler.NewRouter(handler.Deps{TracerProvider: trace.NewTracerProvider()})
+	return handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, TracerProvider: trace.NewTracerProvider()})
 }
 
 func TestHealth(t *testing.T) {
@@ -60,6 +72,7 @@ func TestReady_RouterWiringFailingMySQL(t *testing.T) {
 	defer func() { _ = rdb.Close() }()
 
 	engine := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		DB:             db,
 		RDB:            rdb,
@@ -107,7 +120,7 @@ func TestReady_FailingChecker(t *testing.T) {
 // TestGRPCDispatch_NoGRPCServer HTTP/2 + application/grpc 请求进入 gRPC 分流，
 // grpcServer 未装配（nil）→ 503 占位响应（非 Gin 404）。
 func TestGRPCDispatch_NoGRPCServer(t *testing.T) {
-	h := handler.NewServer(handler.NewRouter(handler.Deps{TracerProvider: trace.NewTracerProvider()}), nil)
+	h := handler.NewServer(handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, TracerProvider: trace.NewTracerProvider()}), nil)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.ProtoMajor = 2
@@ -120,7 +133,7 @@ func TestGRPCDispatch_NoGRPCServer(t *testing.T) {
 
 // TestGRPCDispatch_HTTP1ToGin HTTP/1.1 请求不走分流，进入 Gin 引擎。
 func TestGRPCDispatch_HTTP1ToGin(t *testing.T) {
-	h := handler.NewServer(handler.NewRouter(handler.Deps{TracerProvider: trace.NewTracerProvider()}), nil)
+	h := handler.NewServer(handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, TracerProvider: trace.NewTracerProvider()}), nil)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 
@@ -134,6 +147,7 @@ func TestGRPCDispatch_HTTP1ToGin(t *testing.T) {
 // 2 self 路由缺身份头 401。员工/客户/供应商/证书门禁断言随各自 handler 步追加。
 func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		AuthSvc: &mockAuthSvc{
 			loginFn: func(ctx context.Context, email, password string) (*service.LoginTokens, error) {
@@ -190,6 +204,7 @@ func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 // TestRoutes_RequireRoleMatrix_Cert 证书管理端点门禁：admin/senior_admin 可达，customer 403。
 func TestRoutes_RequireRoleMatrix_Cert(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		CertAdminSvc: &mockCertAdminSvc{
 			listFn: func(ctx context.Context, q store.CertQuery) (*service.CertListResponse, error) {
@@ -218,16 +233,14 @@ func TestRoutes_RequireRoleMatrix_Cert(t *testing.T) {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-User-ID", "u1")
-			req.Header.Set("X-User-Role", role)
+			req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 			r.ServeHTTP(w, req)
 			assert.Equalf(t, tc.wantAdmin, w.Code, "%s %s 以 %s 身份应 %d", tc.method, tc.path, role, tc.wantAdmin)
 		}
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-User-ID", "u2")
-		req.Header.Set("X-User-Role", "customer")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u2", "customer"))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 customer 身份应 403", tc.method, tc.path)
 	}
@@ -236,6 +249,7 @@ func TestRoutes_RequireRoleMatrix_Cert(t *testing.T) {
 // TestRoutes_RequireRoleMatrix_UserSelf self 组仅本人端点：登录态可达（无角色门禁），缺身份 401。
 func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		CustomerSvc: &mockCustomerSvc{
 			updateUserNameFn: func(ctx context.Context, userID, newName string) (string, error) {
@@ -261,8 +275,7 @@ func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-User-ID", "u1")
-		req.Header.Set("X-User-Role", "customer")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", "customer"))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, tc.want, w.Code, "self 端点 %s %s 登录态应可达", tc.method, tc.path)
 		// 缺身份 → 401
@@ -278,6 +291,7 @@ func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 // 换绑仅 admin/senior_admin（U17 修订口径）。
 func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		CustomerSvc: &mockCustomerSvc{
 			listFn: func(ctx context.Context, q store.CustomerQuery, operatorID, operatorRole string) (*service.CustomerListResponse, error) {
@@ -300,15 +314,13 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 		for _, role := range []string{"sales", "admin", "senior_admin"} {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, nil)
-			req.Header.Set("X-User-ID", "u1")
-			req.Header.Set("X-User-Role", role)
+			req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 			r.ServeHTTP(w, req)
 			assert.Equalf(t, http.StatusOK, w.Code, "%s %s 以 %s 身份应可达", tc.method, tc.path, role)
 		}
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set("X-User-ID", "u1")
-		req.Header.Set("X-User-Role", "customer")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", "customer"))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 customer 身份应 403", tc.method, tc.path)
 	}
@@ -318,8 +330,7 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/customers/c1/sales", strings.NewReader(`{"sales_id":"s9"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-User-ID", "u1")
-		req.Header.Set("X-User-Role", role)
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, http.StatusNoContent, w.Code, "换绑以 %s 身份应可达", role)
 	}
@@ -327,8 +338,7 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/customers/c1/sales", strings.NewReader(`{"sales_id":"s9"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-User-ID", "u1")
-		req.Header.Set("X-User-Role", role)
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, http.StatusForbidden, w.Code, "换绑以 %s 身份应 403", role)
 	}
@@ -337,6 +347,7 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 // TestRoutes_RequireRoleMatrix_Staff 员工管理门禁：仅 senior_admin（AD63），admin/sales/customer 均 403。
 func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		StaffSvc: &mockStaffSvc{
 			listFn: func(ctx context.Context, q store.StaffQuery) (*service.StaffListResponse, error) {
@@ -371,8 +382,7 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-User-ID", "u1")
-		req.Header.Set("X-User-Role", "senior_admin")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", "senior_admin"))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, tc.want, w.Code, "%s %s 以 senior_admin 身份应 %d", tc.method, tc.path, tc.want)
 
@@ -380,8 +390,7 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-User-ID", "u1")
-			req.Header.Set("X-User-Role", role)
+			req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 			r.ServeHTTP(w, req)
 			assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 %s 身份应 403（仅 senior_admin）", tc.method, tc.path, role)
 		}
@@ -391,6 +400,7 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 // TestRoutes_RequireRoleMatrix_Supplier 供应商管理门禁：admin/senior_admin 可达，customer 403。
 func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
 		TracerProvider: trace.NewTracerProvider(),
 		SupplierSvc: &mockSupplierSvc{
 			listTagsFn: func(ctx context.Context, supplierID string) ([]model.SupplierTag, error) {
@@ -430,16 +440,14 @@ func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-User-ID", "u1")
-			req.Header.Set("X-User-Role", role)
+			req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 			r.ServeHTTP(w, req)
 			assert.Equalf(t, tc.want, w.Code, "%s %s 以 %s 身份应 %d", tc.method, tc.path, role, tc.want)
 		}
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-User-ID", "u1")
-		req.Header.Set("X-User-Role", "customer")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", "customer"))
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 customer 身份应 403", tc.method, tc.path)
 	}

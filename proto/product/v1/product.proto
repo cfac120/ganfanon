@@ -1,6 +1,8 @@
-// product.proto — product-svc gRPC 服务定义
+// product.proto — product-svc gRPC 服务定义（ST4：同一 proto 包内含两个 service）
 //
-// product-svc gRPC 供 order-svc 查产品/价格、Gateway Dashboard 聚合统计。
+// product-svc 一个进程承载两个模块（ST4 / §八）：
+//   - 产品模块：供 order-svc 查产品 / 价格、gateway Dashboard 聚合统计 —— service ProductService
+//   - 优惠券模块（§4.2）：模板与发放 / 核验核销 —— service CouponService（供 order-svc AND 门调用）
 
 syntax = "proto3";
 
@@ -81,4 +83,95 @@ service ProductService {
   rpc GetProductPrice(GetProductPriceRequest) returns (GetProductPriceResponse);
   // Dashboard 聚合统计（只读）
   rpc GetProductStats(GetProductStatsRequest) returns (GetProductStatsResponse);
+}
+
+// ============================================================================
+// 优惠券模块（§4.2；ST4：与产品模块同进程、同包 ceramic_trade.product.v1、同端口 :8082）
+// ============================================================================
+
+// CouponStatus — 优惠券实例状态
+// 实例级状态——发放时额度已从模板池扣过，实例不存在“额度耗尽”概念
+enum CouponStatus {
+  COUPON_STATUS_UNSPECIFIED = 0;
+  COUPON_STATUS_VALID = 1;    // 有效
+  COUPON_STATUS_EXPIRED = 2;  // 已过期
+  COUPON_STATUS_USED = 3;     // 已使用
+}
+
+// RedeemResult — 核销结果
+// 所有业务失败均通过 enum 表达，避免回退到 gRPC NotFound
+// gRPC 状态码返回 OK 但 result 字段区分业务失败——核销失败不是系统错误
+enum RedeemResult {
+  REDEEM_RESULT_UNSPECIFIED = 0;
+  REDEEM_RESULT_SUCCESS = 1;           // 核销成功
+  REDEEM_RESULT_ALREADY_USED = 2;      // 已使用
+  REDEEM_RESULT_EXPIRED = 3;           // 已过期
+  REDEEM_RESULT_MINIMUM_NOT_MET = 4;   // 未满最低消费
+  REDEEM_RESULT_REGION_MISMATCH = 5;   // 区域不匹配
+  REDEEM_RESULT_NOT_FOUND = 6;         // 优惠券不存在
+}
+
+// ValidateCouponRequest — 核验优惠券（只读，可重试 2 次）
+// order_amount 在 AND 门编排前已计算，优惠券模块不需要回查订单
+message ValidateCouponRequest {
+  string coupon_code = 1 [(buf.validate.field).string.min_len = 1];
+  common.v1.Money order_amount = 2 [(buf.validate.field).required = true];  // 订单金额（供百分比券计算实际抵扣额）
+  string region = 3;                 // 区域（检查区域限制）
+}
+
+// ValidateCouponResponse — 核验响应
+// message 为人可读的核验结果说明，caller 直接展示即可
+message ValidateCouponResponse {
+  bool valid = 1;
+  common.v1.Money discount_amount = 2;  // 折扣金额（valid=true 时有值）
+  CouponStatus status = 3;
+  string message = 4;                   // 如 "优惠券已过期" / "未满最低消费 ¥500.00"
+}
+
+// RedeemCouponRequest — 核销优惠券（非幂等写，不重试，超时 3s）
+message RedeemCouponRequest {
+  string coupon_code = 1 [(buf.validate.field).string.min_len = 1];
+  string order_id = 2 [(buf.validate.field).string.min_len = 1];
+  string user_id = 3 [(buf.validate.field).string.min_len = 1];
+  common.v1.Money order_amount = 4 [(buf.validate.field).required = true];  // 订单金额（供百分比券计算实际抵扣额）
+}
+
+// RedeemCouponResponse — 核销响应
+message RedeemCouponResponse {
+  RedeemResult result = 1;
+  string redeem_id = 2;  // 核销记录 ID（result=SUCCESS 时有值）
+}
+
+// RollbackCouponRequest — 回滚优惠券（order-svc Saga 补偿中调用）
+message RollbackCouponRequest {
+  string coupon_code = 1 [(buf.validate.field).string.min_len = 1];
+  string order_id = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// RollbackCouponResponse — 回滚响应
+message RollbackCouponResponse {
+  bool success = 1;
+}
+
+// QueryCouponOperationRequest — 超时后幂等查询核销结果
+message QueryCouponOperationRequest {
+  string order_id = 1 [(buf.validate.field).string.min_len = 1];  // 用 order_id 查询（区分“超时但已核销”与“超时且未核销”）
+}
+
+// QueryCouponOperationResponse — 查询响应
+message QueryCouponOperationResponse {
+  RedeemResult result = 1;
+  string redeem_id = 2;
+}
+
+// CouponService — 优惠券服务
+service CouponService {
+  // 核验优惠券（只读，可重试 2 次）
+  rpc ValidateCoupon(ValidateCouponRequest) returns (ValidateCouponResponse);
+  // 核销优惠券（非幂等写，不重试，超时 3s）
+  rpc RedeemCoupon(RedeemCouponRequest) returns (RedeemCouponResponse);
+  // 回滚优惠券（Saga 补偿，非幂等写，不重试）
+  rpc RollbackCoupon(RollbackCouponRequest) returns (RollbackCouponResponse);
+  // 超时后幂等查询核销结果（只读，可重试）
+  rpc QueryCouponOperation(QueryCouponOperationRequest) returns (QueryCouponOperationResponse);
 }

@@ -275,7 +275,7 @@ func TestRegister_OTPMissing(t *testing.T) {
 	assert.Nil(t, ms.created)
 }
 
-// TestRegister_InvalidRole 内部角色（admin/senior_admin/order_tracker/sales 等）→ 400：
+// TestRegister_InvalidRole 内部角色（admin/senior_admin/sales 等）→ 400：
 // 公开端点禁止自注册内部角色（提权防线）。
 func TestRegister_InvalidRole(t *testing.T) {
 	newObserverLogger(t)
@@ -283,7 +283,7 @@ func TestRegister_InvalidRole(t *testing.T) {
 	ms := &registerStore{}
 	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
 
-	for _, role := range []string{model.RoleAdmin, model.RoleSeniorAdmin, model.RoleOrderTracker, model.RoleSales} {
+	for _, role := range []string{model.RoleAdmin, model.RoleSeniorAdmin, model.RoleSales} {
 		t.Run(role, func(t *testing.T) {
 			req := validRegisterReq()
 			req.Role = role

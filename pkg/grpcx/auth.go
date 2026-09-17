@@ -29,7 +29,7 @@ const healthMethodPrefix = "/grpc.health.v1.Health/"
 //	server := grpc.NewServer(
 //	    grpc.ChainUnaryInterceptor(
 //	        recovery.UnaryServerInterceptor(),
-//	        grpcx.ServiceAuthInterceptor([]string{"user-svc", "contract-svc"}),
+//	        grpcx.ServiceAuthInterceptor([]string{"order-svc", "user-svc"}),
 //	    ),
 //	)
 func ServiceAuthInterceptor(allowedServices []string) grpc.UnaryServerInterceptor {

@@ -4,14 +4,11 @@ use (
 	./pkg
 	./proto
 	./services/ca-svc
-	./services/contract-svc
-	./services/coupon-svc
 	./services/gateway
 	./services/notify-svc
 	./services/order-svc
 	./services/payment-svc
 	./services/product-svc
-	./services/review-svc
 	./services/sourcing-svc
 	./services/user-svc
 )

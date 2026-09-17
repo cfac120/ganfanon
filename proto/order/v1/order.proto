@@ -13,12 +13,12 @@ import "common/v1/common.proto";
 import "buf/validate/validate.proto";
 
 // OrderExternalStatus — Dashboard 聚合用外部可见状态
-// 不暴露内部 12 状态细分（SOURCING/SOURCING_REVIEW 等）给其他服务
+// 不暴露内部 11 状态细分（SOURCING/SOURCING_REVIEW 等，v4.0：QC_CHECK 并入 IN_PRODUCTION）给其他服务
 // 内部映射：
 //   DRAFT → 不纳入统计
 //   PENDING → PENDING
 //   CONFIRMED/SOURCING/SOURCING_REVIEW/SUPPLIER_SELECTED → CONFIRMED
-//   IN_PRODUCTION/QC_CHECK/QC_PASSED → IN_PRODUCTION
+//   IN_PRODUCTION/QC_PASSED → IN_PRODUCTION
 //   SHIPPED → SHIPPED; COMPLETED → COMPLETED; CANCELLED → CANCELLED
 enum OrderExternalStatus {
   ORDER_EXTERNAL_STATUS_UNSPECIFIED = 0;

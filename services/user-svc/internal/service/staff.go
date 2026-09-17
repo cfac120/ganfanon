@@ -33,11 +33,10 @@ const (
 // staffRoles 5 内部员工角色白名单（创建/角色变更入口校验，
 // 禁止创建或变更为 customer/supplier）。
 var staffRoles = map[string]struct{}{
-	model.RoleSales:        {},
-	model.RoleOrderTracker: {},
-	model.RoleInspector:    {},
-	model.RoleAdmin:        {},
-	model.RoleSeniorAdmin:  {},
+	model.RoleSales:       {},
+	model.RoleInspector:   {},
+	model.RoleAdmin:       {},
+	model.RoleSeniorAdmin: {},
 }
 
 func validStaffRole(role string) bool {

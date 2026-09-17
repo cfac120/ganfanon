@@ -13,10 +13,19 @@ var RefreshTokenReuseTotal = prometheus.NewCounter(
 	},
 )
 
+// AuthRevocationCheckUnavailableTotal 统计 access token 吊销检查因 store 不可用而降级的次数
+// （M4 / GC37 校验侧；指标表登记口径：> 0 持续 5min → 告警）。
+var AuthRevocationCheckUnavailableTotal = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "auth_revocation_check_unavailable_total",
+	Help: "Total number of access-token revocation checks skipped because the revocation store was unavailable (M4: fallback to exp-only).",
+})
+
 func init() {
-	if err := prometheus.Register(RefreshTokenReuseTotal); err != nil {
-		if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
-			panic("jwtx: failed to register metric: " + err.Error())
+	for _, c := range []prometheus.Collector{RefreshTokenReuseTotal, AuthRevocationCheckUnavailableTotal} {
+		if err := prometheus.Register(c); err != nil {
+			if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
+				panic("jwtx: failed to register metric: " + err.Error())
+			}
 		}
 	}
 }

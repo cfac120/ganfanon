@@ -4,7 +4,7 @@ import "github.com/cfac120/ganfanon/pkg/locale"
 
 // 国家/区域/语言词汇的权威实现已上移 pkg/locale（跨服务单一事实源：
 // ISO 3166-1 国家码全集、9 区域、ISO 639-1 项目语言子集，见
-// docs/service-template.md §2）；本文件别名/转发保持本包调用方稳定，
+// 需求文档 §3.13 LO2 / LO4）；本文件别名/转发保持本包调用方稳定，
 // 各服务不应再维护私有副本（词汇漂移应编译期暴露）。
 
 // ValidCountry 校验国家码是否为 ISO 3166-1 alpha-2 白名单成员（全量 249 个）。

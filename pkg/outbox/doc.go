@@ -5,8 +5,8 @@
 //   - 发布端（Outbox Worker）—— 轮询 outbox 表、投递 Kafka、重试、死信。供 order-svc、
 //     product-svc、user-svc、sourcing-svc 共用。
 //   - 消费端（Inbox 幂等）—— processed_events 表去重 + 指数退避重试。供 order-svc、
-//     sourcing-svc、coupon-svc、review-svc 共用。消费端工具独立于 Worker，不发布 Outbox
-//     的服务（coupon-svc、review-svc）可单独引入。
+//     sourcing-svc、product-svc 共用。消费端工具独立于 Worker，仅需消费幂等而不发布
+//     Outbox 的服务（如 product-svc，OB8）可单独引入。
 //
 // notify-svc 使用 MongoDB，在自身 internal/ 中实现等效消费端幂等，不使用本包。
 //

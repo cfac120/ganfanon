@@ -65,7 +65,11 @@ func main() {
 	defer func() { _ = database.Close() }()
 
 	//6.
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr()})
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     cfg.Redis.Addr,
+		Password: cfg.Redis.Password,
+		Username: cfg.Redis.Username, // GC17 附表 B 的 ACL 账号名；为空 = default 账号
+	})
 	if _, err := rdb.Ping(ctx).Result(); err != nil {
 		_ = rdb.Close()
 		userLogger.Fatal(fmt.Sprintf("user-svc: redis ping: %s", err.Error()))
@@ -75,7 +79,7 @@ func main() {
 	//7. store + 出站 client
 	// 变量命名 userStore：不遮蔽 store 包名（tokenStore 构造需引用 store 包）
 	userStore := store.NewMySQLStore(database)
-	caConn, err := client.NewCAConn(svcCfg.CAAddress)
+	caConn, err := client.NewCAConn(svcCfg.CASvcAddr)
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: client.NewCAConn: %s", err.Error()))
 	}
@@ -107,6 +111,8 @@ func main() {
 		TracerProvider: traceProvider,
 		DB:             database,
 		RDB:            rdb,
+		JWTSecret:      cfg.JWT.Secret,
+		Revocation:     tokenStore,
 		AuthSvc:        authSvc,
 		RegisterSvc:    registerSvc,
 		OTPSvc:         otpSvc,

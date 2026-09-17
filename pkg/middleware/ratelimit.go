@@ -129,11 +129,14 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 			ipEntry.lastAccess.Store(m.cfg.now().Unix())
 			if !ipEntry.limiter.Allow() {
 				traceID := apperr.TraceIDFromCtx(ctx.Request.Context())
-				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), "", "rate_limit_exceeded", "ip:"+ip, "blocked")
+				// R560-1：审计三元组按 L18 / L19 / L20 登记口径——action=ratelimit_exceeded、
+				// result=quota_exceeded、resource="-"（无单一实体动作固定占位，不得写自由文本）
+				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), "", "ratelimit_exceeded", "-", "quota_exceeded")
+				// R560-3：429 文案属 E10 契约（FW10 直接展示），不携 IP / 角色等内部标识
 				ctx.Header("Retry-After", "1")
 				ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 					"code":     apperr.ErrRateLimitExceeded.Code,
-					"message":  fmt.Sprintf("rate limit exceeded (%s)", ip),
+					"message":  "操作过于频繁，请稍后再试",
 					"trace_id": traceID,
 				})
 				return
@@ -159,11 +162,13 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 		roleEntry.lastAccess.Store(m.cfg.now().Unix())
 		if !roleEntry.limiter.Allow() {
 			traceID := apperr.TraceIDFromCtx(ctx.Request.Context())
-			logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), userID, "rate_limit_exceeded", "role:"+role, "blocked")
+			// R560-1：同 IP 分支——三元组按 L18 / L19 / L20（resource 固定 "-"）
+			logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), userID, "ratelimit_exceeded", "-", "quota_exceeded")
+			// R560-3：同 IP 分支文案（E10 ⑥）
 			ctx.Header("Retry-After", "1")
 			ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"code":     apperr.ErrRateLimitExceeded.Code,
-				"message":  fmt.Sprintf("rate limit exceeded (%s)", role),
+				"message":  "操作过于频繁，请稍后再试",
 				"trace_id": traceID,
 			})
 			return
@@ -241,6 +246,12 @@ func WithRoleLimit(role string, rps, burst int) Option {
 		}
 		c.roleLimits[role] = roleLimit{rps, burst}
 	}
+}
+
+// WithRoleLimitRPS 配置指定角色的限流，burst 按 GW3d 默认取 rps × 2（2 秒突发窗口）。
+// 需要自定义 burst（如 Dashboard 并发场景）时改用 WithRoleLimit。
+func WithRoleLimitRPS(role string, rps int) Option {
+	return WithRoleLimit(role, rps, rps*2)
 }
 
 // getIPLimiter 获取/创建指定 IP 的限流器。使用 sync.Map.LoadOrStore 保证并发安全：

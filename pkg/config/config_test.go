@@ -107,18 +107,18 @@ func TestValidate_AllPresent(t *testing.T) {
 	t.Cleanup(func() { viper.Reset() })
 	viper.Set("mysql.host", "localhost")
 	viper.Set("mysql.port", 3306)
-	viper.Set("redis.host", "redis")
+	viper.Set("redis.addr", "redis:6379")
 
-	err := config.Validate([]string{"mysql.host", "mysql.port", "redis.host"})
+	err := config.Validate([]string{"mysql.host", "mysql.port", "redis.addr"})
 	require.NoError(t, err)
 }
 
 func TestValidate_MissingKey(t *testing.T) {
 	t.Cleanup(func() { viper.Reset() })
 	viper.Set("mysql.host", "localhost")
-	viper.Set("redis.host", "redis")
+	viper.Set("redis.addr", "redis:6379")
 
-	err := config.Validate([]string{"mysql.host", "mysql.port", "redis.host", "jwt.secret"})
+	err := config.Validate([]string{"mysql.host", "mysql.port", "redis.addr", "jwt.secret"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "mysql.port")
 	assert.Contains(t, err.Error(), "jwt.secret")
@@ -130,19 +130,16 @@ func TestUnmarshalBaseConfig(t *testing.T) {
 	viper.Set("mysql.port", 3306)
 	viper.Set("mysql.user", "root")
 	viper.Set("mysql.password", "secret")
-	viper.Set("redis.host", "redis")
-	viper.Set("redis.port", 6379)
+	viper.Set("redis.addr", "redis:6379")
+	viper.Set("redis.password", "redis-dev")
 	viper.Set("kafka.brokers", "kafka:9092")
 	viper.Set("jwt.secret", "jwt-secret-123")
 	viper.Set("s3.endpoint", "localhost:9000")
-	viper.Set("s3.access_key", "minioadmin")
-	viper.Set("s3.secret_key", "minioadmin")
+	viper.Set("s3.public_endpoint", "https://s3.example.com")
+	viper.Set("s3.region", "us-east-1")
+	viper.Set("s3.access_key", "rustfsadmin")
+	viper.Set("s3.secret_key", "rustfsadmin")
 	viper.Set("s3.bucket_prefix", "ceramic")
-	viper.Set("mongodb.host", "mongo")
-	viper.Set("mongodb.port", 27017)
-	viper.Set("mongodb.user", "notify")
-	viper.Set("mongodb.password", "notify-dev")
-	viper.Set("mongodb.database", "notify_db")
 	viper.Set("mongodb.uri", "mongodb://notify:notify-dev@mongo:27017/notify_db")
 
 	cfg, err := config.UnmarshalBaseConfig()
@@ -152,19 +149,16 @@ func TestUnmarshalBaseConfig(t *testing.T) {
 	assert.Equal(t, 3306, cfg.DB.Port)
 	assert.Equal(t, "root", cfg.DB.User)
 	assert.Equal(t, "secret", cfg.DB.Password)
-	assert.Equal(t, "redis", cfg.Redis.Host)
-	assert.Equal(t, 6379, cfg.Redis.Port)
+	assert.Equal(t, "redis:6379", cfg.Redis.Addr)
+	assert.Equal(t, "redis-dev", cfg.Redis.Password)
 	assert.Equal(t, "kafka:9092", cfg.Kafka.Brokers)
 	assert.Equal(t, "jwt-secret-123", cfg.JWT.Secret)
-	assert.Equal(t, "localhost:9000", cfg.MinIO.Endpoint)
-	assert.Equal(t, "minioadmin", cfg.MinIO.AccessKey)
-	assert.Equal(t, "minioadmin", cfg.MinIO.SecretKey)
-	assert.Equal(t, "ceramic", cfg.MinIO.BucketPrefix)
-	assert.Equal(t, "mongo", cfg.Mongo.Host)
-	assert.Equal(t, 27017, cfg.Mongo.Port)
-	assert.Equal(t, "notify", cfg.Mongo.User)
-	assert.Equal(t, "notify-dev", cfg.Mongo.Password)
-	assert.Equal(t, "notify_db", cfg.Mongo.Database)
+	assert.Equal(t, "localhost:9000", cfg.S3.Endpoint)
+	assert.Equal(t, "https://s3.example.com", cfg.S3.PublicEndpoint)
+	assert.Equal(t, "us-east-1", cfg.S3.Region)
+	assert.Equal(t, "rustfsadmin", cfg.S3.AccessKey)
+	assert.Equal(t, "rustfsadmin", cfg.S3.SecretKey)
+	assert.Equal(t, "ceramic", cfg.S3.BucketPrefix)
 	assert.Equal(t, "mongodb://notify:notify-dev@mongo:27017/notify_db", cfg.Mongo.URI)
 }
 
@@ -179,10 +173,10 @@ func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
 
 	t.Setenv("MYSQL_HOST", "mysql-svc")
 	t.Setenv("MYSQL_PORT", "3306")
-	t.Setenv("REDIS_HOST", "redis-svc")
+	t.Setenv("REDIS_ADDR", "redis-svc:6379")
 	t.Setenv("KAFKA_BROKERS", "kafka-svc:9092")
 	t.Setenv("JWT_SECRET", "k8s-secret")
-	t.Setenv("S3_ENDPOINT", "minio-svc:9000")
+	t.Setenv("S3_ENDPOINT", "rustfs-svc:9000")
 	t.Setenv("MONGO_URI", "mongodb://notify:notify-dev@mongo-svc:27017/notify_db")
 
 	missPath := filepath.Join(dir, "missing", ".env")
@@ -195,9 +189,9 @@ func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
 
 	// 嵌套 key（必须 BindEnv 才能解析 —— 这是修复点）
 	assert.Equal(t, "mysql-svc", viper.GetString("mysql.host"))
-	assert.Equal(t, "redis-svc", viper.GetString("redis.host"))
+	assert.Equal(t, "redis-svc:6379", viper.GetString("redis.addr"))
 	assert.Equal(t, "kafka-svc:9092", viper.GetString("kafka.brokers"))
-	assert.Equal(t, "minio-svc:9000", viper.GetString("s3.endpoint"))
+	assert.Equal(t, "rustfs-svc:9000", viper.GetString("s3.endpoint"))
 	assert.Equal(t, "mongodb://notify:notify-dev@mongo-svc:27017/notify_db", viper.GetString("mongodb.uri"))
 
 	// Unmarshal 也能正确解析
@@ -216,7 +210,9 @@ func TestUnmarshalBaseConfig_S3EnvVars(t *testing.T) {
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 
-	t.Setenv("S3_ENDPOINT", "minio:9000")
+	t.Setenv("S3_ENDPOINT", "rustfs:9000")
+	t.Setenv("S3_PUBLIC_ENDPOINT", "https://s3.example.com")
+	t.Setenv("S3_REGION", "us-east-1")
 	t.Setenv("S3_ACCESS_KEY", "ak")
 	t.Setenv("S3_SECRET_KEY", "sk")
 	t.Setenv("S3_BUCKET_PREFIX", "ceramic")
@@ -226,8 +222,10 @@ func TestUnmarshalBaseConfig_S3EnvVars(t *testing.T) {
 	require.NoError(t, err)
 
 	// BindEnv + Replacer 协同：S3_BUCKET_PREFIX → s3.bucket_prefix
-	assert.Equal(t, "minio:9000", viper.GetString("s3.endpoint"))
+	assert.Equal(t, "rustfs:9000", viper.GetString("s3.endpoint"))
 	assert.Equal(t, "ak", viper.GetString("s3.access_key"))
 	assert.Equal(t, "sk", viper.GetString("s3.secret_key"))
 	assert.Equal(t, "ceramic", viper.GetString("s3.bucket_prefix"))
+	assert.Equal(t, "https://s3.example.com", viper.GetString("s3.public_endpoint"))
+	assert.Equal(t, "us-east-1", viper.GetString("s3.region"))
 }

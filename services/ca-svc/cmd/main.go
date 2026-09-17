@@ -72,7 +72,11 @@ func main() {
 
 	//6. Redis — CRL Set 缓存（SADD/SISMEMBER）。仅 ca:crl 一个 key（GC17 前缀规则），
 	//   不设 TTL（CRL 是持久集合，不应过期）。
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr()})
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     cfg.Redis.Addr,
+		Password: cfg.Redis.Password,
+		Username: cfg.Redis.Username, // GC17 附表 B 的 ACL 账号名；为空 = default 账号
+	})
 	if _, err := rdb.Ping(ctx).Result(); err != nil {
 		_ = rdb.Close()
 		CALogger.Fatal(fmt.Sprintf("ca-svc: redis ping: %s", err.Error()))
@@ -104,12 +108,12 @@ func main() {
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.ChainUnaryInterceptor(
 			recovery.UnaryServerInterceptor(),
-			grpcx.ServiceAuthInterceptor([]string{"user-svc", "contract-svc"}),
+			grpcx.ServiceAuthInterceptor([]string{"order-svc", "user-svc"}),
 			validateInterceptor.UnaryServerInterceptor(validator),
 		),
 	)
 
-	ca.RegisterCAServiceServer(server, certificate.NewService(store, cache, rootCert, rootKey))
+	ca.RegisterCertificateServiceServer(server, certificate.NewService(store, cache, rootCert, rootKey))
 
 	// gRPC Health Checking Protocol — K8s gRPC 健康探针（liveness + readiness 共用）。
 	// 仅 MySQL 为硬依赖：CA5 允许 Redis 故障时降级为纯 MySQL status 检查继续服务，
