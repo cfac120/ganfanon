@@ -7,10 +7,13 @@ on:
     branches: [main, develop]
 
 env:
-  # proto 工具链版本与 Makefile `make tools` / 本地开发保持一致（勿用 latest，保证可复现）
+  # proto 工具链版本集中固定于本段（与本地开发保持一致；勿用 latest，保证可复现）
   BUF_VERSION: v1.71.0
   PROTOC_GEN_GO_VERSION: v1.36.11
   PROTOC_GEN_GO_GRPC_VERSION: v1.5.1
+  # 迁移 CLI（G1b：integration-test 必须真正执行迁移，不能空跑）与 Helm（配置门禁）版本
+  MIGRATE_VERSION: v4.20.1
+  HELM_VERSION: v3.16.4
 
 jobs:
   # ==================== 单元测试（CI2：go test -race） ====================
@@ -47,11 +50,11 @@ jobs:
               continue
             fi
             echo "Testing $name..."
-            (cd "$svc" && go test ./... -race -count=1)
+            (cd "$svc" && go test ./... -race -cover -count=1)
           done
 
       - name: Run tests (shared packages)
-        run: go test ./pkg/... -race -count=1
+        run: go test ./pkg/... -race -cover -count=1
 
   # ==================== 静态检查（CI2：golangci-lint） ====================
   lint:
@@ -76,10 +79,13 @@ jobs:
         run: cd proto && buf generate
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v7
+        # action v8 = golangci-lint v2 的官方配套（v7 仅声明支持 v1.x）
+        uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
-          args: --timeout=5m ./pkg/... ./proto/... ./services/ca-svc/... ./services/contract-svc/... ./services/coupon-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/review-svc/... ./services/sourcing-svc/... ./services/user-svc/...
+          # 逐服务显式路径：./services/... 通配不匹配 go.work（历史提交 5389c53 的修复结论，
+          # 勿改回通配）；新增服务须同步本列表（与 Makefile lint 同步维护）
+          args: --timeout=5m ./pkg/... ./proto/... ./services/ca-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/sourcing-svc/... ./services/user-svc/...
 
   # ==================== Proto 规范检查（P1：buf lint + breaking） ====================
   proto-check:
@@ -102,13 +108,104 @@ jobs:
         run: cd proto && buf lint
 
       - name: buf breaking (allow-failure — proto 仍在快速迭代)
+        # TODO(proto 稳定后收紧)：合同模块 gRPC 方法（ContractRender / SubmitSignature /
+        # VoidContract / GetContractStatus）写入 proto 并冻结后，移除 continue-on-error，
+        # 使 breaking 成为强制契约门（GC50）
         continue-on-error: true
         run: cd proto && buf breaking --against '../.git#branch=main'
+
+  # ==================== 配置门禁（CI2：helm / compose / 迁移副本 / 文档） ====================
+  config-check:
+    name: Config Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          # 注意：with 上下文不做 shell 环境变量展开（裸 ${VAR} 是字面量），必须用 GH 表达式
+          version: ${{ env.HELM_VERSION }}
+
+      # 两份 compose 必须可解析（.env 由 .env.example 提供，与本地 make setup 同源）
+      - name: Compose config
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.infra.yml config -q
+          docker compose config -q
+
+      - name: Helm lint & template（dev / staging / prod）
+        run: |
+          set -e
+          helm lint helm/ceramic-trade -f helm/ceramic-trade/values-dev.yaml
+          for v in dev staging prod; do
+            helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml > /dev/null
+            echo "  helm template $v OK"
+          done
+
+      # 回归门（INF5）：非 dev 不得以 xpack.security.enabled=false 部署集群内 ES
+      - name: Hard gate regression（非 dev 集群内 ES 必须渲染失败）
+        run: |
+          if helm template ceramic helm/ceramic-trade \
+               -f helm/ceramic-trade/values-staging.yaml \
+               --set infra.elasticsearch.enabled=true > /dev/null 2>&1; then
+            echo "ERROR: 该组合必须渲染失败（INF5 硬门失效）" >&2
+            exit 1
+          fi
+          echo "  硬门生效 OK"
+
+      # 回归门（GC43「生产必须显式列表」）：非 dev 空 CORS_ORIGINS 必须渲染失败（configmap.yaml 硬门）
+      - name: Hard gate regression（非 dev CORS 白名单必须显式）
+        run: |
+          if helm template ceramic helm/ceramic-trade \
+               -f helm/ceramic-trade/values-staging.yaml \
+               --set global.config.corsOrigins="" > /dev/null 2>&1; then
+            echo "ERROR: 非 dev 空 CORS_ORIGINS 必须渲染失败（CORS 硬门失效）" >&2
+            exit 1
+          fi
+          echo "  CORS 硬门生效 OK"
+
+      # 回归门（M6：GC43/GC55 必填密钥硬门）：非 dev 空值 / 默认 JWT 值必须渲染失败（secrets.yaml）
+      - name: Hard gate regression（非 dev 必填密钥：JWT / SSR_COOKIE_KEY / CA_MASTER_KEY / PAYMENT_HMAC_KEY）
+        run: |
+          for override in \
+            "global.jwt.secret=change-me-in-production" \
+            "services.gateway.ssrCookieKey=" \
+            "services.ca-svc.masterKey=" \
+            "services.payment-svc.hmacKey="; do
+            if helm template ceramic helm/ceramic-trade \
+                 -f helm/ceramic-trade/values-staging.yaml \
+                 --set "$override" > /dev/null 2>&1; then
+              echo "ERROR: 必填密钥硬门失效 —— --set $override 应渲染失败（secrets.yaml M6）" >&2
+              exit 1
+            fi
+          done
+          echo "  必填密钥硬门生效 OK"
+
+      # 迁移 SQL 单一事实源 = services/<svc>/migrations/；chart 内副本必须与之一致
+      # （用 git status 而非 git diff：未跟踪的新副本同样属于漂移，git diff 看不见）
+      - name: Migrations 副本漂移检查
+        run: |
+          make helm-sync-migrations
+          if [ -n "$(git status --porcelain -- helm/ceramic-trade/migrations)" ]; then
+            echo "ERROR: chart 内迁移副本与 services/<svc>/migrations 不一致（请提交 make helm-sync-migrations 的结果）" >&2
+            git status --short -- helm/ceramic-trade/migrations >&2
+            exit 1
+          fi
+          echo "  迁移副本无漂移 OK"
+
+      - name: doclint（需求文档机械检查）
+        run: python3 scripts/review/doclint.py --out /tmp/doclint.md
 
   # ==================== Docker 镜像构建与推送（CI3：GHCR） ====================
   docker-build:
     name: Build & Push Images
     runs-on: ubuntu-latest
+    # CI2 顺序「配置门禁 → 集成测试 → docker build → push GHCR」：push 有外部副作用（镜像供 CD 消费），
+    # 必须等全部检查与集成测试通过；PR 阶段本 job 不触发（CI3 的 E2E 在 PR 阶段把守合并）
+    needs: [unit-test, lint, proto-check, config-check, integration-test]
     # 仅推送到 main 分支时执行
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
@@ -124,10 +221,7 @@ jobs:
           - sourcing-svc
           - payment-svc
           - ca-svc
-          - coupon-svc
-          - contract-svc
           - notify-svc
-          - review-svc
     steps:
       - uses: actions/checkout@v4
 
@@ -201,6 +295,10 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
 
+      # 迁移工具：make migrate-up 依赖 migrate CLI（G1b 修复点之一）
+      - name: Install golang-migrate CLI
+        run: go install -tags 'mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@${MIGRATE_VERSION}
+
       - name: Generate proto code
         run: cd proto && buf generate
 
@@ -212,15 +310,37 @@ jobs:
 
       - name: Wait for MySQL
         run: |
-          for i in {1..30}; do
+          # 循环耗尽必须红灯：假等待会把失败推迟到 migrate-up（其重试窗口更小，且报因更难定位）
+          for i in {1..60}; do
             if docker compose -f docker-compose.infra.yml exec -T mysql mysqladmin ping -h localhost --silent; then
-              break
+              echo "MySQL is up"
+              exit 0
             fi
             sleep 2
           done
+          echo "ERROR: MySQL 在 120s 内未就绪" >&2
+          docker compose -f docker-compose.infra.yml logs --tail 30 mysql >&2 || true
+          exit 1
 
+      # G1b：MIGRATE_REQUIRE_DSN=1 —— "有迁移 SQL 但缺 DSN"视为失败，杜绝本步骤空跑
       - name: Run migrations
+        env:
+          MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
+
+      # G1b：断言迁移确实落库（user-svc 5 个 / ca-svc 2 个 up 迁移）
+      - name: Verify migrations applied
+        run: |
+          set -euo pipefail
+          set -a; . ./.env; set +a
+          q() { docker compose -f docker-compose.infra.yml exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -Nse "$1"; }
+          check() {
+            v="$(q "SELECT version FROM $1.schema_migrations LIMIT 1")"
+            echo "$1.schema_migrations.version = ${v:-<空>}（期望 ≥ $2）"
+            [ -n "$v" ] && [ "$v" -ge "$2" ]
+          }
+          check user_db 5
+          check ca_db 2
 
       - name: Run integration tests (services)
         run: |
@@ -244,7 +364,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     steps:
-      # # - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       # e2e/ 目录尚无测试时整体跳过，避免门禁长期红灯（审查 P0#5）
       - name: Check e2e tests exist
@@ -270,18 +390,39 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
 
+      - name: Install golang-migrate CLI
+        if: steps.check.outputs.exists == 'true'
+        run: go install -tags 'mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@${MIGRATE_VERSION}
+
       - name: Generate proto code
         if: steps.check.outputs.exists == 'true'
         run: cd proto && buf generate
 
+      # .env 由 .env.example 提供，与本地 make setup 同源（compose 含多个无默认值的必填变量）
+      - name: Create .env from template
+        if: steps.check.outputs.exists == 'true'
+        run: cp .env.example .env
+
       - name: Start full stack
         if: steps.check.outputs.exists == 'true'
         run: |
+          # 骨架期 cmd/ 无 Go 代码的服务 Dockerfile 构建必失败——只启动有代码的业务服务
+          # （与 docker-build job 的 has_code 跳过同款；全服务落地后可简化为全量 up）
+          svc_list=""
+          for svc in gateway user-svc product-svc order-svc sourcing-svc payment-svc ca-svc notify-svc; do
+            if find "services/$svc/cmd" -name '*.go' -print -quit 2>/dev/null | grep -q .; then
+              svc_list="$svc_list $svc"
+            else
+              echo "Skipping $svc (no Go code in cmd/ yet)"
+            fi
+          done
           make dev-up
-          docker compose up -d --build
+          docker compose up -d --build $svc_list
 
       - name: Run migrations
         if: steps.check.outputs.exists == 'true'
+        env:
+          MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
 
       - name: Run e2e tests
