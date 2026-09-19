@@ -80,7 +80,7 @@ func TestChainUnaryClient_Order(t *testing.T) {
 
 func TestChainUnaryClient_Integration(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	svc := "test"

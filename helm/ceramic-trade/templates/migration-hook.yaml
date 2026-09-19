@@ -204,6 +204,12 @@ spec:
           imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
           command: ["user-svc-seedadmin"]
           env:
+            # pkg/logger MustNewFromEnv 必填：GC43-A 的 SERVICE_NAME 由 deployments.yaml 逐服务注入，
+            # 本 Job 不在其覆盖范围内（configmap 不含该键）——缺失会让 seedadmin 启动即 panic，
+            # helm hook 判定失败并阻断部署（U18/DP3 依赖退出码）。
+            - name: SERVICE_NAME
+              value: "user-svc"
+            # L7：production 落点 = stdout → 引导日志直接进 kubectl logs，无需日志卷与 LOG_MODE 覆盖
             # GC41：本 Job 固定跑 user-svc 的 seedadmin 二进制 → 账号固定 user_svc（密码来自共享 Secret）
             - name: MYSQL_USER
               value: "user_svc"

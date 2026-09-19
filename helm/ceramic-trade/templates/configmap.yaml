@@ -55,12 +55,10 @@ data:
   SMTP_HOST: "{{ .Values.global.smtp.host }}"
   SMTP_PORT: "{{ .Values.global.smtp.port }}"
   SMTP_FROM: "{{ .Values.global.smtp.from }}"
-  # Logger — 共享基线；SERVICE_NAME 和 LOG_LEVEL 由 deployments.yaml 逐服务注入
+  # Logger — 共享基线；SERVICE_NAME 和 LOG_LEVEL 由 deployments.yaml 逐服务注入。
+  # L7：K8s 侧 production 落点 = JSON 单流 stdout（kubelet 落 /var/log/pods，Filebeat 采集容器日志），
+  # 不再写应用日志文件 → LOG_DIR / LOG_MAX_*(/LOG_AUDIT_*) 是本地开发（compose）专用键，集群不注入。
   LOG_MODE: "{{ .Values.global.logging.mode }}"
-  LOG_DIR: "{{ .Values.global.logging.dir }}"
-  LOG_MAX_SIZE_MB: "{{ .Values.global.logging.maxSizeMB }}"
-  LOG_MAX_BACKUPS: "{{ .Values.global.logging.maxBackups }}"
-  LOG_MAX_AGE_DAYS: "{{ .Values.global.logging.maxAgeDays }}"
   # GC53：优雅停机排空上限（全部 8 服务；R500-1）
   SHUTDOWN_GRACE: "{{ .Values.global.shutdownGrace }}"
 

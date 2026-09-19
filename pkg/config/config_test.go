@@ -16,7 +16,7 @@ func TestLoad_ReadsEnvFile(t *testing.T) {
 	dir := t.TempDir()
 
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -39,7 +39,7 @@ func TestLoad_EnvVarOverride(t *testing.T) {
 	dir := t.TempDir()
 
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -64,7 +64,7 @@ func TestLoad_AutomaticEnv(t *testing.T) {
 	dir := t.TempDir()
 
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -89,7 +89,7 @@ func TestLoad_ParseErrorFails(t *testing.T) {
 	dir := t.TempDir()
 
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -167,7 +167,7 @@ func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
 	dir := t.TempDir()
 
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -206,7 +206,7 @@ func TestUnmarshalBaseConfig_S3EnvVars(t *testing.T) {
 	dir := t.TempDir()
 
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 	t.Cleanup(func() { viper.Reset() })
 

@@ -33,6 +33,7 @@ func TestMain(m *testing.M) {
 	// 初始化全局 logger 单例，否则 handler 内 LFromContext 触发 panic。
 	// MustNew 失败会 panic —— 启动阶段合理的 fail-fast。
 	cleanup := logger.MustNew(
+		logger.WithMode("development"),
 		logger.WithServiceName("ca-svc-test"),
 		logger.WithLogDir("./logs/ca-svc-test"),
 	)
@@ -738,9 +739,11 @@ func initAuditLogger(t *testing.T, serviceName string) (cleanup func(), logDir s
 	logger.Reset()
 	dir := t.TempDir()
 	_ = os.Setenv("LOG_DIR", dir)
+	_ = os.Setenv("LOG_MODE", "development")
 	_ = os.Setenv("SERVICE_NAME", serviceName)
 	t.Cleanup(func() {
 		_ = os.Unsetenv("LOG_DIR")
+		_ = os.Unsetenv("LOG_MODE")
 		_ = os.Unsetenv("SERVICE_NAME")
 	})
 	c, _ := logger.NewFromEnv()

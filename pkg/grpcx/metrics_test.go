@@ -18,7 +18,7 @@ import (
 
 func TestMetrics_CBStateGaugeOnTransition(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	svc := "payment"
@@ -64,7 +64,7 @@ func TestMetrics_CBStateGaugeOnTransition(t *testing.T) {
 }
 func TestMetrics_RetryAttemptsCounter(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	invoker := func(ctx context.Context,

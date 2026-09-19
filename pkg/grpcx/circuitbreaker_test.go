@@ -20,7 +20,7 @@ import (
 // 验证：3 次 RecordFailure 后第 4 次 Allow 返回 false。
 func TestCircuitBreaker_ClosedToOpen(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 
@@ -37,7 +37,7 @@ func TestCircuitBreaker_ClosedToOpen(t *testing.T) {
 // 验证：Open 超时后第一个 Allow 返回 true（探测），第二个返回 false（单探测闸门）。
 func TestCircuitBreaker_OpenToHalfOpen(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	for range 3 {
@@ -58,7 +58,7 @@ func TestCircuitBreaker_OpenToHalfOpen(t *testing.T) {
 // 验证：HalfOpen 下 RecordSuccess 后 Allow 持续放行 + 重新需要累积阈值才能 Open。
 func TestCircuitBreaker_HalfOpenToClosed(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	for range 3 {
@@ -88,7 +88,7 @@ func TestCircuitBreaker_HalfOpenToClosed(t *testing.T) {
 // 验证：HalfOpen 下 RecordFailure 后 Allow 立即返回 false，冷却期内持续拒绝。
 func TestCircuitBreaker_HalfOpenToOpen(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	for range 3 {
@@ -111,7 +111,7 @@ func TestCircuitBreaker_HalfOpenToOpen(t *testing.T) {
 // 验证：主 goroutine 拿到探测后，并发 goroutine 的 Allow 返回 false。
 func TestCircuitBreaker_HalfOpenOnlyOneProbe(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	for range 3 {
@@ -135,7 +135,7 @@ func TestCircuitBreaker_HalfOpenOnlyOneProbe(t *testing.T) {
 // 验证：Open 下调 Reset 后 Allow 立即返回 true，且需重新累积阈值才再次 Open。
 func TestCircuitBreaker_Reset(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	for range 3 {
@@ -169,7 +169,7 @@ func TestErrCircuitOpen_IsSentinel(t *testing.T) {
 // 与 ④ 的区别：④ 验证"立即回 Open"，⑧ 验证"可以再次进入 HalfOpen"。
 func TestCircuitBreaker_HalfOpenProbeFailure(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	for range 3 {
@@ -191,7 +191,7 @@ func TestCircuitBreaker_HalfOpenProbeFailure(t *testing.T) {
 // go test -race 检测 data race。
 func TestCircuitBreaker_Concurrent(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	var wg sync.WaitGroup
@@ -213,7 +213,7 @@ func TestCircuitBreaker_Concurrent(t *testing.T) {
 // 步骤遗漏了该方法的独立测试。
 func TestCircuitBreaker_RecordNonTransientFailure(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 
@@ -275,7 +275,7 @@ func TestCircuitBreakerInterceptor_NilCB(t *testing.T) {
 // ⑪ Per-service isolation：不同 service 的 CB 实例完全独立，互不影响。
 func TestCB_PerServiceIsolation(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cbPayment := grpcx.NewCircuitBreaker("payment-svc", 3, 100*time.Millisecond)
 	cbProduct := grpcx.NewCircuitBreaker("product-svc", 3, 100*time.Millisecond)
@@ -294,7 +294,7 @@ func TestCB_PerServiceIsolation(t *testing.T) {
 // ⑫ State change logging：状态变更日志调用不 panic，且含 service 标识。
 func TestCB_StateChangeLogs(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("inventory-svc", 3, 100*time.Millisecond)
 
@@ -326,7 +326,7 @@ func TestCB_StateChangeLogs(t *testing.T) {
 
 func TestCBInterceptor_RecordsTransient(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 4, 100*time.Millisecond)
 	interceptor := grpcx.CircuitBreakerInterceptor(cb)
@@ -377,7 +377,7 @@ func TestCBInterceptor_RecordsTransient(t *testing.T) {
 
 func TestCBInterceptor_IgnoresCallerError(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 3, 100*time.Millisecond)
 	interceptor := grpcx.CircuitBreakerInterceptor(cb)
@@ -419,7 +419,7 @@ func TestCBInterceptor_IgnoresCallerError(t *testing.T) {
 
 func TestCBInterceptor_OpenCircuit(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 1, 100*time.Millisecond)
 	cb.RecordFailure()
@@ -439,7 +439,7 @@ func TestCBInterceptor_OpenCircuit(t *testing.T) {
 
 func TestCBInterceptor_NoCBPropagation(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 	cb := grpcx.NewCircuitBreaker("test", 1, 100*time.Millisecond)
 	interceptor := grpcx.CircuitBreakerInterceptor(cb)

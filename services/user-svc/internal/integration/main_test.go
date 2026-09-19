@@ -51,6 +51,7 @@ import (
 // TestMain 初始化全局 logger 单例，否则 service 层 LFromContext 触发 panic。
 func TestMain(m *testing.M) {
 	cleanup := logger.MustNew(
+		logger.WithMode("development"),
 		logger.WithServiceName("user-svc-it"),
 		logger.WithLogDir("./logs/user-svc-it"),
 	)

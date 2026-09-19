@@ -1,7 +1,8 @@
 # infra-observability.yaml — 可观测性基础设施（Jaeger / Prometheus / Grafana / Filebeat）
 # 3 Deployment（Jaeger/Prometheus/Grafana）+ 1 DaemonSet（Filebeat）
-# Filebeat 使用 DaemonSet 而非 Deployment：每节点运行一个实例，通过 hostPath 挂载
-# /var/log/ceramic 收集该节点上所有 Pod 的日志，避免日志跨节点传输和丢失
+# Filebeat 使用 DaemonSet 而非 Deployment：每节点运行一个实例，通过 hostPath 只读挂载
+# /var/log/pods（+ /var/log/containers 符号链接目录）采集该节点上所有容器的 stdout/stderr
+# 日志（L7），避免日志跨节点传输和丢失
 # ============================================================
 
 {{- if .Values.infra.jaeger.enabled }}
@@ -277,6 +278,9 @@ spec:
       labels:
         app.kubernetes.io/component: filebeat
     spec:
+      # INF7 / L7：采集容器 stdout/stderr 日志（kubelet 落 /var/log/pods），
+      # pod 元数据富化需读 API → 使用专属 ServiceAccount（ClusterRole 见本节末尾）
+      serviceAccountName: {{ .Release.Name }}-filebeat
       containers:
         - name: filebeat
           image: {{ .Values.infra.filebeat.image }}
@@ -289,8 +293,13 @@ spec:
                   key: ES_WRITER_API_KEY
                   optional: true
           volumeMounts:
-            - name: logs
-              mountPath: /var/log/ceramic
+            # /var/log/containers 是 /var/log/pods 的符号链接目录（文件名含 64 位容器 ID，
+            # add_kubernetes_metadata 的默认 logs_path matcher 需要它）；两个目录都需挂载
+            - name: containers
+              mountPath: /var/log/containers
+              readOnly: true
+            - name: pods
+              mountPath: /var/log/pods
               readOnly: true
             - name: config
               mountPath: /usr/share/filebeat/filebeat.yml
@@ -311,9 +320,13 @@ spec:
             timeout: 10s
             failureThreshold: 5
       volumes:
-        - name: logs
+        - name: containers
           hostPath:
-            path: /var/log/ceramic
+            path: /var/log/containers
+            type: DirectoryOrCreate
+        - name: pods
+          hostPath:
+            path: /var/log/pods
             type: DirectoryOrCreate
         - name: config
           configMap:
@@ -325,8 +338,9 @@ spec:
             secretName: {{ .Values.global.elasticsearch.tls.caSecretName }}
         {{- end }}
 ---
-# Filebeat K8s 版配置：采集各服务写入节点 hostPath 的 JSON 日志，输出到集群内 ES
-# （compose 版见 configs/filebeat.yml）
+# Filebeat K8s 版配置：采集容器 stdout/stderr 日志（kubelet 落 /var/log/pods，L7），输出到集群内 ES。
+# compose 版（configs/filebeat.yml）走「应用 JSON 文件」输入；两版 input 段不同，
+# 但分流判据（msg）、索引路由与脱敏 processors 必须一致（INF8）。
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -337,11 +351,18 @@ data:
   filebeat.yml: |
     filebeat.inputs:
       - type: filestream
-        id: ceramic-json-logs
+        id: ceramic-container-logs
         enabled: true
+        # 容器日志以符号链接暴露在 /var/log/containers/ 下，需开启 symlinks
+        prospector.scanner.symlinks: true
         paths:
-          - /var/log/ceramic/*.json
+          - /var/log/containers/*.log
         parsers:
+          # container parser：先剥 CRI 前缀（时间戳 / stream / F|P 标记）并重组 partial lines，
+          # 再交给 ndjson 解析应用写出的 JSON 行（parser 顺序 = 解析顺序）
+          - container:
+              format: cri
+              stream: all
           - ndjson:
               target: ""
               overwrite_keys: true
@@ -349,6 +370,9 @@ data:
 
     processors:
       - add_host_metadata: ~
+      - add_kubernetes_metadata:
+          # pod 元数据（pod_name / namespace / labels）；use_kubeadm=false 免读 kube-system configmap
+          use_kubeadm: false
       # 日志脱敏（N2 ②）：/ws/chat?token=<JWT> 握手 URL 必须剥离 query string 后入 ES（§6.1 / §13.8）
       - if:
           contains:
@@ -400,4 +424,41 @@ data:
 
     logging.level: info
     logging.to_stderr: true
+---
+# Filebeat 读 pod 元数据所需的最小 RBAC（add_kubernetes_metadata）
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-filebeat
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-filebeat
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "namespaces", "nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-filebeat
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-filebeat
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-filebeat
+    namespace: {{ .Release.Namespace }}
 {{- end }}

@@ -14,7 +14,7 @@ import (
 
 func TestNewMySQL_PingFailure(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	_, err := db.NewMySQL("root:bad@tcp(127.0.0.1:13306)/testdb?parseTime=true")
@@ -29,7 +29,7 @@ func TestNewMySQL_PingFailure(t *testing.T) {
 func TestNewMySQL_PingFailureLogsError(t *testing.T) {
 	logDir := t.TempDir()
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(logDir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(logDir))
 
 	_, err := db.NewMySQL("root:hunter2@tcp(127.0.0.1:13306)/testdb?parseTime=true")
 	if err == nil {

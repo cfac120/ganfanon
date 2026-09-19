@@ -104,12 +104,10 @@ global:
     # pkg/otelx 用 OTLP/HTTP，端点须为 Jaeger 的 4318（4317 是 gRPC 端点，不可用）
     endpoint: "{{ .Release.Name }}-jaeger:4318"
 
+  # L7：K8s 侧 logger 落点 = JSON stdout（容器日志 → kubelet /var/log/pods → Filebeat）；
+  # 文件落点（dir/maxSizeMB/maxBackups/maxAgeDays 及 LOG_AUDIT_*）仅本地 compose 开发用。
   logging:
-    mode: production               # development=console+file / production=file only
-    dir: /var/log/ceramic          # log file directory
-    maxSizeMB: 100                 # lumberjack max file size
-    maxBackups: 10                 # old log files to keep
-    maxAgeDays: 30                 # retention days
+    mode: production               # development=console+JSON 文件 / production=JSON 单流 stdout
 
   # Gin 运行模式（GC43-A：仅 6 个 REST 服务注入；集群 release，本地 compose 为 debug）
   ginMode: release

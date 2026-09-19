@@ -72,7 +72,7 @@ func (t *TestTokenStore) RevokeAll(_ context.Context, userID string) error {
 // 不签发新 token（避免安全漏洞：旧 token 仍可继续 rotation）。
 func TestRotateRefreshToken_MarkUsedError(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -95,7 +95,7 @@ func TestRotateRefreshToken_MarkUsedError(t *testing.T) {
 // TestRotateRefreshToken_RevokeAllError 验证 D-5：异常处理路径中 RevokeAll 失败时返回 error。
 func TestRotateRefreshToken_RevokeAllError(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)
@@ -120,7 +120,7 @@ func TestRotateRefreshToken_RevokeAllError(t *testing.T) {
 // 不递增 refresh_token_reuse_total、不喂异常检测器（避免 Redis 故障误伤正常用户）。
 func TestRotateRefreshToken_StoreUnavailableFailClosed(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -177,7 +177,7 @@ func TestRotateRefreshToken_HappyPath(t *testing.T) {
 
 func TestRotateRefreshToken_TokenAlreadyUsed(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -202,7 +202,7 @@ func TestRotateRefreshToken_TokenAlreadyUsed(t *testing.T) {
 
 func TestRotateRefreshToken_ReuseIncrementsCounter(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -224,7 +224,7 @@ func TestRotateRefreshToken_ReuseIncrementsCounter(t *testing.T) {
 func TestRotateRefreshToken_ReuseLogsWarn(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -270,7 +270,7 @@ func TestRotateRefreshToken_ReuseLogsWarn(t *testing.T) {
 
 func TestDetectAnomaly_BelowThreshold(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)
@@ -288,7 +288,7 @@ func TestDetectAnomaly_BelowThreshold(t *testing.T) {
 func TestDetectAnomaly_ThresholdExceeded(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
-	cleanup := logger.MustNew(logger.WithLogDir(dir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	defer cleanup()
 
 	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)
@@ -333,7 +333,7 @@ func TestDetectAnomaly_ThresholdExceeded(t *testing.T) {
 
 func TestDetectAnomaly_WindowSlides(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	fakeNow := time.Now()
@@ -366,7 +366,7 @@ func TestDetectAnomaly_WindowSlides(t *testing.T) {
 
 func TestDetectAnomaly_PerUser(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)
@@ -404,7 +404,7 @@ func TestDetectAnomaly_PerUser(t *testing.T) {
 // （含用户当前持有的活 token）被拒绝——J10 "吊销全部"对活 token 同样生效。
 func TestRotateRefreshToken_RevokedBeforeIssued(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -431,7 +431,7 @@ func TestRotateRefreshToken_RevokedBeforeIssued(t *testing.T) {
 // 不受影响（如吊销后重新登录获得的 token）。
 func TestRotateRefreshToken_IssuedAfterRevocation(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -457,7 +457,7 @@ func TestRotateRefreshToken_IssuedAfterRevocation(t *testing.T) {
 // 终止 rotation（不签发新 token），与 MarkUsedIfAbsent 失败同策略。
 func TestRotateRefreshToken_RevokedAtError(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	old, err := jwtx.GenerateRefreshToken("test_user", "customer", "test_secret")
@@ -482,7 +482,7 @@ func TestRotateRefreshToken_RevokedAtError(t *testing.T) {
 // 2）攻击者重放 T1 仍被拒（已用标记不再是唯一防线，不存在"解封"）。
 func TestAnomalyRevocation_SealsStolenAndLiveTokens(t *testing.T) {
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithLogDir(t.TempDir()))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
 	defer cleanup()
 
 	detector := jwtx.NewAnomalyDetector(5*time.Minute, 3)

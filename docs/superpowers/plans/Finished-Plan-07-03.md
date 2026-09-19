@@ -3,6 +3,7 @@
 > **原始计划版本：** v2.0 (2026-06-12)
 > **本文件：** 已完成的所有模块详细实施计划归档,非实施过程的参考
 > **主计划：** `ceramic-trade-implementation-plan.md`（精简后的提纲）
+> **口径更新（2026-09-18）：** 本文件内 logger 相关条目（尤其 L2 / L7）的 ✅ 描述为**改造前实现快照**——现行为「dev=console+JSON 文件（本地 compose）；prod=JSON 单流 stdout（K8s 容器日志）」，权威口径见 `requirements.md` 的 L2 / L7 / GC43 / GC46 / INF7 / INF8。
 
 ---
 

@@ -64,7 +64,7 @@
 | GC43 | **环境变量：** 全量表见 §一 末尾附表；本地 `.env`（`.gitignore`）+ `.env.example`（提交，不含真实值），K8s 每服务一个 Secret **不使用跨服务共享 `envFrom`**；**纯 gRPC 服务的 gRPC 监听端口复用 `HTTP_PORT`**（payment 8085 / ca 8086，不另设 `GRPC_PORT`），`/metrics` 走 `METRICS_PORT`（= `HTTP_PORT` + 1000）。**注入来源（R540-1）：** 非敏感可调参数由 helm `global.config` 统一进 configmap——`CORS_ORIGINS` / `RATELIMIT_IP_RPS` / `RATELIMIT_ROLE_RPS_<ROLE>` / `KAFKA_TOPIC_*`×5 / `WS_MAX_CONNECTIONS` / `DEFAULT_REGION_ID` / `SOURCING_QUOTE_WINDOW_HOURS`（sourcing 与 order **同键注入**，天然两侧同步）/ `OUTBOX_POLL_INTERVAL` / `OUTBOX_BATCH_SIZE`。**本地 / CI / 基础设施专用（不注入业务 Pod）：** `MIGRATE_DSN_<SVC>`×6（本地与 CI 迁移）、`RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY`（compose 注入 RustFS 容器）、`MONGO_DATABASE`（容器初始化建库）、`HOST_UID` / `HOST_GID`（compose 运行用户）、`MYSQL_ROOT_PASSWORD` / `MONGO_ROOT_USER` / `MONGO_ROOT_PASSWORD`（基础设施 Secret，仅 StatefulSet / initdb / 初始化与迁移 Job / Filebeat） | 全部 |
 | GC44 | **Kafka 可靠性参数：** 生产端 `acks=all` + `enable.idempotence=true`；消费端手动提交 offset + `auto.offset.reset=earliest`；topic `replication.factor=3` / `min.insync.replicas=2`（本地 compose 为 `1` / `1`） | 6 个 Kafka 服务 |
 | GC45 | API 文档（REST swaggo → OpenAPI 3.0 + `/api/docs`，`ENV=prod` 不注册；gRPC `protoc-gen-doc` → `docs/grpc/`）**以 proto P7 / P8 为权威源** | gateway / proto |
-| GC46 | **审计落地：** ES 索引 `logs-app-*` 7 天 / `logs-audit-*` 365 天；**SSR 页面访问不是审计事件**（不得带 `action` 进入 365 天索引）；**禁止入日志字段**：口令、OTP code、access / refresh token、`pay_token`、私钥与证书 PEM、S3 与 SMTP 凭据、WS URL 的 `token` 参数；PII 按需脱敏（`a***@b.com`），`pkg/logger` 统一实现；**索引模板与保留策略由 ES 侧预置**（`scripts/init-es.sh`：ILM `logs-app-policy` 7 天 / `logs-audit-policy` 365 天 + 两个索引模板），采集端只写、不需要 `manage_ilm` / `manage_index_templates`；**分流判据** = `pkg/logger` 的 `Audit` / `AuditFailure`（`msg=audit` / `audit_failure`）→ `logs-audit-*`，其余（含 SSR 页面访问）→ `logs-app-*`，在 Filebeat 侧按 `msg` 路由（`configs/filebeat.yml` 为权威源，helm 内嵌副本同步，INF8） | 全部 |
+| GC46 | **审计落地：** ES 索引 `logs-app-*` 7 天 / `logs-audit-*` 365 天；**SSR 页面访问不是审计事件**（不得带 `action` 进入 365 天索引）；**禁止入日志字段**：口令、OTP code、access / refresh token、`pay_token`、私钥与证书 PEM、S3 与 SMTP 凭据、WS URL 的 `token` 参数、请求头载体（`authorization` / `cookie` / `set-cookie` 等）；**PII 脱敏（唯一实现 = `pkg/logger` 的 `MaskEmail`，见 L21）**：邮箱一律掩为 `a***@b.com`（保留 local 首字符与完整域名）；**`Audit` / `AuditFailure` / `AuditWithFields` 的全部字符串取值（`user_id` / `action` / `resource` / `result` 及附加字段）由 `pkg/logger` 自动脱敏**，应用日志需脱敏时由调用方显式调用 `MaskEmail`；手机号 / 地址等其它 PII 如确需入日志，按同一 API 扩展、不得另建实现；**索引模板与保留策略由 ES 侧预置**（`scripts/init-es.sh`：ILM `logs-app-policy` 7 天 / `logs-audit-policy` 365 天 + 两个索引模板），采集端只写、不需要 `manage_ilm` / `manage_index_templates`；**分流判据** = `pkg/logger` 的 `Audit` / `AuditFailure`（`msg=audit` / `audit_failure`）→ `logs-audit-*`，其余（含 SSR 页面访问）→ `logs-app-*`，在 Filebeat 侧按 `msg` 路由（`configs/filebeat.yml` 为权威源，helm 内嵌副本同步，INF8）；**采集来源（L7）：** K8s 采容器日志（`/var/log/pods`，Filebeat DaemonSet + `add_kubernetes_metadata`），本地开发采 `LOG_DIR` 下 JSON 文件 | 全部 |
 | GC47 | **媒体存储实现：** SDK 用 `aws-sdk-go-v2/service/s3`，只用 S3 子集（`PutObject` / `GetObject` / `HeadObject` / `DeleteObject` / 预签名 PUT\|GET / 匿名读策略 / CORS）；**双端点**：SDK 调用用 `S3_ENDPOINT`，预签名一律用 `S3_PUBLIC_ENDPOINT`；bucket 实际名 = `{S3_BUCKET_PREFIX}{logical_name}`；上传为浏览器直传（服务端不在传输链上）；缩略图**同步**生成（无独立 worker / 无 leader 选举） | product-svc / order-svc |
 | GC48 | **已并入 GC17 附表 B**（实例容量与淘汰策略、职责收敛、不持久化不备份的取舍、ACL 分账号）。本条保留编号以避免引用悬空，不再独立表述 | 8 个 Redis 使用服务 |
 | GC49 | **CORS 与 CSP 的完整指令集与下发位置以 gateway GW15 为权威源**（gateway 对全部 HTML 响应下发） | gateway |
@@ -138,7 +138,7 @@
 **审计动作清单以本文件为唯一事实源**——各服务件的「审计日志」条目（U11 / PR11 / CA6 / CT7 / PAY14 / S19 / CR8 / OR12 / FF11 / EV10 / N38 / **GW16**）之和即完整清单，**方案 §13.12 仅供对照、不作为实现依据**。与本清单相关的实现侧约束：
 
 - 级别与字段名由 `pkg/logger` 保证：`Audit`=Info、`AuditFailure`=Warn、`AuditWithFields`；字段 `user_id` / `action` / `resource` / `result`（L14–L17）。
-- 落盘：结构化 JSON，stdout → Filebeat → ES `logs-audit-*`（365 天）；`trace_id` 由 L12 `LFromContext` 注入。
+- 落盘（L7）：K8s 侧 production 落点 = JSON 单流 stdout → kubelet 落 `/var/log/pods` → Filebeat 采容器日志；本地开发（compose）为 `LOG_DIR` 下 `<svc>_log.json` / `<svc>_audit.json` → Filebeat 采文件；两路均按 `msg` 分流进 ES `logs-audit-*`（365 天）。`trace_id` 由 L12 `LFromContext` 注入。
 - 脱敏字段清单见 GC46，统一在 `pkg/logger` 实现。
 - 方案表未列、由本文件各节新增且实现须覆盖的审计动作（**非仅一项**）：order-svc `auto_refund_after_cancel`（OR13 ③）/ `auto_cancel_stuck`（EV8）/ `manual_finish` / `ops_replay`（OR20）/ `order_staff_assigned`（OR15）；user-svc `sales_assign`（U8）/ `login_locked`（U5）/ `password_reset`（U6）/ `employee_password_reset`（U18b）/ `supplier_enabled`（U20）/ `reissue_cert`（U21）；product-svc `issue_coupon`（PR15）/ `presign`（GC29a）——**上列动作与各服务件的「审计日志」条目（见本节首段编号清单）一并实现即完整覆盖；不得再向方案文档追溯清单**。
 - ca-svc 只审计渲染 / 验签（含 `hash_mismatch`）/ 作废，**无「签名叠加」审计项**（PDF 在浏览器端生成）。
@@ -205,10 +205,10 @@
 | 变量 | 归属 | 默认值 | Secret |
 |------|------|--------|--------|
 | `ENV` | **已作废（R540-3）**——代码 0 处读取；环境标识由 helm `environment`（模板硬门）与 `GIN_MODE` 承载 | — | 否 |
-| `LOG_LEVEL` | 全部 | `info` | 否 |
-| `LOG_MODE` | 全部 | `production` | 否 |
-| `LOG_DIR` | 全部 | `/var/log/ceramic`（K8s，hostPath）/ `./logs`（本地） | 否 |
-| `LOG_MAX_SIZE_MB` / `LOG_MAX_BACKUPS` / `LOG_MAX_AGE_DAYS` | 全部（`pkg/logger` lumberjack） | `100` / `10` / `30` | 否 |
+| `LOG_LEVEL` | 全部 | `info` | 否。**可逐服务覆盖：** K8s = `values` 的 `services.<name>.logLevel`（`deployments.yaml:102-105`，`values-dev.yaml:80` 已用于 payment-svc）；本地 = compose `environment` 或 `services/<name>/.env`（后者优先级高于全局 `.env`） |
+| `LOG_MODE` | 全部 | `production`（K8s：JSON 单流 stdout；本地 compose 显式设 `development` 走文件落点） | 否 |
+| `LOG_DIR` | **仅本地开发（compose）** | `./logs`；K8s 不注入（production 落点 = stdout，注入该键会 fail-fast） | 否 |
+| `LOG_MAX_SIZE_MB` / `LOG_MAX_BACKUPS` / `LOG_MAX_AGE_DAYS`（及 `LOG_AUDIT_MAX_*`） | **仅本地开发（compose）**：`pkg/logger` lumberjack，仅 development 文件落点生效（取值范围见 L6） | `100` / `10` / `30`（审计侧 `100` / `100` / `365`） | 否 |
 | `HTTP_PORT` | 全部 8 服务 | gateway 8080 / user-svc 8081 / product-svc 8082 / order-svc 8083 / sourcing-svc 8084 / notify-svc 8089 / payment-svc 8085 / ca-svc 8086（**8 个端口唯一登记处**，同 §九 各小节标题与 GC52 抓取目标；**纯 gRPC 服务同用该键注入 gRPC 监听端口**：payment 8085 / ca 8086，不另设 `GRPC_PORT`） | 否 |
 | `METRICS_PORT` | **独立指标端口**：user-svc `9081`（`:8081` 为 REST+gRPC h2c 混合端口，指标独立暴露）+ 纯 gRPC 服务 payment `9085` / ca `9086`——三者均 = `HTTP_PORT` + 1000 | — | 否 |
 | `JWT_SECRET` / `JWT_SECRET_PREV` | gateway、notify-svc 与全部业务服务 | 无（≥32B base64）/ 空 | 是 |
@@ -341,6 +341,7 @@ gRPC 调用链深度：gateway → order-svc → ca-svc（最深 2 跳，deadlin
 | pkg/jwtx | 无外部 pkg 依赖 | **全部 8 服务**——gateway 与 notify-svc 验签入站 token，6 个业务服务端按方案 §13.17 自行验签作为 `RequireRole` 的唯一依据（M4） |
 | pkg/grpcx | logger、apperr | order-svc、user-svc、ca-svc、notify-svc、gateway（全部 gRPC 调用方与被调方） |
 | pkg/db | config、logger | 6 个 MySQL 服务（notify-svc 用 MongoDB） |
+| pkg/otelx | logger | 全部 8 服务（tracer / meter / 独立 `/metrics` 服务装配，§3.15） |
 | pkg/middleware | jwtx、logger、apperr | gateway（限流）+ 6 个 REST 服务（`JWTAuth` / `RequireRole` / `PagingQuery`） |
 | pkg/locale | 无（纯数据词汇包） | user-svc（model 层别名转发；国家/区域/语言校验单一事实源，后续服务如需同款校验直接依赖） |
 | pkg/testutil | logger | 各服务测试代码（gin 测试上下文 + zap observer 审计断言） |
@@ -404,12 +405,12 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | # | 需求 |
 |---|------|
 | L1 | `New(opts ...WithOption) (func(), error)` functional options 模式初始化 |
-| L2 | `WithMode("development"\|"production")` — dev=console(彩色)+JSON 文件，prod=仅 JSON 文件 |
+| L2 | `WithMode("development"\|"production")` — dev=console(彩色)+JSON 文件（本地 compose 采集链路）；prod=JSON 单流 stdout（K8s 容器日志，L7） |
 | L3 | `WithServiceName(string)` — 注入 `"service"` 字段到每条日志 |
-| L4 | `WithLogDir(string)` — 日志文件目录，默认 `./logs` |
-| L5 | `WithLevel("debug"\|"info"\|"warn"\|"error")` — 独立于 mode |
-| L6 | `WithRotation(maxSizeMB, maxBackups, maxAgeDays)` — lumberjack 轮转，默认(100,10,30) |
-| L7 | 双输出（dev）：stderr console + 文件 JSON（ndjson）；prod 仅文件 |
+| L4 | `WithLogDir(string)` — 日志文件目录（**仅 development 落点**），默认 `./logs` |
+| L5 | `WithLevel("debug"\|"info"\|"warn"\|"error")` — 独立于 mode；**未显式设置时默认级别一律 `info`，与 mode 无关**（GC43 默认值） |
+| L6 | `WithRotation(maxSizeMB, maxBackups, maxAgeDays)` — lumberjack 轮转，默认(100,10,30)；**取值范围 maxSizeMB 1–1024 / maxBackups 0–100 / maxAgeDays 0–365**（越界初始化即 error；`LOG_MAX_*` 同源，见 GC43）；**maxBackups 与 maxAgeDays 不得同时为 0**（该组合下 lumberjack 永不清备份、磁盘无界增长，初始化即 error）。**仅 development 文件落点生效**（production 为 stdout，轮转交给 kubelet） |
+| L7 | 落点：dev = stderr console + 文件 JSON（ndjson）；prod = JSON 单流 stdout（ndjson，容器日志经 kubelet → Filebeat）。**显式配置 `LOG_DIR` / `WithLogDir` 却用 production 属配置冲突，初始化即 error**（不静默忽略） |
 | L8 | `L()` / `S()` 全局单例访问 |
 | L9 | `MustNew(opts ...WithOption) func()` — panic-on-error 便捷包装 |
 | L10 | `NewFromEnv()` 从环境变量读取配置，委托给 `New()` |
@@ -423,8 +424,13 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | L18 | **审计 `action` 取值登记（唯一源；字段名见 L17、字段清单见 AD67 / GC46）：** ① **命名规则**：新值一律 `对象_动作`（小写 snake_case）；**既有 18 个取值保留不改名**（改名视为破坏性变更，E10 精神）；② **登记表（按服务；括号内为承载条目）**：**user-svc（U11）**：`register` / `login` / `otp_send` / `login_locked`（既有） / `change_password` / `role_changed`（既有） / `perm_changed` / `sales_assign`（既有） / `staff_manage` / `supplier_master_changed` / `supplier_tag_changed` / `supplier_registration_submitted` / `supplier_review_approved` / `supplier_review_rejected` / `supplier_enabled`（既有） / `employee_password_reset`（既有） / `password_reset`（既有） / `reissue_cert`（既有）；**product-svc（PR11）**：`product_create` / `product_update` / `product_delete` / `region_price_changed` / `media_upload` / `coupon_template_create` / `coupon_template_update` / `issue_coupon`（既有） / `validate_coupon` / `redeem_coupon` / `rollback_coupon` / `presign`（既有，GC29a）；**ca-svc（CA6 / CT7）**：`issue_cert` / `verify_cert` / `revoke_cert`（既有） / `contract_render` / `sign_contract`（既有） / `void_contract`；**payment-svc（PAY14）**：`create_payment` / `confirm_payment` / `close_payment` / `refund_payment` / `reopen_exhausted` / `idem_replay_hit`；**sourcing-svc（S19）**：`create_sourcing` / `submit_bid` / `update_bid` / `close_bidding` / `select_supplier` / `cancel_sourcing`；**order-svc（CR8 / OR12 / FF11 / EV10）**：`create_order`（既有） / `readonly_reject` / `submit_signature` / `advance_order` / `cancel_order` / `saga_compensate` / `start_production` / `record_qc` / `record_shipping` / `order_staff_assigned`（既有） / `auto_cancel_stuck`（既有） / `auto_refund_after_cancel`（既有） / `manual_finish`（既有） / `ops_replay`（既有） / `event_consumed` / `dead_letter`；**notify-svc（N38）**：`notify_deliver` / `email_attachment_failed`（既有） / `target_roles_resolve_failed` / `dead_letter`（与 order-svc 同名，按行内 `service` 区分）；**gateway（GW16）**：`auth_failed` / `ratelimit_exceeded` / `proxy_upstream_error` / `audit_query`；**`resource` 取值口径见 L20** |
 | L19 | **审计 `result` 取值登记（唯一源，与 L18 配套）：** **成功 / 正常类**：`success`（未特别说明时的默认值） / `passed`（质检、媒体回流校验） / `approved`（供应商审核） / `signed`（签章） / `recovered_from_rejected`（回流校验重试后通过） / `unassigned`（销售分配未命中）；**失败 / 异常类**：`failed`（通用失败） / `rejected`（校验拒绝） / `revoked`（证书吊销落定） / `quota_exceeded`（配额或限流） / `price_mismatch` / `coupon_invalid` / `moq_not_met`（下单只读校验） / `hash_mismatch` / `cert_owner_mismatch`（签章比对） / `cross_bound_rejected`（越权发券） / `pop_invalid`（PoP 验签失败） / `reset_by_admin`（管理员重置口令） / `sales_unbound`（无绑定销售） / `url_expired`（预签名过期） / `download_failed`（附件下载失败）；**命名规则**：小写 snake_case、以现象命名；新增取值须登记本行 |
 | L20 | **审计 `resource` 取值口径（唯一源，与 L18 / L19 配套）：** ① **格式 `{type}:{id}`**——`type` 取 L18 的对象名（`order` / `payment` / `coupon` / `cert` / `contract` / `sourcing` / `user` / `supplier` / `staff` / `media` / `region` 等）；`id` 为业务 ID，**带稳定前缀的单号按其自身口径**（如 `resource=cert:{cert_id}` 落为 `cert:CERT-<uuid>`，与 CA4 现有实例一致）；② **无单一实体关联的动作**（`auth_failed` / `ratelimit_exceeded` / `proxy_upstream_error` / `audit_query`，见 L18 的 gateway 组）**一律取固定占位 `resource=-`**（不得留空、不得写自由文本）；③ **GW5 的 `resource` 查询参数为精确匹配**，不做前缀 / 模糊匹配（类型级检索由 `action` / `service` 承担）；④ **示例**：`order:ORD-20260916-000123`（`create_order` / `advance_order`）、`payment:{payment_no}`、`coupon:{coupon_instance_id}`、`cert:{cert_id}`（CA4）、`contract:{contract_id}`、`sourcing:{sourcing_id}`、`user:{user_id}`、`supplier:{supplier_id}`；⑤ **与方案的关系：方案 §13.12 对 `resource` 的格式表述与本条同义，但权威源为本条；该节末尾「下表为审计动作清单的权威源（需求文档不复制）」的表述自 2026-09-16 起作废**——审计动作清单以本需求文档 **L18** 为唯一事实源 |
+| L21 | `MaskEmail(s string) string` — GC46 PII 脱敏的唯一实现（保留 local 首字符与完整域名，rune 安全；无邮箱子串则原样返回）；`Audit` / `AuditFailure` / `AuditWithFields` 已内置调用，应用日志需脱敏时显式调用 |
+| L22 | **初始化 fail-fast：** `New` 构建 core 前探测日志目录与既有日志文件可写（临时文件探测、用后即删），不可写立即返回 error——避免运行期日志 / 审计静默丢失（**仅 development 文件落点**；production 落点为 stdout，无目录探测） |
+| L23 | **空串 env 视为未设置：** `NewFromEnv` 对 `LOG_MODE` / `LOG_LEVEL` / `LOG_DIR` 的空串一律走默认值（`.env` 留空模板可直接用），仅非空且非法时报错；`LOG_MAX_*` 同理（空串取 GC43 默认） |
+| L25 | `WithAuditRotation(maxSizeMB, maxBackups, maxAgeDays)` — 审计文件 `<svc>_audit.json` 的独立轮转（默认 `100` / `100` / `365` 天；`maxAgeDays` 下限 365 对齐 GC46）。**仅 development 文件落点生效**；`LOG_AUDIT_MAX_*` 同源（GC43） |
+| L24 | `SetTestLogger(l *zap.Logger)` / `Reset()` 为**测试专用钩子**（供 `pkg/testutil` 注入断言 core 与复位全局 logger）；生产代码禁止调用——`Reset` 后 `L()` / `S()` 按 L13 panic |
 
-日志每行合法 JSON（ndjson 供 Filebeat）。不用 `zap.NewDevelopment()`/`NewProduction()`，手动构建 core。无效 mode/level 返回 error。options 结构体不导出。
+日志每行合法 JSON（ndjson 供 Filebeat）。不用 `zap.NewDevelopment()`/`NewProduction()`，手动构建 core。无效 mode/level 返回 error。options 结构体不导出。**审计不受 `LOG_LEVEL` 过滤**：`Audit` / `AuditWithFields`（Info）与 `AuditFailure`（Warn）按 `msg` 分流到固定 Info 门槛的审计 core，`LOG_LEVEL=error` 时仍照常落盘（GC46 的 365 天审计链不得断档）。
 
 ### 3.2 pkg/config — 统一配置
 
@@ -578,8 +584,8 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | INF4 | **初始化脚本单一事实源：** `scripts/init-databases.sql`（6 库 + **每服务独立账号**，GC41）/ `scripts/init-mongo.js`（notify_db 用户与索引）/ `scripts/init-kafka-topics.sh`（**5 个 topic**，GC19）/ `scripts/init-rustfs.sh`（3 个 bucket + 权限分级，GC29）/ `scripts/init-es.sh`（ILM `logs-app-policy` 7 天 / `logs-audit-policy` 365 天 + 两个索引模板，GC46/F1）——compose 与 helm 内嵌副本（`infra-initdb-configmaps.yaml` 及 `files/`）引用同一内容，**改动须两侧同步**；**迁移 SQL 同理**：`services/<svc>/migrations/` 为单一事实源，chart 内副本（`helm/ceramic-trade/migrations/`）由 `make helm-sync-migrations` 同步（CI2 有漂移门禁）；DSN 注入点 = 仓库根 `.env` 的 `MIGRATE_DSN_<SERVICE>`（`.env.example` 给出 dev 值，本地 `make migrate-up` 与 CI 集成测试共用） |
 | INF5 | **认证基线（本地同样按 GC41 落地）：** Redis `requirepass` + ACL 分账号、MySQL 每服务独立账号且仅授权自身库、MongoDB 应用账号；ACL 账号文件落地为 `configs/redis/users.acl`（账号名与 key 前缀以 GC17 附表 B 为唯一源；**Redis aclfile 只接受 `user` 行、不接受注释**，故说明只写在本节与 compose/helm 注释里），helm 内嵌 Secret 副本须与其同步——**唯一差异：生产版对 `default` 账号也禁用 `FLUSHDB`**，服务账号两版都禁用；**唯一开发豁免 = Elasticsearch 关闭 security（明文 HTTP）**，该豁免不得外溢到 K8s（K8s 侧 ES 必须开认证，GC41）；**K8s 侧 ES 认证口径（E4）**：生产 = `https` + **API Key**（gateway 只读 `ES_API_KEY` / Filebeat 只写 `ES_WRITER_API_KEY`，分开发放、可单独吊销），Filebeat 只校验 CA（`ssl.certificate_authorities`，禁用 `verification_mode: none`），且 `:9200` 仅放行 Filebeat 与 gateway（`infra-elasticsearch-netpol.yaml`） |
 | INF6 | **持久化与重置：** 每组件独立 named volume（K8s 侧为 StatefulSet PVC）；初始化脚本仅在"空卷首次启动"时生效，改脚本对既有卷无效——重置数据须显式删除卷（`docker compose down -v`） |
-| INF7 | **日志采集接线：** 业务服务容器须把日志目录挂到宿主 `./logs` 并使 `LOG_DIR` 指向容器内挂载点（非 root 运行的服务须处理属主），Filebeat 只读挂同一目录采集 `*.json` → ES（索引分级与保留见 GC46）。**K8s 侧（R520-1）：** 日志目录 = 节点 `hostPath`（`global.logging.dir`，`DirectoryOrCreate` 由 kubelet 以 **root:root** 创建）RW 挂给业务容器、只读挂给 Filebeat；因业务容器以非 root（镜像 `USER app`，**UID/GID 10001**）运行，**Deployment 必须以 chown initContainer 先修正属主**（`chown -R 10001:10001` + `securityContext.runAsUser: 0`）——`fsGroup` 对 hostPath 无效，缺此步日志写入必然失败 |
-| INF8 | **观测配置权威源：** `configs/prometheus.yml` / `configs/filebeat.yml` 为**权威源**；helm 内嵌副本（`infra-observability.yaml` 的 `prometheus-config` / `filebeat-config`）为 K8s 专用副本，**改动必须同步**。抓取方式：本地静态抓取（单副本），K8s 必须 `kubernetes_sd_configs`（GC52 / 方案 §13.18） |
+| INF7 | **日志采集接线（L7）：** 两套落点、同一 Filebeat 与同一分流口径（`msg`，GC46）。**本地开发（compose）：** 业务容器 dev 落点写 `LOG_DIR=./logs`（console + `<svc>_log.json` / `<svc>_audit.json`）并挂到宿主 `./logs`，Filebeat 只读挂同一目录采 `*.json`（另含 `cri-sim` 仿真输入，本地回归容器日志解析层）。**K8s：** 应用写 stdout（production 落点），不挂任何日志卷、无 chown initContainer；容器日志由 kubelet 轮转（`containerLogMaxSize` / `containerLogMaxFiles`，默认 10Mi × 5），Filebeat 只读挂 `/var/log/pods` 与 `/var/log/containers`（symlink）采集，并以 `add_kubernetes_metadata` 富化 pod 元数据（SA/ClusterRole 随 chart 渲染） |
+| INF8 | **观测配置权威源：** `configs/prometheus.yml` / `configs/filebeat.yml` 为**权威源**；helm 内嵌副本（`infra-observability.yaml` 的 `prometheus-config` / `filebeat-config`）为 K8s 专用副本，**改动必须同步**。抓取方式：本地静态抓取（单副本），K8s 必须 `kubernetes_sd_configs`（GC52 / 方案 §13.18）。**Filebeat 两版差异（L7 改造后）：** input 段按环境不同——本地 `filestream + ndjson` 采 `LOG_DIR` 文件（附 `cri-sim` 仿真输入），K8s `filestream + container parser + add_kubernetes_metadata` 采容器日志；**两版必须一致的部分**：`msg` 分流判据、索引路由（`logs-audit-*` / `logs-app-*`）、WS URL 脱敏 processors、`setup.template/ilm=false`、只写 API Key（生产 K8s 注入；本地 dev 走 ES 免认证豁免，故 `configs` 版不带 Key） |
 | INF9 | **本地专用豁免与暴露边界：** Grafana 匿名 Admin、ES 免认证、RustFS 控制台（`9001`）**仅限本地**；Prometheus / Grafana / Jaeger / Elasticsearch / RustFS 控制台**不进 Ingress**（GC41 / DP1b） |
 | INF10 | **全栈联调（`docker-compose.yml`）：** 8 服务 + 基础设施（`include: docker-compose.infra.yml`）；变量按 GC43 注入（根 `.env` 全局 + `services/<svc>/.env` 服务专属），容器内地址覆盖宿主 `localhost` 值（DP8） |
 

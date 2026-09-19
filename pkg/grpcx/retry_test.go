@@ -130,7 +130,7 @@ func TestRetryInterceptor_CtxCancelled(t *testing.T) {
 func TestRetryInterceptor_ExhaustionLogs(t *testing.T) {
 	logger.Reset()
 	tmpDir := t.TempDir()
-	cleanup := logger.MustNew(logger.WithLogDir(tmpDir))
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(tmpDir))
 	defer cleanup()
 
 	// Generous timeout — all retries must complete before expiry.
