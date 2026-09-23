@@ -273,7 +273,7 @@ func (s *SupplierService) Review(ctx context.Context, supplierID, action, reason
 		return err
 	}
 	if u.Status != model.UserStatusPendingReview {
-		return apperr.ErrConflict.WithMessage("仅待审核供应商可审核")
+		return apperr.ErrFailedPrecondition.WithMessage("仅待审核供应商可审核")
 	}
 
 	status, result := model.UserStatusActive, reviewResultApproved
@@ -292,7 +292,7 @@ func (s *SupplierService) Review(ctx context.Context, supplierID, action, reason
 		return appendSupplierReviewCompleted(ctx, tx, supplierID, result, u.ID)
 	}); err != nil {
 		if errors.Is(err, errSupplierNotPending) {
-			return apperr.ErrConflict.WithMessage("仅待审核供应商可审核")
+			return apperr.ErrFailedPrecondition.WithMessage("仅待审核供应商可审核")
 		}
 		l.Error("supplier: review failed",
 			zap.String("supplier_id", supplierID), zap.String("action", action), zap.Error(err))

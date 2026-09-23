@@ -11,16 +11,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// ctxKeyUserID / ctxKeyRole 与 pkg/jwtx 注入的 key 命名一致（M4 / M6）。
-const (
-	ctxKeyUserID = "user_id"
-	ctxKeyRole   = "role"
-)
+// 认证身份 ctx key 单一事实源 = pkg/jwtx 导出的 CtxKeyUserID / CtxKeyRole（M4 / M6）：
+// 本包直接引用，不再本地定义同值常量。
 
 // abortWithAppErr 按统一错误格式（code/message/trace_id）终止请求。
 func abortWithAppErr(ctx *gin.Context, appErr *apperr.AppError) {
 	ctx.AbortWithStatusJSON(appErr.HTTPStatus,
-		apperr.NewErrorResponse(appErr, apperr.TraceIDFromCtx(ctx.Request.Context())))
+		apperr.NewErrorResponse(*appErr, apperr.TraceIDFromCtx(ctx.Request.Context())))
 }
 
 // RequireRole 角色门禁：ctx 中角色不在允许列表 → 403（M5）。
@@ -37,7 +34,7 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 		allowed[jwtx.RoleSeniorAdmin] = struct{}{}
 	}
 	return func(ctx *gin.Context) {
-		role := ctx.GetString(ctxKeyRole)
+		role := ctx.GetString(jwtx.CtxKeyRole)
 		if _, ok := allowed[role]; !ok {
 			abortWithAppErr(ctx, apperr.ErrForbidden.WithMessage("role not allowed"))
 			return
@@ -47,7 +44,7 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 }
 
 // CtxUserID 返回认证中间件注入的 user_id，缺失返回空串。
-func CtxUserID(c *gin.Context) string { return c.GetString(ctxKeyUserID) }
+func CtxUserID(c *gin.Context) string { return c.GetString(jwtx.CtxKeyUserID) }
 
 // CtxUserRole 返回认证中间件注入的 role，缺失返回空串。
-func CtxUserRole(c *gin.Context) string { return c.GetString(ctxKeyRole) }
+func CtxUserRole(c *gin.Context) string { return c.GetString(jwtx.CtxKeyRole) }

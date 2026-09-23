@@ -7,55 +7,72 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// grpcCodeToAppError 是 gRPC code → AppError 哨兵映射的单一事实来源。
-// GRPCCodeToHTTP 与 FromGRPCError 共用此表，HTTP 状态口径结构上一致、不可能漂移。
-// 未列出的 code 无哨兵：FromGRPCError 回退 ErrInternal，
-// GRPCCodeToHTTP 对其中个别 code 另有独立映射（Canceled→499 等）。
-var grpcCodeToAppError = map[codes.Code]*AppError{
-	codes.InvalidArgument:   ErrInvalidParam,
-	codes.NotFound:          ErrNotFound,
-	codes.AlreadyExists:     ErrConflict,
-	codes.PermissionDenied:  ErrForbidden,
-	codes.Unauthenticated:   ErrUnauthorized,
-	codes.ResourceExhausted: ErrRateLimitExceeded,
-	codes.Unavailable:       ErrServiceUnavailable,
-	codes.DeadlineExceeded:  ErrStatusGatewayTimeout,
+// grpcCodeToAppError 是 gRPC code → AppError 哨兵映射的单一事实来源（E7 唯一清单）。
+// GRPCCodeToHTTP 与 FromGRPCErrorWithFallback 共用此表，HTTP 状态口径同源、不会漂移。
+var grpcCodeToAppError = map[codes.Code]AppError{
+	codes.InvalidArgument:    ErrInvalidParam,
+	codes.NotFound:           ErrNotFound,
+	codes.PermissionDenied:   ErrForbidden,
+	codes.Unauthenticated:    ErrUnauthorized,
+	codes.ResourceExhausted:  ErrRateLimitExceeded,
+	codes.FailedPrecondition: ErrFailedPrecondition,
+	codes.Aborted:            ErrFailedPrecondition,
+	codes.Internal:           ErrInternal,
+	codes.Unavailable:        ErrServiceUnavailable,
+	codes.DeadlineExceeded:   ErrStatusGatewayTimeout,
+}
+
+// grpcCodeToHTTPDirect 承载 E7 中「已登记但无 AppError 哨兵」的 code → HTTP 直接映射。
+// 这些 code 不产出业务错误码（HTTP 状态由 GRPCCodeToHTTP 直返），也**不计入 E9 兜底**——
+// 它们已在 E7 登记，不是漏配，不应触发 WARN 审计。
+// codes.OK 不纳入任何映射：本组接口只在错误路径调用（E7）。
+var grpcCodeToHTTPDirect = map[codes.Code]int{
+	codes.Unimplemented: http.StatusNotImplemented,
 }
 
 // GRPCCodeToHTTP 将 gRPC status code 映射为对应的 HTTP 状态码。
-// 有哨兵的 code 直接取哨兵的 HTTPStatus（与 FromGRPCError 同源），
-// 其余按独立映射，未匹配的 code 默认返回 500。
+// 有哨兵的 code 直接取哨兵的 HTTPStatus（与 FromGRPCErrorWithFallback 同源），
+// 其次取 grpcCodeToHTTPDirect 的直返状态（E7：Unimplemented→501），未匹配的 code 默认返回 500。
 func GRPCCodeToHTTP(code codes.Code) int {
 	if e, ok := grpcCodeToAppError[code]; ok {
 		return e.HTTPStatus
 	}
-	switch code {
-	case codes.Canceled:
-		return 499
-	case codes.FailedPrecondition:
-		return http.StatusPreconditionFailed
-	case codes.Aborted:
-		return http.StatusConflict
-	default:
-		return http.StatusInternalServerError
+	if httpStatus, ok := grpcCodeToHTTPDirect[code]; ok {
+		return httpStatus
 	}
+	return http.StatusInternalServerError
 }
 
-// FromGRPCError 将 gRPC status error 映射为对应的 AppError 哨兵，供提供 REST 的
-// 服务在响应边界（handler 层）统一翻译出站 gRPC 调用错误。
+// FromGRPCErrorWithFallback 将 gRPC status error 映射为对应的 AppError，并报告是否发生
+// E9 兜底：未映射的 code（Unknown / AlreadyExists / Canceled 等）与非 gRPC 错误一律落
+// ErrInternal 且 fellBack=true。
 //
-//   - 返回值为哨兵本身（非副本）：业务错误码/HTTP 状态稳定，测试以 assert.Same 守护
+//   - 返回值为哨兵副本：调用方修改返回值的 Message 不影响全局哨兵
 //   - 原始 gRPC 消息不进响应体（防内部细节泄露），详情留给日志
-//   - err 为 nil 时返回 nil；非 gRPC 错误与未映射 code 一律回退 ErrInternal
-//   - 与 GRPCCodeToHTTP 共用 grpcCodeToAppError 表，HTTP 状态口径结构上一致
-func FromGRPCError(err error) *AppError {
+//   - err 为 nil 时返回 (nil, false)；fellBack=true 时调用方须在响应边界输出 WARN 审计（E9 / E11）
+//   - E7 已登记但无哨兵的 code（见 grpcCodeToHTTPDirect，如 Unimplemented）返回 fellBack=false：
+//     其 HTTP 状态走 GRPCCodeToHTTP 直返 501，不经本函数的 AppError 承载
+func FromGRPCErrorWithFallback(err error) (appErr *AppError, fellBack bool) {
 	if err == nil {
-		return nil
+		return nil, false
 	}
-	if e, ok := grpcCodeToAppError[status.Code(err)]; ok {
-		return e
+	code := status.Code(err)
+	if e, ok := grpcCodeToAppError[code]; ok {
+		return &e, false
 	}
-	return ErrInternal
+	if _, ok := grpcCodeToHTTPDirect[code]; ok {
+		e := ErrInternal
+		return &e, false
+	}
+	e := ErrInternal
+	return &e, true
+}
+
+// FromGRPCErrorNoFallback 是 FromGRPCErrorWithFallback 的便捷包装，忽略 fellBack。
+// 需要在兜底时输出 WARN 审计（E9 / E11）的调用方必须改用 FromGRPCErrorWithFallback。
+func FromGRPCErrorNoFallback(err error) *AppError {
+	appErr, _ := FromGRPCErrorWithFallback(err)
+	return appErr
 }
 
 // IsTransient reports whether err represents a transient gRPC error that

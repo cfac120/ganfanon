@@ -185,7 +185,7 @@ func TestCertHandler_Verify_BadBase64(t *testing.T) {
 func TestCertHandler_Verify_CAUnavailable(t *testing.T) {
 	h := newCertHandler(&mockCertAdminSvc{
 		verifyFn: func(ctx context.Context, certID string, docHash, signature []byte, _ string) (*service.VerifyResponse, error) {
-			return nil, apperr.FromGRPCError(status.Error(codes.Unavailable, "ca-svc down"))
+			return nil, apperr.FromGRPCErrorNoFallback(status.Error(codes.Unavailable, "ca-svc down"))
 		},
 	})
 	docHash := make([]byte, 32)

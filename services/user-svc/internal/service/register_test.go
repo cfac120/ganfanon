@@ -306,7 +306,7 @@ func TestRegister_EmailDuplicate(t *testing.T) {
 	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Nil(t, resp)
 	assert.Zero(t, ca.issueCalls, "邮箱已存在不得调 CA")
 	assert.Zero(t, otp.verifyCalls, "预检查失败不得消耗 OTP")
@@ -398,7 +398,7 @@ func TestRegister_EmailConflictRace_RevokeThen409(t *testing.T) {
 	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Nil(t, resp)
 	assert.Equal(t, 1, ca.revokeCalls, "1062 冲突同样须补偿吊销已签发证书")
 	assert.Nil(t, ms.created)

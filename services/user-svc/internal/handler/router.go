@@ -25,6 +25,9 @@ type Deps struct {
 
 	// JWTSecret 为 M4 身份中间件的验签密钥（J0：来自配置，禁止字面量）。
 	JWTSecret string
+	// JWTSecretPrev 为 J12 双密钥轮换的前驱密钥（JWT_SECRET_PREV）：签发只用当前、
+	// 验签先当前后 prev；空 = 无轮换进行中。
+	JWTSecretPrev string
 	// Revocation 为 access token 吊销检查的可选来源（M4 / GC37 校验侧）；nil = 仅校验 exp。
 	Revocation jwtx.RevocationChecker
 
@@ -61,7 +64,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	public.POST("/register", authH.Register)
 	public.POST("/login", authH.Login)
 	public.POST("/refresh", authH.Refresh)
-	self := r.Group("/api/v1", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation)) // 登录态（全角色），无角色门禁
+	self := r.Group("/api/v1", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation, deps.JWTSecretPrev)) // 登录态（全角色），无角色门禁
 	self.POST("/auth/change-password", authH.ChangePassword)
 	self.POST("/auth/logout", authH.Logout)
 
@@ -70,7 +73,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	self.POST("/users/me/certificate/reissue", userH.CertReissue)
 
 	certH := NewCertHandler(deps.CertAdminSvc)
-	admin := r.Group("/api/v1/admin", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation)) // 管理端点：登录态 + 逐端点角色门禁
+	admin := r.Group("/api/v1/admin", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation, deps.JWTSecretPrev)) // 管理端点：登录态 + 逐端点角色门禁
 	admin.GET("/certificates", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.List)
 	admin.POST("/certificates/:certID/revoke", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.Revoke)
 	admin.POST("/certificates/verify", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.Verify)

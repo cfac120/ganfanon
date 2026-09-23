@@ -17,7 +17,6 @@ import (
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
-	"github.com/spf13/viper"
 )
 
 // bootstrapAdminEnvs 首个 senior_admin 引导凭证：共 7 个，K8s Secret 注入，
@@ -56,8 +55,8 @@ func runSeedAdmin() error {
 		return fmt.Errorf("UnmarshalBaseConfig: %w", err)
 	}
 
-	// DB 名经 DB_NAME env 逐服务注入（同主服务）；缺省回退供本地裸跑
-	dbName := viper.GetString("DB_NAME")
+	// DB 名取 BaseConfig 的 DB.Name（DB_NAME 逐服务注入，同主服务）；缺省回退供本地裸跑
+	dbName := cfg.DB.Name
 	if dbName == "" {
 		dbName = "user_db"
 	}

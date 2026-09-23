@@ -54,6 +54,9 @@ spec:
                   number: {{ index .Values.services "notify-svc" "port" }}
           - path: /                       # 其余全部路径走 gateway
             pathType: Prefix              # 前缀匹配（与 ImplementationSpecific 相比语义明确）
+            # ⚠️ 前缀匹配覆盖任意路径：gateway 禁止在 8080 注册 /health /ready（GR100）——
+            # 两者必须只在 ADMIN_PORT（values: services.gateway.adminPort=9080）的独立
+            # 监听器上注册，否则 /ready 的依赖错误原文会经本路由对外可读
             backend:
               service:
                 # gateway 固定 8080（deployments.yaml 中 service.port 虽为 8080，但此处显式指定以解耦）

@@ -109,7 +109,7 @@ func TestAuthHandler_OTPSend_InvalidEmail(t *testing.T) {
 func TestAuthHandler_OTPSend_RateLimited(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{
 		sendFn: func(ctx context.Context, to string) (string, error) {
-			return "", apperr.ErrRateLimitExceeded
+			return "", &apperr.ErrRateLimitExceeded
 		},
 	})
 	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
@@ -225,7 +225,7 @@ func TestAuthHandler_Register_OTPMissing(t *testing.T) {
 func TestAuthHandler_Register_DuplicateEmail(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{
 		registerFn: func(ctx context.Context, req service.RegisterReq) (*service.RegisterResponse, error) {
-			return nil, apperr.ErrConflict.WithMessage("邮箱已注册")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已注册")
 		},
 	}, &mockOTPSvc{})
 	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
@@ -234,7 +234,7 @@ func TestAuthHandler_Register_DuplicateEmail(t *testing.T) {
 
 	assert.Equal(t, http.StatusConflict, w.Code)
 	code, _ := errBody(t, w)
-	assert.Equal(t, apperr.ErrConflict.Code, code)
+	assert.Equal(t, apperr.ErrFailedPrecondition.Code, code)
 }
 
 func TestAuthHandler_Register_CAFailure(t *testing.T) {

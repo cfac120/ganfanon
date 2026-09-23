@@ -134,7 +134,7 @@ func (s *CertAdminService) Revoke(ctx context.Context, certID, reason, operatorI
 	ok, err := s.ca.Revoke(ctx, certID, reason, operatorID)
 	if err != nil {
 		logger.AuditFailure(l, operatorID, auditActionCertRevoked, "cert:"+certID, "failure")
-		return apperr.FromGRPCError(err).WithMessage("证书吊销失败")
+		return apperr.FromGRPCErrorNoFallback(err).WithMessage("证书吊销失败")
 	}
 	if !ok {
 		// ca-svc 返 success=false 且无 error：不得继续同步 users（证书实际未吊销，
@@ -204,7 +204,7 @@ func (s *CertAdminService) Reissue(ctx context.Context, userID, publicKeyPEM str
 	newCertID, err := s.ca.Issue(ctx, userID, u.Email, publicKeyPEM)
 	if err != nil {
 		logger.AuditFailure(l, userID, auditActionCertReissued, "user:"+userID, "issue_certificate_failed")
-		return nil, apperr.FromGRPCError(err).WithMessage("证书补发失败")
+		return nil, apperr.FromGRPCErrorNoFallback(err).WithMessage("证书补发失败")
 	}
 
 	// ② 三字段覆盖为新证（落库失败 → 补偿吊销新证，杜绝"新孤儿证+账面旧证"不一致）
@@ -241,7 +241,7 @@ func (s *CertAdminService) DebugVerify(ctx context.Context, certID string, docHa
 	valid, reason, err := s.ca.Verify(ctx, certID, docHash, signature)
 	if err != nil {
 		logger.AuditFailure(l, operatorID, auditActionCertVerify, "cert:"+certID, "failure")
-		return nil, apperr.FromGRPCError(err).WithMessage("验签失败")
+		return nil, apperr.FromGRPCErrorNoFallback(err).WithMessage("验签失败")
 	}
 
 	result := "invalid"

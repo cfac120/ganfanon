@@ -295,7 +295,7 @@ func TestSupplierHandler_Review_InvalidAction(t *testing.T) {
 func TestSupplierHandler_Review_NotPending(t *testing.T) {
 	h := newSupplierHandler(&mockSupplierSvc{
 		reviewFn: func(ctx context.Context, supplierID, action, reason, operatorID string) error {
-			return apperr.ErrConflict.WithMessage("仅待审核供应商可审核")
+			return apperr.ErrFailedPrecondition.WithMessage("仅待审核供应商可审核")
 		},
 	})
 	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/approve", `{}`)
@@ -306,5 +306,5 @@ func TestSupplierHandler_Review_NotPending(t *testing.T) {
 
 	assert.Equal(t, http.StatusConflict, w.Code)
 	code, _ := errBody(t, w)
-	assert.Equal(t, apperr.ErrConflict.Code, code)
+	assert.Equal(t, apperr.ErrFailedPrecondition.Code, code)
 }

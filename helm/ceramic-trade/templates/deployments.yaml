@@ -76,6 +76,12 @@ spec:
           ports:
             - containerPort: {{ $svc.port }}
               protocol: TCP
+            {{- if $svc.adminPort }}
+            # 探针/admin 端口（GR100）：只挂 /health /ready，与对外业务端口分离
+            - containerPort: {{ $svc.adminPort }}
+              protocol: TCP
+              name: admin
+            {{- end }}
           # GC53 ①：preStop 期先等 Service endpoints 摘除（sleep 5），再接 SIGTERM 优雅停机
           lifecycle:
             preStop:
@@ -91,9 +97,13 @@ spec:
           env:
             - name: SERVICE_NAME
               value: "{{ $name }}"
-            # GC17 附表 B：本服务在 Redis ACL 中的账号名（非敏感，密码在服务专属 Secret）
+            # GC17 附表 B：本服务在 Redis ACL 中的账号名（非敏感，密码在服务专属 Secret）。
+            # 取值优先用 values.yaml 的 services.<name>.redisUsername 显式登记；未登记时
+            # 回退到「服务名去掉 -svc 后缀」的启发式推导（对现有 8 服务均正确：
+            # gateway→gateway / user-svc→user / … / notify-svc→notify）。显式登记可避免
+            # 未来新增不以 -svc 结尾的服务名时推导静默失效（C109）。
             - name: REDIS_USERNAME
-              value: "{{ $name | trimSuffix "-svc" }}"
+              value: "{{ $svc.redisUsername | default ($name | trimSuffix "-svc") }}"
             {{- if not $svc.pureGrpc }}
             # GC43-A：GIN_MODE 仅 6 个 REST 服务（纯 gRPC 服务不适用）
             - name: GIN_MODE
@@ -111,6 +121,11 @@ spec:
             - name: METRICS_PORT
               value: "{{ $svc.metricsPort }}"
             {{- end }}
+            {{- if $svc.adminPort }}
+            # 探针/admin 监听端口（GR100）：代码侧起独立监听器，只注册 /health /ready
+            - name: ADMIN_PORT
+              value: "{{ $svc.adminPort }}"
+            {{- end }}
             {{- if $svc.db }}
             - name: DB_NAME
               value: "{{ $svc.db }}"
@@ -119,11 +134,13 @@ spec:
             - name: MYSQL_USER
               value: "{{ $name | replace "-" "_" }}"
             {{- end }}
-          # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET
+          # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET。
+          # 端口优先取独立 adminPort（GR100：探针与对外端口分离），未配置时回退业务端口
+          {{- $probePort := $svc.adminPort | default $svc.port }}
           {{- if $svc.pureGrpc }}
-          {{- include "ceramic.grpcProbe" (dict "port" $svc.port) | nindent 10 }}
+          {{- include "ceramic.grpcProbe" (dict "port" $probePort) | nindent 10 }}
           {{- else }}
-          {{- include "ceramic.restProbe" (dict "port" $svc.port) | nindent 10 }}
+          {{- include "ceramic.restProbe" (dict "port" $probePort) | nindent 10 }}
           {{- end }}
           resources:
             {{- toYaml $svc.resources | nindent 12 }}

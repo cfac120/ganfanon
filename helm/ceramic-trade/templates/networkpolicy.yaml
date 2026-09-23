@@ -82,6 +82,19 @@ spec:
             matchLabels:
               app.kubernetes.io/component: prometheus
     {{- end }}
+    {{- if $svc.adminPort }}
+    {{- with $.Values.networkPolicy.kubeletPodCIDR }}
+    # 独立 admin 端口（GR100，仅 /health /ready）：只放行 kubelet 探针网段，不放行任何 Pod。
+    # 仅在 kubeletPodCIDR 非空时渲染：留空会让 `from` 退化成「放行所有来源」，与
+    # 「强制 CNI 必须填 CIDR」的既有前提保持一致（不填时探针本就受策略约束）。
+    - ports:
+        - port: {{ $svc.adminPort }}
+          protocol: TCP
+      from:
+        - ipBlock:
+            cidr: {{ . | quote }}
+    {{- end }}
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

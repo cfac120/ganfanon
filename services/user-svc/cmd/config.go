@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/cfac120/ganfanon/pkg/config"
 	"github.com/spf13/viper"
 )
 
@@ -22,8 +23,8 @@ type svcConfig struct {
 }
 
 // loadSvcConfig 读取服务专项 env：BindEnv 集中声明 + 端口缺省。
-// DB 名经 DB_NAME env 逐服务注入（deployments.yaml 下发），本地裸跑回退 user_db。
-func loadSvcConfig() svcConfig {
+// DB 名取 BaseConfig 的 DB.Name（DB_NAME 逐服务注入，deployments.yaml 下发）。
+func loadSvcConfig(base *config.BaseConfig) svcConfig {
 	_ = viper.BindEnv("ca.svc_addr", "CA_SVC_GRPC_ADDR")
 	_ = viper.BindEnv("smtp.host", "SMTP_HOST")
 	_ = viper.BindEnv("smtp.port", "SMTP_PORT")
@@ -35,9 +36,9 @@ func loadSvcConfig() svcConfig {
 	viper.SetDefault("http.port", 8081)
 	viper.SetDefault("metrics.port", 9081)
 
-	dbName := viper.GetString("DB_NAME")
+	dbName := base.DB.Name
 	if dbName == "" {
-		dbName = "user_db"
+		dbName = "user_db" // 本地裸跑回退；K8s 由 DB_NAME 逐服务注入
 	}
 	return svcConfig{
 		CASvcAddr:    viper.GetString("ca.svc_addr"),

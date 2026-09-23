@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 
+	"github.com/cfac120/ganfanon/pkg/config"
 	"github.com/spf13/viper"
 )
 
@@ -22,7 +23,8 @@ type svcConfig struct {
 
 // loadSvcConfig 读取服务专项 env：BindEnv 集中声明 + 端口缺省与 values.yaml
 // 对齐（K8s 由 deployments.yaml 显式注入，缺省仅供本地裸跑）。
-func loadSvcConfig() (svcConfig, error) {
+// DB 名取 BaseConfig 的 DB.Name（DB_NAME 逐服务注入）。
+func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	_ = viper.BindEnv("http.port", "HTTP_PORT")
 	_ = viper.BindEnv("metrics.port", "METRICS_PORT")
 	_ = viper.BindEnv("ca.master_key", "CA_MASTER_KEY")
@@ -34,7 +36,7 @@ func loadSvcConfig() (svcConfig, error) {
 		return svcConfig{}, fmt.Errorf("decode CA_MASTER_KEY: %w", err)
 	}
 
-	dbName := viper.GetString("DB_NAME")
+	dbName := base.DB.Name
 	if dbName == "" {
 		dbName = "ca_db" // 本地裸跑回退；K8s 不允许缺省（探针会因连错库失败）
 	}

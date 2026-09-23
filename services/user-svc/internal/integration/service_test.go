@@ -206,7 +206,7 @@ func TestIntegration_Register_DuplicateEmail_Conflict(t *testing.T) {
 		Email: "DUP@Example.com", Password: "DupPass12", Name: "Dup", Country: "CN",
 		RegionID: 1, Language: "en", Code: code,
 	})
-	requireAppErr(t, err, apperr.ErrConflict.Code)
+	requireAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Zero(t, ca.issuedCount(), "预检查拦截后不得调用 CA 签发")
 }
 
@@ -234,14 +234,17 @@ func TestIntegration_AuthLifecycle_RealRedis(t *testing.T) {
 	require.NotEmpty(t, tokens.RefreshToken)
 	assert.False(t, tokens.MustChangePassword)
 
-	// 轮换：旧 refresh 即刻作废（复用检测前提）
+	// 轮换：旧条目 active → used 并签发新 token（J8 / U24）
 	access2, refresh2, err := authSvc.Refresh(ctx, tokens.RefreshToken)
 	require.NoError(t, err)
 	require.NotEmpty(t, access2)
 	require.NotEmpty(t, refresh2)
+	require.NotEqual(t, tokens.RefreshToken, refresh2)
 
-	_, _, err = authSvc.Refresh(ctx, tokens.RefreshToken)
-	requireAppErr(t, err, apperr.ErrUnauthorized.Code)
+	// 窗口内复用旧 refresh（≤60s）：视为并发/重试，返回同一条 refresh2，不新发（J9）
+	_, again, err := authSvc.Refresh(ctx, tokens.RefreshToken)
+	require.NoError(t, err)
+	require.Equal(t, refresh2, again, "60s 内复用必须返回 replaced_by 指向的同一条 token")
 
 	// 改密：先吊销全部会话——改密前取得的 refresh 全部失效
 	require.NoError(t, authSvc.ChangePassword(ctx, userID, "OldPass123", "NewPass456"))
@@ -423,5 +426,5 @@ func TestIntegration_SupplierReview_ApproveEmitsEvent(t *testing.T) {
 
 	// 重复审核：状态闸门拒绝（409）
 	err = supplierSvc.Review(ctx, resp.UserID, "approve", "", "admin-1")
-	requireAppErr(t, err, apperr.ErrConflict.Code)
+	requireAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 }

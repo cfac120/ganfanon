@@ -110,7 +110,7 @@ func TestStaffHandler_Create_WeakPassword(t *testing.T) {
 func TestStaffHandler_Create_DuplicateEmail(t *testing.T) {
 	h := newStaffHandler(&mockStaffSvc{
 		createFn: func(ctx context.Context, req service.StaffCreateReq, operatorID string) (*service.StaffItem, error) {
-			return nil, apperr.ErrConflict.WithMessage("邮箱已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
 		},
 	})
 	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
@@ -120,13 +120,13 @@ func TestStaffHandler_Create_DuplicateEmail(t *testing.T) {
 
 	assert.Equal(t, http.StatusConflict, w.Code)
 	code, _ := errBody(t, w)
-	assert.Equal(t, apperr.ErrConflict.Code, code)
+	assert.Equal(t, apperr.ErrFailedPrecondition.Code, code)
 }
 
 func TestStaffHandler_Create_DuplicateEmployeeNo(t *testing.T) {
 	h := newStaffHandler(&mockStaffSvc{
 		createFn: func(ctx context.Context, req service.StaffCreateReq, operatorID string) (*service.StaffItem, error) {
-			return nil, apperr.ErrConflict.WithMessage("工号已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("工号已存在")
 		},
 	})
 	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)

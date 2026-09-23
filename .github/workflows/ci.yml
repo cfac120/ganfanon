@@ -171,6 +171,7 @@ jobs:
       - name: Hard gate regression（非 dev 必填密钥：JWT / SSR_COOKIE_KEY / CA_MASTER_KEY / PAYMENT_HMAC_KEY）
         run: |
           for override in \
+            "global.jwt.secret=" \
             "global.jwt.secret=change-me-in-production" \
             "services.gateway.ssrCookieKey=" \
             "services.ca-svc.masterKey=" \

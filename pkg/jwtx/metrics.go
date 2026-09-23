@@ -5,7 +5,9 @@ import (
 )
 
 // RefreshTokenReuseTotal counts refresh token reuse detections (possible token theft).
-// 导出供外部 _test.go 通过 testutil.ToFloat64 读取，避免 production 代码 import testutil。
+// 指标定义留在本包（GC52 既有指标），**递增点在 user-svc U24 的复用判定处**（§3.5
+// 「API 归属」）；导出供外部 _test.go 通过 testutil.ToFloat64 读取，避免 production
+// 代码 import testutil。
 var RefreshTokenReuseTotal = prometheus.NewCounter(
 	prometheus.CounterOpts{
 		Name: "refresh_token_reuse_total",

@@ -14,7 +14,7 @@ func respondError(c *gin.Context, err error) {
 	appErr := apperr.ErrInternal
 	var ae *apperr.AppError
 	if errors.As(err, &ae) && ae != nil {
-		appErr = ae
+		appErr = *ae
 	}
 	c.JSON(appErr.HTTPStatus, apperr.NewErrorResponse(appErr, apperr.TraceIDFromCtx(c.Request.Context())))
 }

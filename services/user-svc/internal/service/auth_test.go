@@ -13,7 +13,7 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,7 +96,8 @@ func newAuthSvc(t *testing.T, st store.Store) (*service.AuthService, *redis.Clie
 	return service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx), rdb
 }
 
-// activeUser 构造指定状态的测试用户（密码 hash 共享，默认 customer 角色）。
+// activeUser 构造指定状态的测试用户（密码 hash 共享，默认 customer 角色；
+// region 固定 1——J12 要求 region_id 落在 1–9，签发侧会校验，缺省 0 签不出 token）。
 func activeUser(id, email, status string) *model.User {
 	return &model.User{
 		ID:           id,
@@ -104,6 +105,7 @@ func activeUser(id, email, status string) *model.User {
 		Name:         id,
 		PasswordHash: string(testPasswordHash),
 		Language:     model.LanguageEnglish,
+		RegionID:     1,
 		Role:         model.RoleCustomer,
 		Status:       status,
 	}
@@ -148,7 +150,7 @@ func TestLogin_Success(t *testing.T) {
 	recorded := newObserverLogger(t)
 	st := &authStore{
 		byEmail: map[string]*model.User{
-			testEmail: {ID: testUserID, Email: testEmail, PasswordHash: string(testPasswordHash), Role: model.RoleSales, Status: model.UserStatusActive, MustChangePassword: true},
+			testEmail: {ID: testUserID, Email: testEmail, PasswordHash: string(testPasswordHash), RegionID: 1, Role: model.RoleSales, Status: model.UserStatusActive, MustChangePassword: true},
 		},
 	}
 	svc, _ := newAuthSvc(t, st)
@@ -158,7 +160,7 @@ func TestLogin_Success(t *testing.T) {
 	// access token 可验证且 claims 正确
 	claims, err := jwtx.ValidateAccessToken(tokens.AccessToken, testJWTSecret)
 	require.NoError(t, err)
-	assert.Equal(t, testUserID, claims.UserID)
+	assert.Equal(t, testUserID, claims.Subject)
 	assert.Equal(t, model.RoleSales, claims.Role)
 	// 首登改密标记透传（U18 员工账号强制改密）
 	assert.True(t, tokens.MustChangePassword)
@@ -220,15 +222,25 @@ func TestLogin_ForbiddenStatus(t *testing.T) {
 	})
 }
 
-// --- Refresh（U6 rotation）---
+// --- Refresh（U6 rotation / U24）---
 
+// 说明：refresh token 为不透明串（J3），条目键为 user:refresh:{user_id}:{token_hash}，
+// 而刷新请求只带 token 本身——故 U24 另设 user:refresh_lookup:{token_hash} 反查键
+// （GC17 附表 A）。
 func TestRefresh_Rotation(t *testing.T) {
 	recorded := newObserverLogger(t)
 	st := &authStore{
 		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
 	}
-	svc, _ := newAuthSvc(t, st)
+	svc, rdb := newAuthSvc(t, st)
 	tokens := loginOK(t, svc, testEmail)
+
+	// 登录即建 active 条目（J13 密文 + 反查键 + idx）
+	oldHash := jwtx.HashRefreshToken(tokens.RefreshToken)
+	assert.Equal(t, int64(1), rdb.Exists(t.Context(), "user:refresh:"+testUserID+":"+oldHash).Val())
+	assert.Equal(t, testUserID, rdb.Get(t.Context(), "user:refresh_lookup:"+oldHash).Val())
+	assert.True(t, rdb.SIsMember(t.Context(), "user:refresh_idx:"+testUserID, oldHash).Val())
 
 	access, refresh, err := svc.Refresh(t.Context(), tokens.RefreshToken)
 	require.NoError(t, err)
@@ -236,108 +248,202 @@ func TestRefresh_Rotation(t *testing.T) {
 	assert.NotEmpty(t, refresh)
 	assert.NotEqual(t, tokens.RefreshToken, refresh, "rotation 必须签发新 refresh token")
 
-	// 新 access claims 保持身份
+	// 新 access claims 保持身份（role / region 由 user_id 回读权威行）
 	claims, err := jwtx.ValidateAccessToken(access, testJWTSecret)
 	require.NoError(t, err)
-	assert.Equal(t, testUserID, claims.UserID)
+	assert.Equal(t, testUserID, claims.Subject)
 
-	// 旧 token 已被标记使用：再刷 401（reuse 检测，J8/J9）
-	_, _, err = svc.Refresh(t.Context(), tokens.RefreshToken)
-	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
+	// 旧条目 active → used（J8：保留至原 TTL，不删除）+ 回填 replaced_by；密文摘除（J13）
+	entry := rdb.HGetAll(t.Context(), "user:refresh:"+testUserID+":"+oldHash).Val()
+	assert.Equal(t, "used", entry["status"])
+	assert.Equal(t, jwtx.HashRefreshToken(refresh), entry["replaced_by"])
+	assert.NotEmpty(t, entry["used_at"])
+	assert.Empty(t, entry["payload"], "used 条目不得保留 payload 密文（J13）")
+
+	// 新 active 条目已建档（双向可追溯：rotated_from）
+	newEntry := rdb.HGetAll(t.Context(), "user:refresh:"+testUserID+":"+jwtx.HashRefreshToken(refresh)).Val()
+	assert.Equal(t, "active", newEntry["status"])
+	assert.Equal(t, oldHash, newEntry["rotated_from"])
+	assert.NotEmpty(t, newEntry["payload"])
 
 	requireAudit(t, recorded, "refresh", testUserID, "success")
+}
+
+// TestRefresh_ReuseWithinWindowReturnsSameToken 锁 J9（GC32 必测项）：60s 内复用旧 token
+// 视为同一设备的重试/并发刷新——必须返回 replaced_by 指向的**同一条** token（不新发第三条）。
+func TestRefresh_ReuseWithinWindowReturnsSameToken(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	svc, rdb := newAuthSvc(t, st)
+	tokens := loginOK(t, svc, testEmail)
+
+	_, first, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+
+	// 并发/重试：同一旧 token 再来一次 → 返回同一条 first（不产生第三条条目）
+	_, again, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+	assert.Equal(t, first, again, "窗口内复用必须返回 replaced_by 指向的同一条 token")
+
+	// 条目总数不增：旧 used + first active
+	assert.Len(t, rdb.SMembers(t.Context(), "user:refresh_idx:"+testUserID).Val(), 2)
+}
+
+// TestRefresh_ReuseChainWalk：token1 → token2 → token3 之后复用 token1，必须沿 replaced_by
+// 链回溯到当前 active 的 token3 并原样返回（不新发）。
+func TestRefresh_ReuseChainWalk(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	svc, _ := newAuthSvc(t, st)
+	tokens := loginOK(t, svc, testEmail)
+
+	_, t2, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+	_, t3, err := svc.Refresh(t.Context(), t2)
+	require.NoError(t, err)
+
+	_, got, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+	assert.Equal(t, t3, got, "链式 rotation 后复用最早 token 应返回当前 active 条目")
+}
+
+// TestRefresh_ReuseDegradedWhenChainBroken：窗口内复用但 replaced_by 指向的条目已不存在
+// → 按 J9 降级为正常 rotation 新发 + WARN + 审计（result=reuse_detected），不计异常、不吊销。
+func TestRefresh_ReuseDegradedWhenChainBroken(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	svc, rdb := newAuthSvc(t, st)
+	tokens := loginOK(t, svc, testEmail)
+
+	_, t2, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+	// 脏数据：删掉 active 条目，使 replaced_by 指向的链断裂
+	require.NoError(t, rdb.Del(t.Context(), "user:refresh:"+testUserID+":"+jwtx.HashRefreshToken(t2)).Err())
+
+	_, degraded, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+	assert.NotEmpty(t, degraded)
+	assert.NotEqual(t, t2, degraded)
+	assert.Equal(t, int64(0), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val(),
+		"降级路径不计异常、不得吊销")
+}
+
+// TestRefresh_ReuseBeyondWindowRevokesAll 锁 J9 / J10：超过 60s 的复用判定凭据泄露——
+// **首次即**吊销该用户全部 refresh token（不设累计阈值）+ 指标递增，受害者活 token 同样失效。
+func TestRefresh_ReuseBeyondWindowRevokesAll(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	svc, rdb := newAuthSvc(t, st)
+	tokens := loginOK(t, svc, testEmail)
+
+	_, victim, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+
+	// 把旧条目 used_at 拨到 60s 之外（miniredis 不推进 Go 时钟，直接改写条目字段）
+	oldHash := jwtx.HashRefreshToken(tokens.RefreshToken)
+	require.NoError(t, rdb.HSet(t.Context(), "user:refresh:"+testUserID+":"+oldHash,
+		"used_at", time.Now().Add(-2*time.Minute).Format(time.RFC3339Nano)).Err())
+
+	before := testutil.ToFloat64(jwtx.RefreshTokenReuseTotal)
+	_, _, err = svc.Refresh(t.Context(), tokens.RefreshToken)
+	assertAppErr(t, err, apperr.ErrUnauthorized.Code, "refresh token 无效")
+	assert.Equal(t, before+1, testutil.ToFloat64(jwtx.RefreshTokenReuseTotal), "泄露判定必须递增指标（J9）")
+
+	// 首次即吊销（J10）：revoked_at 落盘 + 该用户全部条目被删
+	assert.Equal(t, int64(1), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
+	assert.Equal(t, int64(0), rdb.Exists(t.Context(), "user:refresh:"+testUserID+":"+jwtx.HashRefreshToken(victim)).Val())
+
+	// 受害者持有的活 token 同样失效（条目已删 → 反查即拒绝）
+	_, _, err = svc.Refresh(t.Context(), victim)
+	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
+}
+
+// TestRefresh_DisabledUserRejected：账号被禁用后，其持有的 refresh 条目即使仍在
+// 也不得再换出新 access token（每次刷新按 user_id 回读权威行）。
+func TestRefresh_DisabledUserRejected(t *testing.T) {
+	newObserverLogger(t)
+	disabled := activeUser(testUserID, testEmail, model.UserStatusDisabled)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: disabled},
+	}
+	svc, _ := newAuthSvc(t, st)
+	tokens := loginOK(t, svc, testEmail)
+
+	_, _, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 }
 
 func TestRefresh_InvalidToken(t *testing.T) {
 	svc, _ := newAuthSvc(t, &authStore{})
 
-	t.Run("过期token", func(t *testing.T) {
+	t.Run("未签发的不透明串", func(t *testing.T) {
 		newObserverLogger(t)
-		_, _, err := svc.Refresh(t.Context(), expiredRefreshToken(testUserID, model.RoleCustomer))
+		never, err := jwtx.GenerateRefreshToken()
+		require.NoError(t, err)
+		_, _, err = svc.Refresh(t.Context(), never)
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 	})
 
 	t.Run("access token 误用", func(t *testing.T) {
 		newObserverLogger(t)
-		access, err := jwtx.GenerateAccessToken(testUserID, model.RoleCustomer, testJWTSecret)
+		access, err := jwtx.GenerateAccessToken(testUserID, model.RoleCustomer, 1, testJWTSecret)
 		require.NoError(t, err)
 		_, _, err = svc.Refresh(t.Context(), access)
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 	})
 
-	t.Run("签名伪造", func(t *testing.T) {
+	t.Run("空串", func(t *testing.T) {
 		newObserverLogger(t)
-		forged, err := jwtx.GenerateRefreshToken(testUserID, model.RoleCustomer, "wrong-secret")
-		require.NoError(t, err)
-		_, _, err = svc.Refresh(t.Context(), forged)
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
-	})
-
-	t.Run("乱串", func(t *testing.T) {
-		newObserverLogger(t)
-		_, _, err := svc.Refresh(t.Context(), "not-a-jwt")
+		_, _, err := svc.Refresh(t.Context(), "")
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 	})
 }
 
 func TestRefresh_StoreDown(t *testing.T) {
-	st := &authStore{
-		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
-	}
+	// fail-closed 两条路径分别注入：反查（get）与原子 rotation（eval 脚本）
+	t.Run("反查失败-503", func(t *testing.T) {
+		newObserverLogger(t)
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rdb.Close() })
+		rdb.AddHook(failCmdHook{names: map[string]bool{"get": true}})
 
-	// fail-closed 两路径分别注入：RevokedAt（get）与 MarkUsedIfAbsent（setnx 语义
-	// 由 SET ... PX 承载，go-redis 带过期时间的 SetNX 下发命令名为 set）
-	for _, cmd := range []string{"get", "set"} {
-		t.Run(cmd+"失败-503", func(t *testing.T) {
-			newObserverLogger(t)
-			mr := miniredis.RunT(t)
-			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-			t.Cleanup(func() { _ = rdb.Close() })
-			rdb.AddHook(failCmdHook{names: map[string]bool{cmd: true}})
+		svc := service.NewAuthService(&authStore{}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+		tok, err := jwtx.GenerateRefreshToken()
+		require.NoError(t, err)
+		_, _, err = svc.Refresh(t.Context(), tok)
+		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token 服务不可用")
+	})
 
-			svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
-			// get 路径在标记前查询吊销时间；set 路径需先通过 get——两命令不同时挂
-			refresh, err := jwtx.GenerateRefreshToken(testUserID, model.RoleCustomer, testJWTSecret)
-			require.NoError(t, err)
+	t.Run("rotation 失败-503", func(t *testing.T) {
+		newObserverLogger(t)
+		st := &authStore{
+			byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+			byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		}
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rdb.Close() })
+		svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+		tokens := loginOK(t, svc, testEmail) // 登录不经过 eval，先完成建档
 
-			_, _, err = svc.Refresh(t.Context(), refresh)
-			assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token 服务不可用")
-		})
-	}
-}
-
-func TestRefresh_AnomalyRevokesAll(t *testing.T) {
-	newObserverLogger(t)
-	st := &authStore{
-		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
-	}
-	svc, rdb := newAuthSvc(t, st)
-	tokens := loginOK(t, svc, testEmail)
-
-	// 正常轮换一次：受害者（合法用户）持有新 token，旧 token 落入攻击者手中
-	_, victimRefresh, err := svc.Refresh(t.Context(), tokens.RefreshToken)
-	require.NoError(t, err)
-
-	// 攻击者重放旧 token：阈值 3（auth.go anomalyThreshold）内逐次拒绝（reuse），
-	// 第 4 次（>3）触发异常吊销
-	for i := 1; i <= 3; i++ {
+		rdb.AddHook(failCmdHook{names: map[string]bool{"eval": true}})
 		_, _, err := svc.Refresh(t.Context(), tokens.RefreshToken)
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
-		t.Logf("第 %d 次重放按 reuse 拒绝", i)
-	}
-	_, _, err = svc.Refresh(t.Context(), tokens.RefreshToken)
-	assertAppErr(t, err, apperr.ErrUnauthorized.Code, "refresh token 无效")
-
-	// 吊销已落 Redis（revoked_at 时间戳）
-	assert.Equal(t, int64(1), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
-
-	// 受害者持有的活 token（Redis 中无任何 key）刷新 → 401（J10 活 token 同样失效）
-	_, _, err = svc.Refresh(t.Context(), victimRefresh)
-	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
-
-	// 攻击者继续重放被盗 token → 仍 401（吊销时刻检查先行，不得"解封"）
-	_, _, err = svc.Refresh(t.Context(), tokens.RefreshToken)
-	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
+		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token 服务不可用")
+	})
 }
 
 // --- ChangePassword（U6 fail-closed 时序）---
@@ -642,19 +748,4 @@ func TestChangePassword_DailyFailLockout(t *testing.T) {
 	})
 }
 
-// expiredRefreshToken 用测试密钥手签一枚已过期的 refresh token（jwtx 生成器固定 7d TTL，无法直接造过期样本）。
-func expiredRefreshToken(userID, role string) string {
-	claims := jwtx.CustomClaims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Minute)),
-			IssuedAt:  jwt.NewNumericDate(time.Now().Add(-8 * 24 * time.Hour)),
-			Issuer:    "ceramic-trade",
-			ID:        "expired-token-id",
-		},
-		UserID:    userID,
-		Role:      role,
-		TokenType: "refresh",
-	}
-	s, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, &claims).SignedString([]byte(testJWTSecret))
-	return s
-}
+

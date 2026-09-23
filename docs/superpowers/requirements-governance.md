@@ -92,3 +92,13 @@
 ### 机械回执（可再生，不留文件）
 - 最近全绿：**2026-09-13**。`doclint`：定义 592 / 真悬空 0 / 撞号 0 / 表格异常 0 / **H 段关系型不变量全部成立** / 退出码 0（同日历史修复项回归 86/86，断言清单已化为 H 段）
 - 运行：`python3 scripts/review/doclint.py`（stdout；需要留存时 `--out <路径>`）——**唯一常驻工具**，只读、幂等
+
+### 存量代码审查登记（2026-09-22 · `pkg/jwtx` + user-svc 契约面）
+
+| 项 | 结论 |
+|---|---|
+| 判定统计 | 本轮 11 项：不符合需求 5 / 基础设施不一致 2 / 代码缺陷 4；「代码更优」3 条裁决为**保留代码 + 改文档**；需求疑点 5 条按建议落文档，另新增 2 条（refresh 定位键缺失、U24 fail-open 与 J3 结构性冲突） |
+| 代码落地 | jwtx：J3 / J4 / J13 原语（不透明串 / SHA-256 hex / HKDF-SHA256 + AES-256-GCM）、删 `jti` 与 rotation 编排（§3.5「API 归属」）、`iat` 必需 + `region_id` 双向校验 + `logSafe`；user-svc：U24 存储（Hash + 反查键 + idx + 900s 吊销时间戳 + 原子 rotation 脚本）与 Refresh 全流程（60s 窗口 / `replaced_by` 链回溯 / 首次即吊销） |
+| 文档登记 | GC17 附表 A 新增 `user:refresh_lookup:{token_hash}`；J3 / J4 定位口径；J12 补 `kid` 语义；M4 + U24 登记 store 预算 2s；L18 `refresh` / L19 `reuse_detected`；U24 补分工句、账号权威与 status 闸门、登录 fail-closed |
+| 未执行 | `services/*` 其余历史偏差（契约 message 中文化等）；user-svc 7 个测试函数期待未脱敏邮箱（GC46 / L21 `MaskEmail`）待按 `x***@domain` 批量修订 |
+| 机械回执 | 2026-09-22：`doclint` 定义 621 / 真悬空 0 / 表格异常 0 / 退出码 0（悬空 13 = 既有方案事件）；`cd pkg && go build ./...` / `go vet ./...` / `go test -race ./jwtx/...` / `golangci-lint run ./jwtx/...` 全绿；user-svc `go build ./...` + `go vet -tags integration ./...` 通过 |

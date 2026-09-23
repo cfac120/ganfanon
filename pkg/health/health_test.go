@@ -5,8 +5,9 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/health"
@@ -87,47 +88,83 @@ func TestReadyHandler_OneFails(t *testing.T) {
 	assert.JSONEq(t, `{"status":"not ready","errors":["redis: timeout"]}`, w.Body.String())
 }
 
+// TestReadyHandler_Timeout 用 synctest 虚拟时钟验证 2s 超时（GR107）：真实时钟下本用例要等
+// 2s；气泡内时钟只在所有协程持久阻塞时推进，阻塞点一到即跳到超时时刻——断言确定性、耗时归零。
+// （checkers_test.go 走 miniredis / sarama mock broker 真实网络，不适用 synctest。）
 func TestReadyHandler_Timeout(t *testing.T) {
-	c := MockNamedChecker{svc: "redis", delay: 3 * time.Second}
+	synctest.Test(t, func(t *testing.T) {
+		c := MockNamedChecker{svc: "redis", delay: 3 * time.Second}
 
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(&c))
+		gin.SetMode(gin.TestMode)
+		router := gin.New()
+		router.GET("/ready", health.ReadyHandler(&c))
 
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/ready", nil)
+		w := httptest.NewRecorder()
 
-	router.ServeHTTP(w, req)
-	assert.Equal(t, 503, w.Code)
-	assert.Contains(t, w.Body.String(), "context deadline exceeded")
-	// 验证错误格式 "redis: context deadline exceeded"
-	assert.True(t, strings.Contains(w.Body.String(), `"redis: context deadline exceeded"`),
-		"expected error format: redis: context deadline exceeded")
+		router.ServeHTTP(w, req)
+		assert.Equal(t, 503, w.Code)
+		// 验证错误格式 "redis: context deadline exceeded"
+		assert.Contains(t, w.Body.String(), `"redis: context deadline exceeded"`,
+			"expected error format: redis: context deadline exceeded")
+	})
 }
 
-// TestReadyHandler_Parallel 验证 C-4 修复：3 个 checker 并行执行，总耗时 ≈ max 而非 sum。
-// 串行版本理论耗时 600ms（3×200ms），并行应 < 350ms。
+// startBarrier 验证 ReadyHandler 并行语义：所有 checker 到齐才放行——串行执行时第一个
+// checker 会阻塞至 2s 超时返回 503；只有真正并行才能全部到齐并返回 200。
+type startBarrier struct {
+	mu      sync.Mutex
+	arrived int
+	total   int
+	started chan struct{}
+}
+
+func newStartBarrier(total int) *startBarrier {
+	return &startBarrier{total: total, started: make(chan struct{})}
+}
+
+func (b *startBarrier) wait(ctx context.Context) error {
+	b.mu.Lock()
+	b.arrived++
+	if b.arrived == b.total {
+		close(b.started)
+	}
+	b.mu.Unlock()
+	select {
+	case <-b.started:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type barrierChecker struct {
+	name string
+	b    *startBarrier
+}
+
+func (c *barrierChecker) Check(ctx context.Context) error { return c.b.wait(ctx) }
+func (c *barrierChecker) Name() string                    { return c.name }
+
+// TestReadyHandler_Parallel 验证 C-4 修复：checker 并行执行。用 startBarrier 做确定性
+// 证明（替换旧版墙钟 <350ms 断言，消除负载敏感 flake）：
+// 三个 checker 共享栅栏，全部到齐才放行；串行执行会卡在 2s 超时返回 503，只有并行才 200。
 func TestReadyHandler_Parallel(t *testing.T) {
-	c1 := MockNamedChecker{svc: "mysql", delay: 200 * time.Millisecond}
-	c2 := MockNamedChecker{svc: "redis", delay: 200 * time.Millisecond}
-	c3 := MockNamedChecker{svc: "kafka", delay: 200 * time.Millisecond}
+	b := newStartBarrier(3)
+	c1 := &barrierChecker{name: "mysql", b: b}
+	c2 := &barrierChecker{name: "redis", b: b}
+	c3 := &barrierChecker{name: "kafka", b: b}
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(&c1, &c2, &c3))
+	router.GET("/ready", health.ReadyHandler(c1, c2, c3))
 
 	req := httptest.NewRequest("GET", "/ready", nil)
 	w := httptest.NewRecorder()
 
-	start := time.Now()
 	router.ServeHTTP(w, req)
-	elapsed := time.Since(start)
-
 	assert.Equal(t, 200, w.Code)
-	// 串行需 600ms；并行应接近单个 checker 的 200ms
-	// 留 100ms 余量给 goroutine 调度和 JSON 编码
-	assert.Less(t, elapsed, 350*time.Millisecond,
-		"ready handler should run checkers in parallel, elapsed=%v", elapsed)
+	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
 }
 
 // TestReadyHandler_ParallelCollectsAllErrors 验证并行时多个 checker 失败的错误都被收集（不仅首个）。
@@ -149,4 +186,58 @@ func TestReadyHandler_ParallelCollectsAllErrors(t *testing.T) {
 	assert.Contains(t, body, "mysql: mysql down")
 	assert.Contains(t, body, "redis: redis down")
 	assert.Contains(t, body, "kafka: kafka down")
+}
+
+// panicChecker 在 Check 内恒 panic，用于回归「checker panic 不得逃逸终止进程」
+// （errgroup / 轮询协程没有 gin.Recovery 兜底；gRPC 侧用例见 grpc_health_test.go）。
+type panicChecker struct{ name string }
+
+func (c *panicChecker) Name() string                { return c.name }
+func (c *panicChecker) Check(context.Context) error { panic("checker exploded") }
+
+// TestReadyHandler_CheckerPanicReturns503 回归防护：checker 在 errgroup 协程内 panic 时
+// 必须收敛为 503 错误条目，而不是让整个进程崩溃（gin.Recovery 只覆盖请求协程）。
+func TestReadyHandler_CheckerPanicReturns503(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(gin.Recovery()) // 反证：请求级 recovery 兜不住 errgroup 协程内的 panic
+	router.GET("/ready", health.ReadyHandler(&panicChecker{name: "mysql"}))
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+
+	assert.Equal(t, 503, w.Code)
+	assert.Contains(t, w.Body.String(), "mysql: panic: checker exploded")
+}
+
+// TestReadyHandler_NoCheckers 锁定边界契约（C103）：`ReadyHandler()` 不传 checker 时
+// 直接返 200 ready（errgroup 循环不进入、errors slice 为空），与 K8s readiness 无依赖
+// 服务的预期行为对齐，H2/H3 未字面登记。将来若有人在 handler 入口新增“至少一个
+// checker”校验会破坏本断言。
+func TestReadyHandler_NoCheckers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/ready", health.ReadyHandler())
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+
+	assert.Equal(t, 200, w.Code)
+	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
+}
+
+// TestReadyHandler_NilChecker 锁定 nil checker 入 REST 路径后的行为（C107 同 H4 补充）：
+// `checker.Name()` 对 nil 接口触发 panic，checkWithRecover 必须收敛为「unknown: panic:」
+// 错误条目，进程存活。
+func TestReadyHandler_NilChecker(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/ready", health.ReadyHandler(nil))
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+
+	assert.Equal(t, 503, w.Code)
+	assert.Contains(t, w.Body.String(), "unknown: panic:",
+		"nil checker 应被 checkWithRecover 收敛为 unknown panic 错误条目")
 }

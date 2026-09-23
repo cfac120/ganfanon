@@ -29,11 +29,13 @@ const (
 	auditActionLogout          = "logout"
 )
 
-// 异常检测参数（J10）：同一用户 5min 内 >3 次已用 token 尝试触发吊销全部。
-// 进程内计数的副本限制已在 jwtx.AnomalyDetector 注释声明。
+// refresh 复用判定与状态机常量（J9 / J10 / GC36 / U24）。
 const (
-	anomalyWindow    = 5 * time.Minute
-	anomalyThreshold = 3
+	// refreshReuseWindow = 60s（J9）：`used_at` 在此窗口内的复用视为同一设备的重试/并发刷新，
+	// 返回 replaced_by 指向的同一条 token（不新发）；超过窗口判定为凭据泄露（J10 首次即吊销）。
+	refreshReuseWindow = 60 * time.Second
+	// refreshChainMaxHops 为 replaced_by 链回溯上限（J9 链式 rotation 回溯，防脏数据成环）。
+	refreshChainMaxHops = 16
 )
 
 // dailyFailLimit 自然日输错密码锁定阈值（U5/U6）：登录与改密均为 5 次，
@@ -50,27 +52,27 @@ func loginFailKey(email string) string { return "user:login_fail:" + email }
 // pwdFailKey 改密输错计数（按 userID——改密在登录态下，认证身份可得）。
 func pwdFailKey(userID string) string { return "user:pwd_fail:" + userID }
 
-// AuthService 登录与令牌生命周期（实施计划 §4.2 U5/U6）。
+// AuthService 登录与令牌生命周期（U5/U6；refresh 侧按 U24 落地）。
 type AuthService struct {
-	store      store.Store     // MySQL 持久层（与 tokenStore 职责不同，勿混淆）
-	tokenStore jwtx.TokenStore // refresh 轮换/吊销（Redis）
-	rdb        *redis.Client   // 自然日输错计数（与 tokenStore 同源 Redis，见 dailyFailLimit）
-	detector   *jwtx.AnomalyDetector
-	secret     string         // J0：仅构造时从 viper.GetString("jwt.secret") 注入一次，禁止字面量
-	loc        *time.Location // 业务时区（"次日零点"解锁口径），缺省 time.Local
+	store      store.Store      // MySQL 持久层（与 tokenStore 职责不同，勿混淆）
+	tokenStore store.TokenStore // refresh 条目 / 反查键 / 吊销时间戳（Redis，U24）
+	rdb        *redis.Client    // 自然日输错计数（与 tokenStore 同源 Redis，见 dailyFailLimit）
+	secret     string           // J0：仅构造时从 viper.GetString("jwt.secret") 注入一次，禁止字面量
+	loc        *time.Location   // 业务时区（"次日零点"解锁口径），缺省 time.Local
 	withTx     TxFunc
 }
 
-// NewAuthService 组装 AuthService。tokenStore 传 jwtx.TokenStore 实现
-// （NewRedisTokenStore），不得传 MySQL Store——类型不匹配无法编译；
-// rdb 与 tokenStore 通常同一 Redis 实例（不同职责不同 key，见 dailyFailLimit 注释）。
+// NewAuthService 组装 AuthService。tokenStore 传 store.NewRedisTokenStore 的返回值
+// （store.TokenStore），不得传 MySQL Store——类型不匹配无法编译；rdb 与 tokenStore
+// 通常同一 Redis 实例（不同职责不同 key，见 dailyFailLimit 注释）。
+// `JWT_SECRET_PREV`（J12 前驱密钥）只用于**验签侧**（M4 中间件 / N2 握手），本服务
+// 签发一律用当前密钥，故不注入。
 // loc 可选：业务时区（L7——部署时区≠业务时区时"次日零点"解锁按业务口径），缺省 time.Local。
-func NewAuthService(store store.Store, tokenStore jwtx.TokenStore, rdb *redis.Client, secret string, withTx TxFunc, loc ...*time.Location) *AuthService {
+func NewAuthService(store store.Store, tokenStore store.TokenStore, rdb *redis.Client, secret string, withTx TxFunc, loc ...*time.Location) *AuthService {
 	svc := &AuthService{
 		store:      store,
 		tokenStore: tokenStore,
 		rdb:        rdb,
-		detector:   jwtx.NewAnomalyDetector(anomalyWindow, anomalyThreshold),
 		secret:     secret,
 		loc:        time.Local,
 		withTx:     withTx,
@@ -161,13 +163,17 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*Login
 
 	role := u.Role // 单角色模型：users.role 列随用户行直接带出，免二次查询
 
-	access, err := jwtx.GenerateAccessToken(u.ID, role, s.secret)
+	access, err := jwtx.GenerateAccessToken(u.ID, role, u.RegionID, s.secret)
 	if err != nil {
 		return nil, fmt.Errorf("auth: generate access token: %w", err)
 	}
-	refresh, err := jwtx.GenerateRefreshToken(u.ID, role, s.secret)
+	// refresh 为不透明串（J3）：生成后立即建条目（J13 密文封装）；建档失败一律不得下发
+	// 不可用的 token（fail-closed → 503）。
+	refresh, err := s.issueRefresh(ctx, u.ID, "")
 	if err != nil {
-		return nil, fmt.Errorf("auth: generate refresh token: %w", err)
+		logger.LFromContext(ctx).Error("auth: issue refresh token failed",
+			zap.String("user_id", u.ID), zap.Error(err))
+		return nil, apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
 	}
 
 	// 成功登录清零当日计数（若不清零，昨日/早前失败会累积误锁正常用户）
@@ -185,36 +191,190 @@ func (s *AuthService) auditLoginFailure(ctx context.Context, email string) {
 	logger.AuditFailure(logger.LFromContext(ctx), email, auditActionLogin, "user:"+email, "failure")
 }
 
-// Refresh 刷新 token（U6 rotation）：委托 jwtx.RotateRefreshToken 完成验证、
-// 原子标记已用与异常检测，成功返回新双 token。token 无效/复用/已吊销/过期均 401
-// （不区分具体原因，避免向攻击者泄漏状态）；token store 不可用 503（fail-closed，
-// 绝不在 Redis 故障期间签发新 token）。
+// Refresh 刷新 token（U6 rotation，U24 落地）。不透明 refresh token 只作定位键（J3/J4）：
+// 经 `user:refresh_lookup:{token_hash}` 反查 user_id → 回读权威用户行（role / region_id /
+// status 的唯一来源——token 不承载 claims，故不存在"沿用旧 role"问题）→ 按 U24 状态机处置：
+//
+//   - active：原子 rotation（脚本内完成 active → used + 新条目建档）；
+//   - used 且 now−used_at ≤ 60s：同一设备重试/并发刷新，沿 `replaced_by` 链回溯至当前
+//     active 条目并**返回该条目的同一条 token（不新发，J9）**；
+//   - used 且链断裂 / `replaced_by` / `used_at` 缺失（脏数据）：降级为窗口内正常 rotation
+//     新发 + WARN + 审计（result=reuse_detected），**不计异常**（J9）；
+//   - used 且超窗：判定凭据泄露——WARN + `refresh_token_reuse_total` + **首次即 RevokeAll**
+//     （J10 不设累计阈值）+ 审计，返回 401。
+//
+// 401 = 无效 / 复用 / 已吊销（不区分原因，避免向攻击者泄漏状态）；store 不可用 503
+// （fail-closed，绝不在 Redis 故障期间签发新 token）。
 func (s *AuthService) Refresh(ctx context.Context, oldRefreshToken string) (string, string, error) {
-	// claims 由 RotateRefreshToken 直接返回（成功路径免二次验签——二次验签失败会
-	// 丢弃已签发的新 token，客户端重试遇复用 401）
-	access, refresh, claims, err := jwtx.RotateRefreshToken(ctx, s.tokenStore, s.detector, oldRefreshToken, s.secret)
+	if oldRefreshToken == "" {
+		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+	}
+	oldHash := jwtx.HashRefreshToken(oldRefreshToken)
+	userID, ok, err := s.tokenStore.LookupUser(ctx, oldHash)
 	if err != nil {
-		switch {
-		case errors.Is(err, jwtx.ErrAnomalyDetected):
-			logger.LFromContext(ctx).Warn("auth: refresh anomaly detected, all tokens revoked",
-				zap.Error(err))
+		logger.LFromContext(ctx).Error("auth: refresh lookup failed", zap.Error(err))
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+	}
+	if !ok {
+		// J3：不存在即拒绝（被 RevokeAll 删除 / 从未签发 / 乱串均落此分支）
+		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+	}
+	u, err := s.store.GetUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, model.ErrUserNotFound) {
 			return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
-		case errors.Is(err, jwtx.ErrTokenReused),
-			errors.Is(err, jwtx.ErrTokenRevoked),
-			errors.Is(err, jwtx.ErrTokenExpired),
-			errors.Is(err, jwtx.ErrTokenTypeMismatch),
-			errors.Is(err, jwtx.ErrTokenInvalidSignature),
-			errors.Is(err, jwtx.ErrTokenMalformed):
-			// 含算法不符/格式错等客户端伪造输入——一律 401，不落入 503 分支
-			return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
-		default:
-			// 仅 token store 等基础设施故障（"check token revocation failed" 等包装）归 503
-			return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
 		}
+		return "", "", fmt.Errorf("auth: refresh get user: %w", err)
+	}
+	if u.Status != model.UserStatusActive {
+		// 禁用 / 待审核：会话不再可用（401 = 未认证语义，FE8；客户端据此清本地 token）
+		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
 	}
 
-	logger.Audit(logger.LFromContext(ctx), claims.UserID, auditActionRefresh, "user:"+claims.UserID, "success")
-	return access, refresh, nil
+	newToken, newCipher, err := s.newRefreshMaterial()
+	if err != nil {
+		logger.LFromContext(ctx).Error("auth: generate refresh token failed",
+			zap.String("user_id", userID), zap.Error(err))
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+	}
+	newHash := jwtx.HashRefreshToken(newToken)
+	now := time.Now()
+	res, err := s.tokenStore.Rotate(ctx, userID, oldHash, newHash, newCipher, now)
+	if err != nil {
+		logger.LFromContext(ctx).Error("auth: rotate refresh token failed",
+			zap.String("user_id", userID), zap.Error(err))
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+	}
+
+	switch res.Outcome {
+	case store.RotateRotated:
+		return s.finishRefresh(ctx, u, newToken)
+	case store.RotateMissing:
+		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+	case store.RotateUsed:
+		// 复用分支：继续下方窗口判定
+	default:
+		logger.LFromContext(ctx).Error("auth: unexpected rotate outcome",
+			zap.String("user_id", userID), zap.String("outcome", string(res.Outcome)))
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+	}
+
+	if !res.HasUsedAt {
+		// 脏数据（used_at 缺失）：不得判泄露（J9），按窗口内正常 rotation 降级新发
+		return s.degradedRefresh(ctx, u, userID, oldHash, newToken, newCipher, now, "used_at missing")
+	}
+	if now.Sub(res.UsedAt) > refreshReuseWindow {
+		return s.handleTokenLeak(ctx, userID, res)
+	}
+	token, ok := s.activeTokenInChain(ctx, userID, res.ReplacedBy)
+	if !ok {
+		// replaced_by 缺失 / 链断裂 / 整链无 active：降级新发（J9，不计异常）
+		return s.degradedRefresh(ctx, u, userID, oldHash, newToken, newCipher, now,
+			"replaced_by missing or chain broken")
+	}
+	// 窗口内复用：返回 replaced_by 链上 active 条目的同一条 token（不新发第三条）
+	return s.finishRefresh(ctx, u, token)
+}
+
+// issueRefresh 生成不透明 refresh token（J3）、封装密文（J13）并建档（U24）；
+// rotatedFrom 为空表示非 rotation 来源（登录新发）。
+func (s *AuthService) issueRefresh(ctx context.Context, userID, rotatedFrom string) (string, error) {
+	token, cipherText, err := s.newRefreshMaterial()
+	if err != nil {
+		return "", err
+	}
+	if err := s.tokenStore.Issue(ctx, userID, jwtx.HashRefreshToken(token), cipherText, rotatedFrom, time.Now()); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// newRefreshMaterial 生成 token 及其 J13 密文（不落库）。
+func (s *AuthService) newRefreshMaterial() (token, payloadCipher string, err error) {
+	token, err = jwtx.GenerateRefreshToken()
+	if err != nil {
+		return "", "", fmt.Errorf("auth: generate refresh token: %w", err)
+	}
+	payloadCipher, err = jwtx.EncryptRefreshPayload(s.secret, token)
+	if err != nil {
+		return "", "", fmt.Errorf("auth: seal refresh payload: %w", err)
+	}
+	return token, payloadCipher, nil
+}
+
+// finishRefresh 为既有活跃条目签发新的 access token 并落成功审计（refresh 值原样回传）。
+func (s *AuthService) finishRefresh(ctx context.Context, u *model.User, refreshToken string) (string, string, error) {
+	access, err := jwtx.GenerateAccessToken(u.ID, u.Role, u.RegionID, s.secret)
+	if err != nil {
+		return "", "", fmt.Errorf("auth: generate access token: %w", err)
+	}
+	logger.Audit(logger.LFromContext(ctx), u.ID, auditActionRefresh, "user:"+u.ID, "success")
+	return access, refreshToken, nil
+}
+
+// activeTokenInChain 沿 `replaced_by` 链回溯到当前 active 条目并解出它的 token 明文（J9）：
+// 窗口内的链式 rotation（token1 → token2 → token3 后复用 token1）必须返回 active 那一条。
+// 链断裂 / 整链无 active / 密文不可解 → ok=false，由调用方降级新发。
+func (s *AuthService) activeTokenInChain(ctx context.Context, userID, start string) (string, bool) {
+	hash := start
+	for hop := 0; hop < refreshChainMaxHops; hop++ {
+		if hash == "" {
+			return "", false
+		}
+		entry, ok, err := s.tokenStore.Entry(ctx, userID, hash)
+		if err != nil {
+			logger.LFromContext(ctx).Error("auth: read refresh chain entry failed",
+				zap.String("user_id", userID), zap.Error(err))
+			return "", false
+		}
+		if !ok {
+			return "", false // 链断裂：replaced_by 指向的条目已不存在
+		}
+		switch entry.Status {
+		case store.RefreshStatusActive:
+			token, err := jwtx.DecryptRefreshPayload(s.secret, entry.Payload)
+			if err != nil {
+				logger.LFromContext(ctx).Warn("auth: decrypt active refresh payload failed",
+					zap.String("user_id", userID), zap.Error(err))
+				return "", false
+			}
+			return token, true
+		case store.RefreshStatusUsed:
+			hash = entry.ReplacedBy
+		default:
+			return "", false // 脏数据（状态不在 active / used 两态内）
+		}
+	}
+	return "", false // 超过回溯上限（异常长链 / 成环），按链断裂降级
+}
+
+// degradedRefresh 降级路径（J9：链断裂或脏数据）：按窗口内正常 rotation 新发 + WARN + 审计，
+// 不计异常、不吊销。旧条目回填 `replaced_by`（已有 `used_at` 不覆盖）。
+func (s *AuthService) degradedRefresh(ctx context.Context, u *model.User, userID, oldHash, newToken, newCipher string, now time.Time, reason string) (string, string, error) {
+	logger.LFromContext(ctx).Warn("auth: refresh reuse degraded to new issue",
+		zap.String("user_id", userID), zap.String("reason", reason))
+	if err := s.tokenStore.Reissue(ctx, userID, oldHash, jwtx.HashRefreshToken(newToken), newCipher, now); err != nil {
+		logger.LFromContext(ctx).Error("auth: reissue refresh token failed",
+			zap.String("user_id", userID), zap.Error(err))
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+	}
+	logger.Audit(logger.LFromContext(ctx), userID, auditActionRefresh, "user:"+userID, "reuse_detected")
+	return s.finishRefresh(ctx, u, newToken)
+}
+
+// handleTokenLeak 处置超过窗口的复用（J9 / J10）：WARN + `refresh_token_reuse_total` 递增 +
+// 首次判定即 `RevokeAll`（不设累计阈值）+ 审计（result=reuse_detected），随后 401。
+func (s *AuthService) handleTokenLeak(ctx context.Context, userID string, res store.RotateResult) (string, string, error) {
+	jwtx.RefreshTokenReuseTotal.Inc()
+	logger.LFromContext(ctx).Warn("auth: refresh token reused beyond window, possible token theft",
+		zap.String("user_id", userID), zap.Time("used_at", res.UsedAt))
+	if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
+		logger.LFromContext(ctx).Error("auth: revoke all after token reuse failed",
+			zap.String("user_id", userID), zap.Error(err))
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+	}
+	logger.Audit(logger.LFromContext(ctx), userID, auditActionRefresh, "user:"+userID, "reuse_detected")
+	return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
 }
 
 // ChangePassword 改密（U6）：验旧密码 → 先吊销全部 refresh token（fail-closed）→

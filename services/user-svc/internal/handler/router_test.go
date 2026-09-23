@@ -39,7 +39,7 @@ const testJWTSecret = "test_secret"
 // mustToken 为测试签发 access token（M4）。
 func mustToken(t *testing.T, userID, role string) string {
 	t.Helper()
-	tok, err := jwtx.GenerateAccessToken(userID, role, testJWTSecret)
+	tok, err := jwtx.GenerateAccessToken(userID, role, 1, testJWTSecret)
 	require.NoError(t, err)
 	return tok
 }

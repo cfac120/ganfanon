@@ -245,8 +245,8 @@ func TestIPRateLimit_Concurrent_NoDataRace(t *testing.T) {
 
 func TestRoleRateLimit_DifferentRolesDifferentRates(t *testing.T) {
 	initTestLogger(t)
-	s_customer, _ := jwtx.GenerateAccessToken("usr_c", "customer", "test_secret")
-	s_admin, _ := jwtx.GenerateAccessToken("usr_a", "admin", "test_secret")
+	s_customer, _ := jwtx.GenerateAccessToken("usr_c", "customer", 1, "test_secret")
+	s_admin, _ := jwtx.GenerateAccessToken("usr_a", "admin", 1, "test_secret")
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -296,8 +296,8 @@ func TestRoleRateLimit_DifferentRolesDifferentRates(t *testing.T) {
 
 func TestRoleRateLimit_SameRoleIndependentUsers(t *testing.T) {
 	initTestLogger(t)
-	s_a, _ := jwtx.GenerateAccessToken("usr_a", "customer", "test_secret")
-	s_b, _ := jwtx.GenerateAccessToken("usr_b", "customer", "test_secret")
+	s_a, _ := jwtx.GenerateAccessToken("usr_a", "customer", 1, "test_secret")
+	s_b, _ := jwtx.GenerateAccessToken("usr_b", "customer", 1, "test_secret")
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -367,7 +367,7 @@ func TestRoleRateLimit_NoRoleSkipsCheck(t *testing.T) {
 }
 
 func TestRoleRateLimit_UnknownRoleSkipsCheck(t *testing.T) {
-	s_sales, _ := jwtx.GenerateAccessToken("usr_s", "sales", "test_secret")
+	s_sales, _ := jwtx.GenerateAccessToken("usr_s", "sales", 1, "test_secret")
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -395,8 +395,8 @@ func TestRoleRateLimit_UnknownRoleSkipsCheck(t *testing.T) {
 
 func TestRoleRateLimit_IPAndRoleBothLimited(t *testing.T) {
 	initTestLogger(t)
-	s_a, _ := jwtx.GenerateAccessToken("usr_a", "customer", "test_secret")
-	s_b, _ := jwtx.GenerateAccessToken("usr_b", "customer", "test_secret")
+	s_a, _ := jwtx.GenerateAccessToken("usr_a", "customer", 1, "test_secret")
+	s_b, _ := jwtx.GenerateAccessToken("usr_b", "customer", 1, "test_secret")
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -548,7 +548,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 	require.NoError(t, err)
 	defer cleanup2()
 
-	token, _ := jwtx.GenerateAccessToken("usr_test", "customer", "test_secret")
+	token, _ := jwtx.GenerateAccessToken("usr_test", "customer", 1, "test_secret")
 
 	router2 := gin.New()
 	handler2, err := middleware.RateLimitMiddleware(
@@ -597,7 +597,7 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 // TestRoleLimitRPS_DefaultsBurstDouble 验证 WithRoleLimitRPS 的 burst = rps × 2（GW3d / R560-4）。
 func TestRoleLimitRPS_DefaultsBurstDouble(t *testing.T) {
 	initTestLogger(t)
-	token, _ := jwtx.GenerateAccessToken("usr_burst", "customer", "test_secret")
+	token, _ := jwtx.GenerateAccessToken("usr_burst", "customer", 1, "test_secret")
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

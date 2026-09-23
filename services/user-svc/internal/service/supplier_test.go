@@ -509,11 +509,11 @@ func TestSupplierReview_NotPending(t *testing.T) {
 	svc := service.NewSupplierService(ms, countingWithTx(&txCalls))
 
 	err := svc.Review(t.Context(), "SUP-1", "approve", "", "ADMIN-1")
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Zero(t, txCalls, "非待审核不得开事务")
 
 	err = svc.Review(t.Context(), "SUP-1", "reject", "x", "ADMIN-1")
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Zero(t, txCalls)
 }
 
@@ -577,7 +577,7 @@ func TestSupplierReview_ConcurrentUpdate(t *testing.T) {
 	svc := service.NewSupplierService(ms, fakeWithTx())
 
 	err := svc.Review(t.Context(), "SUP-1", "approve", "", "ADMIN-1")
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Empty(t, recorded.FilterMessage("audit").All(), "未命中不得写成功审计")
 }
 

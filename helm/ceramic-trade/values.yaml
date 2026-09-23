@@ -121,6 +121,11 @@ global:
 services:
   gateway:
     port: 8080
+    # 探针/admin 独立端口（GR100）：/health /ready 只监听本端口，对外端口 8080 只跑业务与
+    # SSR。Ingress 的 `path: /` + Prefix 会把任意路径转到 8080（gateway-ingress.yaml），
+    # 探针路由若也挂在 8080，/ready 的依赖错误原文就经公网可读（后端服务不经 Ingress，
+    # 无此面）。gateway 实现时按 ADMIN_PORT 起独立监听器、只在上面注册探针路由。
+    adminPort: 9080
     ssrCookieKey: ""  # SSR_COOKIE_KEY（GC55）：HMAC 签名 SSR 会话 cookie，≥32B base64；生产必填
     db: false
     redis: true       # IP/角色限流计数器（GC17 ratelimit:{type}:{id}）

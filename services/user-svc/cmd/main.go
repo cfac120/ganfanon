@@ -39,7 +39,7 @@ func main() {
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: UnmarshalBaseConfig: %s", err.Error()))
 	}
-	svcCfg := loadSvcConfig()
+	svcCfg := loadSvcConfig(cfg)
 
 	//3. observability（otelx 统一 bootstrap；seed-admin 为独立 binary，见 cmd/seedadmin）
 	ctx := context.Background()
@@ -99,6 +99,7 @@ func main() {
 	txFunc := func(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return db.WithTx(ctx, database, fn)
 	}
+	// JWT_SECRET_PREV 只用于验签侧（M4 中间件，见下方 Deps.JWTSecretPrev），签发侧不注入
 	authSvc := service.NewAuthService(userStore, tokenStore, rdb, cfg.JWT.Secret, txFunc)
 	registerSvc := service.NewRegisterService(userStore, caClient, otpSvc, assigner, txFunc)
 	certAdminSvc := service.NewCertAdminService(userStore, caClient)
@@ -112,6 +113,7 @@ func main() {
 		DB:             database,
 		RDB:            rdb,
 		JWTSecret:      cfg.JWT.Secret,
+		JWTSecretPrev:  cfg.JWT.SecretPrev,
 		Revocation:     tokenStore,
 		AuthSvc:        authSvc,
 		RegisterSvc:    registerSvc,

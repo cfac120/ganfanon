@@ -126,7 +126,7 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 	// ② 邮箱唯一预检查（快速失败：不消耗 OTP、不调 ca-svc）
 	if _, err := s.store.GetUserByEmail(ctx, req.Email); err == nil {
 		s.auditRegisterFailure(ctx, req.Email, "email_already_exists")
-		return nil, apperr.ErrConflict.WithMessage("邮箱已存在")
+		return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
 	} else if !errors.Is(err, model.ErrUserNotFound) {
 		s.auditRegisterFailure(ctx, req.Email, "internal_error")
 		return nil, fmt.Errorf("register: check email: %w", err)
@@ -165,7 +165,7 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 	certID, err := s.ca.Issue(ctx, userID, req.Email, req.PublicKeyPem)
 	if err != nil {
 		s.auditRegisterFailure(ctx, req.Email, "issue_certificate_failed")
-		return nil, apperr.FromGRPCError(err).WithMessage("证书签发失败")
+		return nil, apperr.FromGRPCErrorNoFallback(err).WithMessage("证书签发失败")
 	}
 
 	u := buildRegisterUser(req, userID, certID, string(newHash), time.Now(), sales)
@@ -206,7 +206,7 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 			zap.String("email", req.Email), zap.Error(err))
 		compensate("create_user_failed")
 		if errors.Is(err, model.ErrEmailDuplicate) {
-			return nil, apperr.ErrConflict.WithMessage("邮箱已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
 		}
 		return nil, apperr.ErrServiceUnavailable.WithMessage("创建用户失败,请稍后再试")
 	}

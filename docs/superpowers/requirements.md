@@ -27,8 +27,8 @@
 ## 一、全局约束
 
 | # | 约束 | 适用范围 |
-|---|------|---------|
-| GC1 | 健康检查与就绪判定的实现口径（`/health` / `/ready` / checker / gRPC Health Checking Protocol）**以 pkg/health H1–H6 为权威源**。本表只保留三条跨服务附加口径：① **例外——发布走 Outbox 的服务（order / user / sourcing-svc）Kafka 不纳入 `/ready`**；② 纯 gRPC 服务不启业务 HTTP server，但必须另起 `METRICS_PORT` 暴露 `/metrics`（env 见 GC43；**user-svc 因 `:8081` 为 REST+gRPC h2c 混合端口，其 `/metrics` 同样走独立 `METRICS_PORT` `:9081`**）；③ K8s 探针：REST 服务 httpGet、纯 gRPC 服务用 **K8s 原生 gRPC 探针**（1.27 GA；探针不带调用方身份，服务端须豁免 gRPC Health 方法，见 `pkg/grpcx` 的 `healthMethodPrefix`）——**原 `exec` + `grpc_health_probe` 口径作废**（镜像无需内置该二进制）。**探针参数（R500-3）：** `initialDelaySeconds 5` + `periodSeconds` liveness **10** / readiness **5** + K8s 默认 `timeoutSeconds 1` / `failureThreshold 3`（就绪摘流量最坏 ≈ **20s**）；参数以 chart 的 `ceramic.restProbe` / `ceramic.grpcProbe` 为准，调参须同步本节。**路径口径（必须实现）：** liveness → `GET /health`（H1，不做依赖检查）；readiness → `GET /ready`（H2，全部 checker 通过）——纯 gRPC 服务两者均为 gRPC Health（DP3a，不存在 `/ready`）；**禁止把 liveness 指向 `/ready`**（依赖抖动会重启 Pod 而非仅摘流量，与 ① 的容错意图相悖） | 全部 8 服务 |
+| --- | ------ | --------- |
+| GC1 | 健康检查与就绪判定的实现口径（`/health` / `/ready` / checker / gRPC Health Checking Protocol）**以 pkg/health H1–H6 为权威源**。本表只保留三条跨服务附加口径：① **例外——发布走 Outbox 的服务（order / user / sourcing-svc）Kafka 不纳入 `/ready`**；**user-svc 的 REST `/ready` 只含 MySQL checker（`NewMySQLChecker`），Redis 不纳入**——Redis 故障按 GC37 降级放行（fail-open），不得因 Redis 抖动把全部 Pod 摘出流量（现行 `services/user-svc/internal/handler/router.go` 仍传 `NewRedisChecker`，待该服务实现阶段改造）；② 纯 gRPC 服务不启业务 HTTP server，但必须另起 `METRICS_PORT` 暴露 `/metrics`（env 见 GC43；**user-svc 因 `:8081` 为 REST+gRPC h2c 混合端口，其 `/metrics` 同样走独立 `METRICS_PORT` `:9081`**）；③ K8s 探针：REST 服务 httpGet、纯 gRPC 服务用 **K8s 原生 gRPC 探针**（1.27 GA；探针不带调用方身份，服务端须豁免 gRPC Health 方法，见 `pkg/grpcx` 的 `healthMethodPrefix`）——**原 `exec` + `grpc_health_probe` 口径作废**（镜像无需内置该二进制）。**探针参数（R500-3）：** `initialDelaySeconds 5` + `periodSeconds` liveness **10** / readiness **5** + readiness `timeoutSeconds 2`（**显式设置，与 H4 的每 Checker 2s 预算对齐**——探针预算小于 handler 预算时判决权落在探针上，慢而健康的依赖会被误摘）+ liveness 与 grpc 探针保持 K8s 默认 `timeoutSeconds 1` / `failureThreshold 3`（就绪摘流量最坏 ≈ **20s** = 3 × 5s 周期 + 单次 2s 预算）；参数以 chart 的 `ceramic.restProbe` / `ceramic.grpcProbe` 为准，调参须同步本节。**路径口径（必须实现）：** liveness → `GET /health`（H1，不做依赖检查）；readiness → `GET /ready`（H2，全部 checker 通过）——纯 gRPC 服务两者均为 gRPC Health（DP3a，不存在 `/ready`），**按 service 名区分：liveness = 空服务名（H6 `LivenessServiceName`，恒 SERVING、不受依赖影响）、readiness = `service: ready`（H6 `ReadinessServiceName`，依赖驱动）**；**禁止把 liveness 指向 `/ready`**（依赖抖动会重启 Pod 而非仅摘流量，与 ① 的容错意图相悖） | 全部 8 服务 |
 | GC2 | **统一错误响应格式的实现以 pkg/apperr E1–E9 为权威源**（响应结构 / 码段 / gRPC→HTTP 映射 / `trace_id` 提取 / 未列 code 兜底）。本表只保留一条跨服务口径：**订单与竞价状态机的非法迁移统一返回 `FailedPrecondition`（409）** | 全部 8 服务 |
 | GC5 | 废弃接口 `Deprecation: true` + `Sunset: <date>` 头、旧版本保留 30 天——**实现口径见 proto P9** | 6 个 REST 服务 |
 | GC6 | 所有 REST 输入通过 Gin binding 校验；gRPC 输入通过 `buf.validate` 规则校验 | 6 个 REST 服务 + 2 个纯 gRPC 服务 |
@@ -39,7 +39,7 @@
 | GC16 | Kafka 消费端通用模式（`processed_events` 幂等去重 + 应用层重试 + `consumer_dead_letter` 库表死信 + 手动 commit；**次数与退避参数见 OB7**）**以 pkg/outbox OB7 为权威源**（含 notify-svc 的 MongoDB 等效实现口径，N37） | 3 个 MySQL Kafka 消费服务（order / sourcing / product-svc）+ notify-svc |
 | GC17 | **Redis 使用规范（唯一权威源）：** ① **key 全清单见下方「Redis key 全清单（GC17 附表 A）」**；② 通用规则——除 `ca:crl` 与 Pub/Sub 频道外**所有 key 必须带 TTL**、禁止裸 key（必须带归属服务前缀）、**下单幂等不用 Redis**（OR16）、`maxmemory-policy=noeviction`；③ **实例配置与 ACL 分账号见「Redis 实例配置与 ACL（GC17 附表 B）」**。分布式锁的抢锁 / 续约 / 释放协议见 GC28 | 8 个 Redis 使用服务 |
 | GC18 | **Kafka 通知事件 Payload 目标字段双轨制：** 事件必须携带 `target_user_ids` 或 `target_roles` 二者之一，由发布方在发布前填好。① `target_user_ids`（用户 ID 列表）由**发布方**解析；② `target_roles`（角色名列表，**仅 #22** 使用）由 **notify-svc** 经 user-svc `ListUserIDsByRole` 解析（N21）。**订单不写 `coordinator_id`**；`sales_id` / `supplier_id` / `inspector_id` 为「当前负责人」引用（可更新），与 `customer_name` / `sales_name` 的下单一次性快照口径相反 | 5 个 Kafka 发布服务（**ca-svc 不接 Kafka**） |
-| GC19 | **Kafka Topic 按服务聚合：** 5 个 topic（`order-events` / `sourcing-events` / `user-events` / `payment-events` / `coupon-events`），分区按业务实体 ID hash，保留 7 天。Consumer Group 命名 `{service}-{purpose}`。**ca-svc 不接 Kafka**（见 CT9）；优惠券事件走 `coupon-events` 由 **product-svc** 发布 | 5 个发布服务 + 4 个消费服务 |
+| GC19 | **Kafka Topic 按服务聚合：** 5 个 topic（`order-events` / `sourcing-events` / `user-events` / `payment-events` / `coupon-events`），分区按业务实体 ID hash，保留 7 天。Consumer Group 命名 `{service}-{purpose}`。**topic 名经 `KAFKA_TOPIC_*` 注入**（GC43 / R540-1），服务读取注入值、**不得硬编码 topic 名**；**ca-svc 不接 Kafka**（见 CT9）；优惠券事件走 `coupon-events` 由 **product-svc** 发布 | 5 个发布服务 + 4 个消费服务 |
 | GC20 | 每服务独立 Database（共 6 库：`user_db` / `product_db` / `order_db` / `sourcing_db` / `payment_db` / `ca_db`；notify-svc 用 MongoDB `notify_db`），禁止跨库 JOIN。跨服务数据通过冗余字段 + Kafka 同步，实时数据 gRPC 单次调用 | 6 个 MySQL 服务 |
 | GC21 | **三端共用同一套 REST API（`/api/v1/`）：** gateway 对 Web 返回 HTML、对 Flutter 返回 JSON（按 `Accept` / `HX-Request` 分流，GW12），**服务层零适配**。后期 Flutter 客户端（管理后台 + 供应商端）零后端改动 | gateway + 全部业务服务 |
 | GC23 | REST 分页（默认 `page_size=20` / 上限 100 / 超限 400 / 响应含 `total`/`page`/`page_size` / SQL `LIMIT OFFSET`）的**实现权威源为 pkg/db D5（`Paginate` 归一化）与 pkg/middleware M6（`PagingQuery`）**。**例外：notify-svc 的 inbox 与会话历史用游标分页**（`created_at`+`_id` / `seq`，禁用 `skip`，N34 / FE3），不适用本条的 `LIMIT OFFSET` | 6 个含列表接口的服务 + notify-svc |
@@ -81,9 +81,10 @@
 > 归属服务即 ACL 分账号的放行主体（见附表 B）；**除 `ca:crl` 与 Pub/Sub 频道外所有 key 必须带 TTL**。**凡「次日零点」TTL（`user:login_fail` / `user:pwd_fail` / `user:otp_send` / `upload:presign:{user_id}:{day}`；`user:login_fail_ip` 除外——其为 1h）一律按 `Asia/Shanghai` 计算**（同 OR18 / 方案 §3.1）。
 
 | key 模式 | 类型 | TTL | 归属服务 | 用途 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `ca:crl` | Set | **无**（全清单唯一例外） | ca-svc | CRL 吊销集合，成员为证书 `serial_number`；**放行永远以 MySQL `status` 为准**，本集合只是纵深防御（CA3 ②） |
 | `user:refresh:{user_id}:{token_hash}` | Hash | 7d（各条目独立，不互相续期） | user-svc | 字段 `status` / `rotated_from` / `replaced_by` / `payload`（AES-256-GCM 密文，仅 `active` 持有，J13）/ `created_at` / `used_at`（U24） |
+| `user:refresh_lookup:{token_hash}` | String | 7d（随条目同寿命，不随使用续期） | user-svc | token_hash → user_id 反查：**不透明 refresh token 的唯一定位入口**（J3——刷新请求只带 token 本身，而条目键含 `user_id`）；签发 / rotation 时随条目建立，`RevokeAll` 与条目一并删除 |
 | `user:refresh_idx:{user_id}` | Set | 7d，每次 SADD 刷新至与最新条目同寿命 | user-svc | 该用户 refresh 条目索引，供 `RevokeAll` 枚举（缺失时 `SCAN` 兜底，U24） |
 | `user:revoked_at:{user_id}` | String | 900s | user-svc（写）/ M4（校验） | 吊销时刻；`token.iat < revoked_at` → 401（GC37） |
 | `user:challenge:{nonce_id}` | String | 5min | user-svc | 注册 / 补发 PoP nonce，**GETDEL 单次使用**（U2 / U21③） |
@@ -111,7 +112,7 @@
 ### Redis 实例配置与 ACL（GC17 附表 B）
 
 | 项 | 口径 |
-|---|---|
+| --- | --- |
 | 职责收敛 | **单实例**承载 10 类职责：CRL / refresh / 吊销时间戳 / 幂等键 / Pub-Sub / 限流 / leader 锁 / 登录与改密失败计数 / OTP 与 challenge nonce / 计数器与缓存（`order:seq`、`notify:role_members`） |
 | 容量与淘汰 | `maxmemory 256mb` + **`maxmemory-policy=noeviction`**——幂等键 / CRL / leader 锁 / refresh 都不允许被驱逐；写满**宁可报错**也不能静默丢关键键（驱逐后果是双重扣款、双 leader、验签放行） |
 | 持久化与备份 | **不持久化、不备份**（GC42）。丢失后果逐项登记：幂等键与限流计数自动重建、refresh 丢失 → 用户重新登录、`ca:crl` 丢失 → CA3 第 ③ 段 MySQL 兜底、leader 锁丢失 → 下轮重选（GC28）、**`order:seq` 丢失 → 由 DB 序号表 `order_seq` 接管（OR18），`orders.order_no` UNIQUE 为重号最后防线** |
@@ -124,7 +125,7 @@
 **分区键 = 事件的聚合根 ID**（保证同一聚合内事件有序；与 `outbox.aggregate_id` 同源）：
 
 | topic | 发布方 | 分区键 | 聚合根 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `order-events` | order-svc | `order_id` | 订单 |
 | `sourcing-events` | sourcing-svc | `sourcing_id` | 寻源单 |
 | `user-events` | user-svc | `supplier_id`（`user.supplier*` 系列）/ `user_id`（`user.name.changed`） | 供应商 / 用户 |
@@ -148,7 +149,7 @@
 各服务节（§4.1–§4.8、§5.2）的拦截器链装配须与本表一致；**可重试一律按方法标记 `grpcx.WithRetryable(ctx)`**，链上有 Retry 拦截器但调用未标记则不重试。
 
 | 下游 | 调用方 | 熔断 | 重试 | 超时 |
-|------|--------|------|------|------|
+| ------ | -------- | ------ | ------ | ------ |
 | payment-svc | order-svc | **不设** | **仅 `QueryPayment` 可重试 2 次**；`CreatePayment` / `ConfirmPay` / `Refund` **永不**（超时改走幂等键查询） | 3s；客户操作路径（`CreatePayment` / `ConfirmPay`）调用前手动覆盖为 5s |
 | ca-svc（合同路径） | order-svc | 独立实例 | `ContractRender` / `SubmitSignature` / `VoidContract` / `GetContractStatus` 均可重试，最多 2 次 | 5s |
 | product-svc（券路径） | order-svc | **不设** | `ValidateCoupon` 可重试 2 次；`RedeemCoupon` + `RollbackCoupon` **永不**（超时改走幂等查询） | 3s |
@@ -166,7 +167,7 @@
 ### 必测场景清单（GC32 的强制项）
 
 | 场景 | 断言 |
-|------|------|
+| ------ | ------ |
 | 支付事件丢失 | 轮询 `QueryPayment` 兜底推进到目标状态；乐观锁版本拒绝重复推进（PAY11 / OR14） |
 | 事件重复 / 乱序投递 | `processed_events` 去重；重复 `payment.succeeded` 只推进一次（OB7 / GC16） |
 | 支付失败后重开 | `FAILED` → order-svc 按台账取 `seq+1` 生成新 `biz_no` → 新建支付单；达 5 张上限返回 `FailedPrecondition`（PAY17 / OR20） |
@@ -203,7 +204,7 @@
 ### 环境变量全表（GC43）
 
 | 变量 | 归属 | 默认值 | Secret |
-|------|------|--------|--------|
+| ------ | ------ | -------- | -------- |
 | `ENV` | **已作废（R540-3）**——代码 0 处读取；环境标识由 helm `environment`（模板硬门）与 `GIN_MODE` 承载 | — | 否 |
 | `LOG_LEVEL` | 全部 | `info` | 否。**可逐服务覆盖：** K8s = `values` 的 `services.<name>.logLevel`（`deployments.yaml:102-105`，`values-dev.yaml:80` 已用于 payment-svc）；本地 = compose `environment` 或 `services/<name>/.env`（后者优先级高于全局 `.env`） |
 | `LOG_MODE` | 全部 | `production`（K8s：JSON 单流 stdout；本地 compose 显式设 `development` 走文件落点） | 否 |
@@ -253,7 +254,7 @@
 **既有指标（`pkg/` 已实现，直接复用）：** `ca_signature_verifications_total{result}`、`ca_crl_fallback_total`、`ca_certificates_issued_total` / `ca_certificates_revoked_total`、`grpc_circuit_breaker_state{service,state}`（`state ∈ {closed, open, half_open}`，**Value 为 0/1——当前状态为 1**；**`state="open"` 持续 5min → 告警**）、`grpc_retry_attempts_total{service,method}`、`outbox_published_total{topic,event_type}` / `outbox_publish_errors_total{topic,event_type}`、`outbox_pending_count{topic}`、`outbox_poll_duration_seconds{topic}`、`outbox_dead_letter_total{topic,event_type}` / `outbox_dead_letter_errors_total{topic,event_type}`、`kafka_dlq_total{consumer_group,topic}`（**本项目无 Kafka DLQ topic**——死信一律落库表 `outbox_dead_letter` / `consumer_dead_letter`（OB5 / OB7 / EV7），故本指标恒为 0、**不设告警**）、`refresh_token_reuse_total`、`user_ca_compensation_failure_total`。
 
 | 新增指标 | 类型 | 标签 | 告警阈值 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `order_saga_compensation_failure_total` | Counter | `action` | > 0 → 告警（进"待人工处理"） |
 | `payment_reopen_exhausted_total` | Counter | `payment_type` | > 0 → 告警 |
 | `payment_succeeded_after_cancel_total` | Counter | — | > 0 → 告警（自动退款已触发） |
@@ -279,7 +280,7 @@
 调用方 → 被调用方。超时/熔断/重试策略详见 §一 gRPC 弹性策略汇总表。
 
 | 调用方 | → | 被调用方 | 调用接口 |
-|--------|:-:|----------|----------|
+| -------- | :-: | ---------- | ---------- |
 | order-svc | → | payment-svc | `CreatePayment` / `ConfirmPay` / `QueryPayment` / `ClosePayment` / `Refund` |
 | order-svc | → | product-svc（价格） | `GetProduct` / `GetProductPrice` |
 | order-svc | → | product-svc（优惠券模块） | `ValidateCoupon`（只读）/ `RedeemCoupon` / `RollbackCoupon` / `QueryCouponOperation`（超时后幂等查询，PR18） |
@@ -303,7 +304,7 @@ gRPC 调用链深度：gateway → order-svc → ca-svc（最深 2 跳，deadlin
 > **S# / SE# 编号口径（两套空间并存，务必区分）：** 方案 §七的事件编号为 **SE#**（SE1=`order.confirmed` … **SE13=`order.cancelled.notified`**；**SE4 为已删除事件的缺号，不存在**）；而 §4.6 sourcing-svc 的 `S1–S22` 是**本文件的需求编号**（S1=迁移、S2=生成寻源单、S3=发布 #7 …）。**本文件内一律使用需求编号；引用方案事件编号时强制带「方案」前缀**（如"方案 SE9"）；跨文档引用优先用事件名（如 `user.supplier.changed`）而非编号。
 
 | 发布方 | 事件 | 消费方 | 发布方式 |
-|--------|------|--------|----------|
+| -------- | ------ | -------- | ---------- |
 | order-svc | `order.confirmed`（方案 SE1；payload 必携 `order_id` / `sales_id` / `categories`（L1 材质集合）/ `quality_standard` / `currency_code` / `total_amount` / **`items[]`（明细快照：`product_name` / `spec` / `qty`，S1 `sourcing_requests.items` 的唯一数据源；**快照在 CR3 落 `order_items`（含 `spec` 列，O1），事件在 OR6 发布时从该表读出**——`order.confirmed` 的发布时机是 CONFIRMED → SOURCING，不在 CR3 请求内）**） | sourcing-svc（自动生成寻源单） | Outbox |
 | order-svc | `order.completed`（方案 SE7；payload 携 `order_id` / `product_ids` 列表 / **`target_user_ids`**（客户 + 绑定销售 + `supplier_id` 非空时的选定供应商，由 order-svc 解析，供 notify-svc 推 #19，GC18 / N18 / N32——与 `order.cancelled.notified` 同口径，不得只发 `product_ids`）/ **`customer_id` 与 `region_id`**（供 product-svc PR14 ② 行为发券按 `target_scope=region\|customers` 定向到完成订单的客户，避免退化为全量广播）） | product-svc（行为发券）、notify-svc（#19） | Outbox |
 | order-svc | `order.cancelled`（方案 SE8） | sourcing-svc（中止竞价 → #33；**无对应寻源单 → 幂等忽略**，S17）。**notify-svc 不消费本事件** | Outbox |
@@ -333,19 +334,19 @@ gRPC 调用链深度：gateway → order-svc → ca-svc（最深 2 跳，deadlin
 ### 2.3 共享包依赖
 
 | 共享包 | 依赖 | 被依赖方 |
-|--------|------|----------|
+| -------- | ------ | ---------- |
 | pkg/logger | 无（最先实现） | 全部 8 服务 + 其他 pkg |
 | pkg/config | logger | 全部 8 服务 |
-| pkg/apperr | 无内部 pkg 依赖（OTel SDK + 标准库） | 全部 8 服务 |
+| pkg/apperr | 无内部 pkg 依赖（OTel SDK + gRPC + 标准库） | 全部 8 服务 |
 | pkg/health | logger | 全部 8 服务 |
-| pkg/jwtx | 无外部 pkg 依赖 | **全部 8 服务**——gateway 与 notify-svc 验签入站 token，6 个业务服务端按方案 §13.17 自行验签作为 `RequireRole` 的唯一依据（M4） |
+| pkg/jwtx | logger、apperr、locale | **全部 8 服务**——gateway 与 notify-svc 验签入站 token，6 个业务服务端按方案 §13.17 自行验签作为 `RequireRole` 的唯一依据（M4） |
 | pkg/grpcx | logger、apperr | order-svc、user-svc、ca-svc、notify-svc、gateway（全部 gRPC 调用方与被调方） |
-| pkg/db | config、logger | 6 个 MySQL 服务（notify-svc 用 MongoDB） |
+| pkg/db | logger | 6 个 MySQL 服务（notify-svc 用 MongoDB） |
 | pkg/otelx | logger | 全部 8 服务（tracer / meter / 独立 `/metrics` 服务装配，§3.15） |
 | pkg/middleware | jwtx、logger、apperr | gateway（限流）+ 6 个 REST 服务（`JWTAuth` / `RequireRole` / `PagingQuery`） |
 | pkg/locale | 无（纯数据词汇包） | user-svc（model 层别名转发；国家/区域/语言校验单一事实源，后续服务如需同款校验直接依赖） |
 | pkg/testutil | logger | 各服务测试代码（gin 测试上下文 + zap observer 审计断言） |
-| pkg/outbox | logger、config、db | order-svc、user-svc、sourcing-svc（product-svc 与 payment-svc 直接发布，不用 Outbox） |
+| pkg/outbox | logger、db | order-svc、user-svc、sourcing-svc（product-svc 与 payment-svc 直接发布，不用 Outbox） |
 | proto/ | 无代码依赖 | 全部 gRPC 服务 |
 
 ### 2.4 构建顺序
@@ -379,7 +380,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 **Metadata 约定：** 调用方注入 `x-caller-service`（常量 `grpcx.MDKeyCallerService`），被调方校验白名单。拦截器实现参见 `pkg/grpcx/auth.go`。
 
 | 服务（被调方） | 白名单 | 服务（调用方） | metadata 注入 |
-|---------------|--------|---------------|--------------|
+| --------------- | -------- | --------------- | -------------- |
 | ca-svc | order-svc, user-svc | user-svc → ca-svc（证书） | `CallerServiceClientInterceptor("user-svc")` |
 | | | order-svc → ca-svc（合同） | `CallerServiceClientInterceptor("order-svc")` |
 | payment-svc | order-svc, gateway | order-svc → payment-svc | `CallerServiceClientInterceptor("order-svc")` |
@@ -403,7 +404,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.1 pkg/logger — 统一日志
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | L1 | `New(opts ...WithOption) (func(), error)` functional options 模式初始化 |
 | L2 | `WithMode("development"\|"production")` — dev=console(彩色)+JSON 文件（本地 compose 采集链路）；prod=JSON 单流 stdout（K8s 容器日志，L7） |
 | L3 | `WithServiceName(string)` — 注入 `"service"` 字段到每条日志 |
@@ -421,8 +422,8 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 | L15 | `AuditFailure(l, userID, action, resource, result)` — Warn 级别 |
 | L16 | `AuditWithFields(l, userID, action, resource, result, fields ...zap.Field)` |
 | L17 | 审计字段名强制一致：`user_id`/`action`/`resource`/`result` |
-| L18 | **审计 `action` 取值登记（唯一源；字段名见 L17、字段清单见 AD67 / GC46）：** ① **命名规则**：新值一律 `对象_动作`（小写 snake_case）；**既有 18 个取值保留不改名**（改名视为破坏性变更，E10 精神）；② **登记表（按服务；括号内为承载条目）**：**user-svc（U11）**：`register` / `login` / `otp_send` / `login_locked`（既有） / `change_password` / `role_changed`（既有） / `perm_changed` / `sales_assign`（既有） / `staff_manage` / `supplier_master_changed` / `supplier_tag_changed` / `supplier_registration_submitted` / `supplier_review_approved` / `supplier_review_rejected` / `supplier_enabled`（既有） / `employee_password_reset`（既有） / `password_reset`（既有） / `reissue_cert`（既有）；**product-svc（PR11）**：`product_create` / `product_update` / `product_delete` / `region_price_changed` / `media_upload` / `coupon_template_create` / `coupon_template_update` / `issue_coupon`（既有） / `validate_coupon` / `redeem_coupon` / `rollback_coupon` / `presign`（既有，GC29a）；**ca-svc（CA6 / CT7）**：`issue_cert` / `verify_cert` / `revoke_cert`（既有） / `contract_render` / `sign_contract`（既有） / `void_contract`；**payment-svc（PAY14）**：`create_payment` / `confirm_payment` / `close_payment` / `refund_payment` / `reopen_exhausted` / `idem_replay_hit`；**sourcing-svc（S19）**：`create_sourcing` / `submit_bid` / `update_bid` / `close_bidding` / `select_supplier` / `cancel_sourcing`；**order-svc（CR8 / OR12 / FF11 / EV10）**：`create_order`（既有） / `readonly_reject` / `submit_signature` / `advance_order` / `cancel_order` / `saga_compensate` / `start_production` / `record_qc` / `record_shipping` / `order_staff_assigned`（既有） / `auto_cancel_stuck`（既有） / `auto_refund_after_cancel`（既有） / `manual_finish`（既有） / `ops_replay`（既有） / `event_consumed` / `dead_letter`；**notify-svc（N38）**：`notify_deliver` / `email_attachment_failed`（既有） / `target_roles_resolve_failed` / `dead_letter`（与 order-svc 同名，按行内 `service` 区分）；**gateway（GW16）**：`auth_failed` / `ratelimit_exceeded` / `proxy_upstream_error` / `audit_query`；**`resource` 取值口径见 L20** |
-| L19 | **审计 `result` 取值登记（唯一源，与 L18 配套）：** **成功 / 正常类**：`success`（未特别说明时的默认值） / `passed`（质检、媒体回流校验） / `approved`（供应商审核） / `signed`（签章） / `recovered_from_rejected`（回流校验重试后通过） / `unassigned`（销售分配未命中）；**失败 / 异常类**：`failed`（通用失败） / `rejected`（校验拒绝） / `revoked`（证书吊销落定） / `quota_exceeded`（配额或限流） / `price_mismatch` / `coupon_invalid` / `moq_not_met`（下单只读校验） / `hash_mismatch` / `cert_owner_mismatch`（签章比对） / `cross_bound_rejected`（越权发券） / `pop_invalid`（PoP 验签失败） / `reset_by_admin`（管理员重置口令） / `sales_unbound`（无绑定销售） / `url_expired`（预签名过期） / `download_failed`（附件下载失败）；**命名规则**：小写 snake_case、以现象命名；新增取值须登记本行 |
+| L18 | **审计 `action` 取值登记（唯一源；字段名见 L17、字段清单见 AD67 / GC46）：** ① **命名规则**：新值一律 `对象_动作`（小写 snake_case）；**既有 18 个取值保留不改名**（改名视为破坏性变更，E10 精神）；② **登记表（按服务；括号内为承载条目）**：**user-svc（U11）**：`register` / `login` / `otp_send` / `login_locked`（既有） / `refresh`（U6 rotation 与 J9 复用判定，含降级/泄露路径） / `change_password` / `role_changed`（既有） / `perm_changed` / `sales_assign`（既有） / `staff_manage` / `supplier_master_changed` / `supplier_tag_changed` / `supplier_registration_submitted` / `supplier_review_approved` / `supplier_review_rejected` / `supplier_enabled`（既有） / `employee_password_reset`（既有） / `password_reset`（既有） / `reissue_cert`（既有）；**product-svc（PR11）**：`product_create` / `product_update` / `product_delete` / `region_price_changed` / `media_upload` / `coupon_template_create` / `coupon_template_update` / `issue_coupon`（既有） / `validate_coupon` / `redeem_coupon` / `rollback_coupon` / `presign`（既有，GC29a）；**ca-svc（CA6 / CT7）**：`issue_cert` / `verify_cert` / `revoke_cert`（既有） / `contract_render` / `sign_contract`（既有） / `void_contract`；**payment-svc（PAY14）**：`create_payment` / `confirm_payment` / `close_payment` / `refund_payment` / `reopen_exhausted` / `idem_replay_hit`；**sourcing-svc（S19）**：`create_sourcing` / `submit_bid` / `update_bid` / `close_bidding` / `select_supplier` / `cancel_sourcing`；**order-svc（CR8 / OR12 / FF11 / EV10）**：`create_order`（既有） / `readonly_reject` / `submit_signature` / `advance_order` / `cancel_order` / `saga_compensate` / `start_production` / `record_qc` / `record_shipping` / `order_staff_assigned`（既有） / `auto_cancel_stuck`（既有） / `auto_refund_after_cancel`（既有） / `manual_finish`（既有） / `ops_replay`（既有） / `event_consumed` / `dead_letter`；**notify-svc（N38）**：`notify_deliver` / `email_attachment_failed`（既有） / `target_roles_resolve_failed` / `dead_letter`（与 order-svc 同名，按行内 `service` 区分）；**gateway（GW16）**：`auth_failed` / `ratelimit_exceeded` / `proxy_upstream_error` / `audit_query`；**`resource` 取值口径见 L20** |
+| L19 | **审计 `result` 取值登记（唯一源，与 L18 配套）：** **成功 / 正常类**：`success`（未特别说明时的默认值） / `passed`（质检、媒体回流校验） / `approved`（供应商审核） / `signed`（签章） / `recovered_from_rejected`（回流校验重试后通过） / `unassigned`（销售分配未命中）；**失败 / 异常类**：`failed`（通用失败） / `rejected`（校验拒绝） / `revoked`（证书吊销落定） / `quota_exceeded`（配额或限流） / `price_mismatch` / `coupon_invalid` / `moq_not_met`（下单只读校验） / `hash_mismatch` / `cert_owner_mismatch`（签章比对） / `cross_bound_rejected`（越权发券） / `pop_invalid`（PoP 验签失败） / `reset_by_admin`（管理员重置口令） / `sales_unbound`（无绑定销售） / `url_expired`（预签名过期） / `download_failed`（附件下载失败） / `reuse_detected`（J9 复用判定命中：窗口内降级新发与超窗口泄露吊销同款）；**命名规则**：小写 snake_case、以现象命名；新增取值须登记本行 |
 | L20 | **审计 `resource` 取值口径（唯一源，与 L18 / L19 配套）：** ① **格式 `{type}:{id}`**——`type` 取 L18 的对象名（`order` / `payment` / `coupon` / `cert` / `contract` / `sourcing` / `user` / `supplier` / `staff` / `media` / `region` 等）；`id` 为业务 ID，**带稳定前缀的单号按其自身口径**（如 `resource=cert:{cert_id}` 落为 `cert:CERT-<uuid>`，与 CA4 现有实例一致）；② **无单一实体关联的动作**（`auth_failed` / `ratelimit_exceeded` / `proxy_upstream_error` / `audit_query`，见 L18 的 gateway 组）**一律取固定占位 `resource=-`**（不得留空、不得写自由文本）；③ **GW5 的 `resource` 查询参数为精确匹配**，不做前缀 / 模糊匹配（类型级检索由 `action` / `service` 承担）；④ **示例**：`order:ORD-20260916-000123`（`create_order` / `advance_order`）、`payment:{payment_no}`、`coupon:{coupon_instance_id}`、`cert:{cert_id}`（CA4）、`contract:{contract_id}`、`sourcing:{sourcing_id}`、`user:{user_id}`、`supplier:{supplier_id}`；⑤ **与方案的关系：方案 §13.12 对 `resource` 的格式表述与本条同义，但权威源为本条；该节末尾「下表为审计动作清单的权威源（需求文档不复制）」的表述自 2026-09-16 起作废**——审计动作清单以本需求文档 **L18** 为唯一事实源 |
 | L21 | `MaskEmail(s string) string` — GC46 PII 脱敏的唯一实现（保留 local 首字符与完整域名，rune 安全；无邮箱子串则原样返回）；`Audit` / `AuditFailure` / `AuditWithFields` 已内置调用，应用日志需脱敏时显式调用 |
 | L22 | **初始化 fail-fast：** `New` 构建 core 前探测日志目录与既有日志文件可写（临时文件探测、用后即删），不可写立即返回 error——避免运行期日志 / 审计静默丢失（**仅 development 文件落点**；production 落点为 stdout，无目录探测） |
@@ -435,66 +436,71 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.2 pkg/config — 统一配置
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | C1 | `Load(".env")` 加载 .env 文件 |
 | C2 | `AutomaticEnv()` 自动绑定环境变量 |
 | C3 | 环境变量覆盖 .env 文件值（支持 K8s Secret/ConfigMap 注入） |
 | C4 | `Validate(keys []string)` 缺失关键配置项时启动失败（fail-fast） |
-| C5 | `BaseConfig` 结构体含 DB/Redis/Kafka/JWT 等共享基础配置 |
+| C5 | `BaseConfig` 结构体含 DB/Redis/Kafka/JWT 等共享基础配置（键来源 = GC43；**`DB_NAME` 经 `DB.Name` 承载**；`JWT_SECRET_PREV` 经 `JWT.SecretPrev` 承载） |
 | C6 | `UnmarshalBaseConfig()` 将 viper 解析为结构体 |
-| C7 | S3/RustFS 配置项：`S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_BUCKET_PREFIX` |
+| C7 | S3/RustFS 配置项：`S3_ENDPOINT`/`S3_PUBLIC_ENDPOINT`/`S3_REGION`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_BUCKET_PREFIX` |
+| C8 | **启动校验（C4 的调用方落地）：** 服务装载后须调用 `Validate` 校验必需键，缺失即启动失败——`jwt.secret`（全部）；`mysql.host` / `mysql.port` / `mysql.user` / `mysql.password` / `mysql.name`（6 个持库服务）；`redis.addr`（使用 Redis 的 8 个服务）；`kafka.brokers`（6 个 Kafka 客户端）；`mongodb.uri`（notify-svc）；`s3.endpoint` / `s3.access_key` / `s3.secret_key`（product / order）。**服务专属必填密钥（`CA_MASTER_KEY` / `PAYMENT_HMAC_KEY` / `SSR_COOKIE_KEY`，GC43 标注必填）不经 `BaseConfig` 承载，由各服务在 `loadSvcConfig` 内自校验、缺失即 fail-fast**（空值不得经 base64 解码等步骤静默放行）。空串 env 视为未设置（`IsSet=false`），**空串即缺失** |
 
 ### 3.3 pkg/apperr — 统一错误码
 
 | # | 需求 |
-|---|------|
-| E1 | `AppError` 结构体：`Code int` / `Message string` / `HTTPStatus int` |
-| E2 | 客户端错误码段 **40000-49999（4xxxx）**：`ErrInvalidParam=40001`（HTTP 400） / `ErrRateLimitExceeded=42900`（HTTP 429，登录/改密锁定与限流共用，U5/U6/CL64）/ **`ErrPriceMismatch=40002`**（HTTP 409，下单价格复核失败：客户端 `snapshot_price` 与服务端实时价不一致，响应须回带最新价；CR2 / FE14 / OR16「不落库、不消耗幂等键」的判据即本码）/ `ErrMoqNotMet=40003`（HTTP 400，逐行 `qty ≥ moq` 不满足，CR2）/ `ErrCouponInvalid=40004`（HTTP 400，券核验不通过，CR2）；**`ErrUnauthorized=40100`**（HTTP 401，未认证 / token 过期 / 吊销——M4 / FE8）/**`ErrForbidden=40300`**（HTTP 403，M5 角色门禁与 GC8 归属校验拒绝；E10 ③ 供应商待审核 403 同此码）/**`ErrNotFound=40400`**（HTTP 404——§9.3 `order_media` 登记行缺失、U9 标签目标不存在、U18b 目标员工不存在）/**`ErrFailedPrecondition=40900`**（HTTP 409，状态机非法迁移与状态前置不满足的 REST 落地码——GC2 / 签章前置（§9.3）/ `must_change_password`（U6）/ 模板重名（PR12）/ 出运重放（E10 ④）/ 版本冲突（OR14）/ 取消竞态（OR7）一律此码；`ErrPriceMismatch`=40002 为唯一 409 例外）等 |
+| --- | ------ |
+| E1 | `AppError` 结构体：`Code int` / `Message string` / `HTTPStatus int`；**三个方法 `Error` / `Is` / `WithMessage` 一律值接收者**——`AppError` 值本身即满足 `error`，**禁止对包级哨兵取地址 `&apperr.ErrX` 当 error 使用**（那会让调用方拿到指向全局可变变量的指针，就地改写即污染全进程哨兵）；`Is` 按 `Code` 相等判同类（`FromGRPCError*` 返回哨兵副本，无此方法时 `errors.Is` 恒为 false，2026-09-20 修正） |
+| E2 | 客户端错误码段 **40000-49999（4xxxx）**：`ErrInvalidParam=40001`（HTTP 400） / `ErrRateLimitExceeded=42900`（HTTP 429，登录/改密锁定与限流共用，U5/U6/CL64）/ **`ErrPriceMismatch=40002`**（HTTP 409，下单价格复核失败：客户端 `snapshot_price` 与服务端实时价不一致，响应须回带**差异行的**最新价（经 `details` 承载，CR2 ② / E5）；CR2 / FE14 / OR16「不落库、不消耗幂等键」的判据即本码）/ `ErrMoqNotMet=40003`（HTTP 400，逐行 `qty ≥ moq` 不满足，CR2 ②，回带**不满足行**的明细，E5）/ `ErrCouponInvalid=40004`（HTTP 400，券核验不通过，CR2）；**`ErrUnauthorized=40100`**（HTTP 401，未认证 / token 过期 / 吊销——M4 / FE8）/**`ErrForbidden=40300`**（HTTP 403，M5 角色门禁与 GC8 归属校验拒绝；E10 ③ 供应商待审核 403 同此码）/**`ErrNotFound=40400`**（HTTP 404——§9.3 `order_media` 登记行缺失、U9 标签目标不存在、U18b 目标员工不存在）/**`ErrFailedPrecondition=40900`**（HTTP 409，状态机非法迁移与状态前置不满足的 REST 落地码——GC2 / 签章前置（§9.3）/ `must_change_password`（U6）/ 模板重名（PR12）/ 出运重放（E10 ④）/ 版本冲突（OR14）/ 取消竞态（OR7）一律此码；`ErrPriceMismatch`=40002 为唯一 409 例外）等 |
 | E3 | 服务端错误码段 50000-50999：`ErrInternal=50000` / **`ErrUpstreamUnavailable=50200`（HTTP 502）——仅 gateway 反代层产生（上游连接被拒 / DNS 失败 / 上游提前断开，见 GW2），不参与 gRPC 映射** / `ErrServiceUnavailable=50300`（上游依赖故障/fail-closed 拒绝，如改密吊销失败、员工创建落库失败）/ `ErrStatusGatewayTimeout=50400` |
 | E4 | `HTTPStatus(code) int` 错误码 → HTTP 状态映射：**以 E2 / E3 每个码的行内标注为准**（`ErrInvalidParam`→400、`ErrPriceMismatch`→409、`ErrMoqNotMet`→400、`ErrCouponInvalid`→400、`ErrUnauthorized`→401、`ErrForbidden`→403、`ErrNotFound`→404、`ErrFailedPrecondition`→409、`ErrRateLimitExceeded`→429、`ErrInternal`→500、`ErrServiceUnavailable`→503、`ErrStatusGatewayTimeout`→504、**`ErrUpstreamUnavailable`→502（唯一 502 来源，gateway 反代层，见 GW2）**）；**兜底规则：E2 / E3 未标注状态的 4xxxx→400、5xxxx→500**。**503 与 504 必须独立成码**，不可笼统兜成 500；**502 仅由 gateway 反代产生、不得用于业务语义** |
-| E5 | `ErrorResponse`：`Code`/`Message`/`TraceID`（含 `json` tag），提供 `NewErrorResponse(appErr, traceID)` 构造函数；序列化使用 `json.Marshal` |
+| E5 | `ErrorResponse`：`Code` / `Message` / `TraceID` / **`Details json.RawMessage`（可选）**（均含 `json` tag，`details` 带 `omitempty`），提供 `NewErrorResponse(appErr *AppError, traceID string) *ErrorResponse` 构造函数（`appErr` 为 nil 时按 `ErrInternal` 处理，响应构造处不得 panic）。**`Details` 不承载任意 Go 值**：携带明细只能经 `NewErrorResponseWithDetails(appErr *AppError, traceID string, details any) *ErrorResponse` 写入，出口内先 `json.Marshal(details)`、再以 JSON 原始字节落字段——响应体作为一个整体走 `json.Marshal`，`Details` 若直接承载任意值，一旦遇到不可序列化的值（`func` / `chan` 等）会整包失败、连 `trace_id` 一起丢失（2026-09-20 修正）；`details` 为 nil 或序列化失败时降级为无明细响应，**三字段必达**。`Details` 承载结构化明细的范围限定为**仅 CR2 ② 的价格复核与起订量复核失败回带的逐行差异行**（`product_id` / `server_price` / `moq`，**只含差异行**），其余错误一律无明细；明细结构由调用方（order-svc）拥有，`pkg/apperr` 不引入领域类型（GC25 反向依赖）。**无明细时经 `omitempty` 省略**，对外保持 `code` / `message` / `trace_id` 三字段形态（FE7）；序列化使用 `json.Marshal` |
 | E6 | `TraceIDFromCtx(ctx) string` 从 OTel span context 提取 trace_id |
-| E7 | **gRPC 状态码 → REST 码 / HTTP 的完整映射（本条为唯一清单；`pkg/apperr` 依此实现，不再外部授权给方案文档）**：`InvalidArgument`→`ErrInvalidParam`（40001 / 400）/ `FailedPrecondition`→`ErrFailedPrecondition`（40900 / 409）/ **`Aborted`→`ErrFailedPrecondition`（40900 / 409）——语义为「处理中 / 并发冲突」，E8 仍将其视为瞬态（可重试）** / `NotFound`→`ErrNotFound`（40400 / 404）/ `PermissionDenied`→`ErrForbidden`（40300 / 403）/ `ResourceExhausted`→`ErrRateLimitExceeded`（42900 / 429）/ `Unavailable`→`ErrServiceUnavailable`（50300 / 503）/ `DeadlineExceeded`→`ErrStatusGatewayTimeout`（50400 / 504）/ `Internal`→`ErrInternal`（50000 / 500）/ `Unimplemented`→501（无 4xxxx 码，网关层直返 501）；**未列出的 gRPC 状态码（`Unknown` / `DataLoss` / `Canceled` / `AlreadyExists` 等）一律按 E9 兜底为 `ErrInternal`（50000 / 500）** |
+| E7 | **gRPC 状态码 → REST 码 / HTTP 的完整映射（本条为唯一清单；`pkg/apperr` 依此实现，不再外部授权给方案文档）**：`InvalidArgument`→`ErrInvalidParam`（40001 / 400）/ `FailedPrecondition`→`ErrFailedPrecondition`（40900 / 409）/ **`Aborted`→`ErrFailedPrecondition`（40900 / 409）——语义为「处理中 / 并发冲突」，E8 仍将其视为瞬态（可重试）** / `NotFound`→`ErrNotFound`（40400 / 404）/ `PermissionDenied`→`ErrForbidden`（40300 / 403）/ `ResourceExhausted`→`ErrRateLimitExceeded`（42900 / 429）/ `Unavailable`→`ErrServiceUnavailable`（50300 / 503）/ `DeadlineExceeded`→`ErrStatusGatewayTimeout`（50400 / 504）/ `Internal`→`ErrInternal`（50000 / 500）/ **`Unauthenticated`→`ErrUnauthorized`（40100 / 401）** / `Unimplemented`→501（无 4xxxx 码，网关层直返 501；**该 code 无对应 AppError**——`FromGRPCErrorWithFallback` 返回 `(ErrInternal, fellBack=false)`，已在 E7 登记故不计 E9 兜底，HTTP 状态一律经 `GRPCCodeToHTTP` 直返 501）；**未列出的 gRPC 状态码（`Unknown` / `DataLoss` / `Canceled` / `AlreadyExists` 等）一律按 E9 兜底为 `ErrInternal`（50000 / 500）**；**`codes.OK` 不纳入本映射**（这组映射只在错误路径调用，`status.Error(OK, …)` 返回 nil） |
 | E8 | `IsTransient(err) bool` — Unavailable/DeadlineExceeded/ResourceExhausted/Aborted |
-| E9 | **未列 code 兜底（GC2 的落地）：** 未登记的 code 一律落 `ErrInternal`(50000) → HTTP 500，并输出 **WARN 审计**（带原始 error 与 `trace_id`）——避免新增错误码漏配时静默 500 无痕、或误配成 2xx |
-| E10 | **`message` 稳定契约：** 前端按 `message` 展示用户可读提示（FW10），且部分语义**只能**由 `message` 承载（如两种 429：冷却 vs 每日上限，CL59）——故 `message` 文案属对外契约，**变更视为破坏性变更**；新增语义优先分配新 code，而非改写既有 `message`。**契约 `message` 清单（本条为登记处，变更须回归 FW10）：** ① CL59 的两种 429 文案（冷却「请稍后再试」/ 每日上限「今日发送次数已用完」）；② CL64 的登录与改密锁定文案「密码错误次数已达今日上限，请明日再试」；③ SP1 的供应商待审核 403 文案「供应商账户审核中，请等待管理员审核通过后登录」（`ErrForbidden`=40300）；④ FF7 的出运重放 409 文案「订单已出运」（`ErrFailedPrecondition`=40900）；⑤ `ErrPriceMismatch` 响应中的价格对比提示；⑥ gateway 限流 429 文案「**操作过于频繁，请稍后再试**」（`ErrRateLimitExceeded`=42900 的**唯一通用文案**，IP 与角色两个维度共用；**不得携 IP / 角色等内部标识**；响应头 `Retry-After: 1`） |
+| E9 | **未列 code 兜底（GC2 的落地）：** 未登记的 code 一律落 `ErrInternal`(50000) → HTTP 500，并输出 **WARN 审计**（带原始 error 与 `trace_id`）——避免新增错误码漏配时静默 500 无痕、或误配成 2xx。**兜底判定与审计落点：** `FromGRPCErrorWithFallback` 暴露 `(appErr, fellBack)`（`FromGRPCErrorNoFallback` 为忽略布尔的便捷包装；2026-09-20 由 `FromGRPCError` 改名，短名会诱导调用方丢弃兜底信号，见 E11）；`fellBack=true` 时调用方须在响应边界输出 **WARN 审计**（原始 error 与 `trace_id`；`action` / `resource` / `result` 取值随调用方所在服务按 L18 / L19 / L20 登记）。pkg/apperr 不依赖 pkg/logger（§2.3），自身不落日志 |
+| E10 | **`message` 稳定契约：** 前端按 `message` 展示用户可读提示（FW10），且部分语义**只能**由 `message` 承载（如两种 429：冷却 vs 每日上限，CL59）——故 `message` 文案属对外契约，**变更视为破坏性变更**；新增语义优先分配新 code，而非改写既有 `message`。**契约 `message` 清单（本条为登记处，变更须回归 FW10）：** ① CL59 的两种 429 文案（冷却 "please try again later" / 每日上限 "daily send limit reached"）；② CL64 的登录与改密锁定文案 "too many incorrect password attempts today, please try again tomorrow"；③ SP1 的供应商待审核 403 文案 "supplier account is under review, please wait for admin approval before signing in"（`ErrForbidden`=40300）；④ FF7 的出运重放 409 文案 "order already shipped"（`ErrFailedPrecondition`=40900）；⑤ `ErrPriceMismatch` 响应中的价格对比提示；⑥ gateway 限流 429 文案 "too many requests, please try again later"（`ErrRateLimitExceeded`=42900 的**唯一通用文案**，IP 与角色两个维度共用；**不得携 IP / 角色等内部标识**；响应头 `Retry-After: 1`）。**语言口径（2026-09-20 裁定）：** 上述契约文案与 `pkg/apperr` 哨兵的默认 `message` **一律英文**，调用方 `WithMessage` 覆写时同样用英文；前端按 `message` 原样展示（FW10），不得本地改写或另译 |
+| E11 | **调用方兜底审计（E9 的落地要求，2026-09-20 新增）：** gRPC 出站调用的错误映射点**一律使用 `FromGRPCErrorWithFallback`**，并在 `fellBack=true` 时输出 **WARN 审计**（带原始 error 与 `trace_id`；`action` / `resource` / `result` 按所在服务按 L18 / L19 / L20 登记）。**禁止把 `FromGRPCErrorNoFallback` 作为 gRPC 出站的映射出口**——它会丢弃兜底信号，使未登记 code 静默 500 且无痕（违反 E9）。需在各自服务实现阶段按本条改造的既有调用点：`user-svc` → `ca-svc` 的 `IssueCertificate` / `RevokeCertificate` / 证书补发 / `VerifySignature`（`services/user-svc/internal/service/register.go` 与 `certadmin.go` 共 4 处）。`pkg/apperr` 自身不落日志（§2.3）（适用面：user-svc / order-svc / gateway（全部 gRPC 出站）） |
+| E12 | **错误响应体构造唯一出口：`apperr.NewErrorResponse`（2026-09-20 新增）：** 任何 REST / SSR 错误响应**必须经 `NewErrorResponse` 构造**，禁止用 `gin.H` / map 字面量手工拼装 `code` / `message` / `trace_id`（含 `pkg/middleware` 的限流分支与 gateway 反代分支）——避免 E5 结构变更时出现漏改分支、口径分叉。`Retry-After` 等响应头由调用方在同类中间件内另行设置，不进构造函数。**携带明细时必须经 `NewErrorResponseWithDetails`（E5），禁止先构造再直接给 `Details` 字段赋值**——后者正是把不可序列化值塞进响应体的入口（适用面：gateway / 6 个 REST 服务 / `pkg/middleware`） |
 
 ### 3.4 pkg/health — 健康检查端点
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | H1 | `HealthHandler()` — `GET /health` 返回 `{"status":"ok"}` + 200，不做依赖检查 |
-| H2 | `ReadyHandler(deps ...NamedChecker)` — 全部通过返回 `{"status":"ready"}` + 200 |
+| H2 | `ReadyHandler(deps ...NamedChecker)` — **并行**执行全部 checker（每个独立 2s 超时，总耗时 = max 而非 sum），全部通过返回 `{"status":"ready"}` + 200 |
 | H3 | 任一 Checker 失败返回 `{"status":"not ready","errors":[...]}` + 503 |
-| H4 | `NamedChecker` 接口：`Name() string` + `Check(ctx context.Context) error`（Name 供失败日志定位依赖），每 Checker 超时 2s |
-| H5 | 内置 Checker：MySQLChecker / RedisChecker / KafkaChecker |
-| H6 | `RegisterGRPCHealth(server *grpc.Server, checkers ...NamedChecker) (*health.Server, func())` — 为 gRPC 服务注册 gRPC Health Checking Protocol。传入 checkers 时启动后台协程**每 5s 轮询**，任一失败置整体状态 NOT_SERVING、全部恢复切回 SERVING，**启动时立即首检**；返回的 cleanup 阻塞等待轮询协程退出（由装配层在进程退出前 defer，不得在装配函数内 defer）；不传 checkers 时 cleanup 为空操作 |
+| H4 | `NamedChecker` 接口：`Name() string` + `Check(ctx context.Context) error`（Name 供失败日志定位依赖），每 Checker 超时 2s；**checker panic 一律视为该依赖检查失败**（pkg/health 内 recover 并记 WARN，逃逸会终止整个进程——checker 跑在 errgroup / 轮询协程里，`gin.Recovery` 覆盖不到）。**nil checker 同 panic 一律收敛**（`RegisterGRPCHealth(s, nil)` / `ReadyHandler(nil)` 时 `checker.Name()` 对 nil 接口触发 panic，由 `checkWithRecover` 同一路径收敛为「unknown: panic: …」错误条目、readiness 置 NOT_SERVING，上层无需预先判 nil）；recover 分支内 `logger.L()` 未初始化时的二次 panic 也需被内层 recover 兜住（ST8 已保证 bootstrap 顺序 logger → …，但 pkg/health 作为通用组件不依赖调用方 bootstrap 顺序） |
+| H5 | 内置 Checker（**构造函数返回 `NamedChecker`，具体类型不导出**）：`NewMySQLChecker(db *sql.DB) NamedChecker` / `NewRedisChecker(client *redis.Client) NamedChecker` / `NewKafkaChecker(client KafkaClient) NamedChecker`；`KafkaClient` 为**仅含 `Brokers() []*sarama.Broker` 的窄接口**（调用方传 `sarama.Client` 天然满足，测试可注入替身）；Kafka 全部未连接时须保留 broker 底层原因（`Connected()` 的 `connErr`，如 dial 失败） |
+| H6 | `RegisterGRPCHealth(server *grpc.Server, checkers ...NamedChecker) (*health.Server, func())` — 为 gRPC 服务注册 gRPC Health Checking Protocol，**登记两个 service 名（常量由 pkg/health 导出）**：`LivenessServiceName`（空服务名，规范默认）**恒 SERVING、不做依赖检查**；`ReadinessServiceName`（`"ready"`，K8s readiness 探针 `service: ready`）**由依赖状态驱动**——传入 checkers 时启动后台协程**每 5s 轮询**，任一失败置 `ReadinessServiceName` = NOT_SERVING、全部恢复切回 SERVING，**启动时立即首检**（异步、不阻塞主线程——首检与 5s ticker 同处后台协程内，`RegisterGRPCHealth` 返回时首检可能尚未完成，此时 readiness 为初始预置 SERVING；多 checker 串行 fail-fast 下首检耗时上限 = checker 数 × 2s，拖长时可超过 5s tick 周期，ticker 频道缓冲为 1、多余 tick 丢弃，下一轮紧接上一轮完成后触发）；返回的 cleanup **依次**执行：（1）取消内部 ctx、（2）阻塞等待轮询协程退出、（3）**调 `hs.Shutdown()`** 广播 NOT_SERVING 给已开 Watch 的流式客户端触发主动关闭（避免 `grpc.Server.GracefulStop()` 等 Watch stream 自然断开拖到 `terminationGracePeriodSeconds` 上限），**cleanup 幂等**——`cancel()` 标准库幂等 / `<-done` 对已关闭 channel 立即返回 / `hs.Shutdown()` grpc-go 内部对已 shutdown 服务为安全 no-op，可安全多次调用（由装配层在进程退出前 defer，不得在装配函数内 defer）；**不传 checkers 时 cleanup 仅调 `hs.Shutdown()`**（无轮询协程可等，仍需广播优雅收尾）。**两个 service 名都必须登记**（含无 checker 的情形）：health.Server 对未登记 service 的 Check 返回 NotFound，探针会直接失败 |
 
 ### 3.5 pkg/jwtx — JWT 工具
 
 | # | 需求 |
-|---|------|
-| J0 | **JWT_SECRET 注入约定**：所有服务从 `viper.GetString("jwt.secret")` 读取密钥；`pkg/jwtx` 所有函数接收 `secret string` 参数，不持有全局状态、不读环境变量；禁止调用方传入字面量 |
-| J1 | `GenerateAccessToken(userID, role, secret)` — HS256，15 分钟 |
-| J2 | `ValidateAccessToken(tokenString, secret)` — 返回 Claims 或区分过期/签名无效/格式错误 |
-| J3 | `GenerateRefreshToken() (string, error)` — **不透明随机串**（32B `crypto/rand` → base64url），7 天；**不是 JWT、不经 `JWT_SECRET` 签发**（GC35）。服务端只存 `SHA-256(token)` 哈希，校验即对提交串求哈希后读 key，不存在即拒绝 |
-| J4 | `HashRefreshToken(token string) string` — 返回 `SHA-256(token)` hex，**直接作为 Redis key 后缀**（GC35 / GC36）；无 `ValidateRefreshToken`（不透明串无签可验） |
-| J5 | `UserIDFromToken()` / `RoleFromToken()` 便捷提取 |
+| --- | ------ |
+| J0 | **JWT_SECRET 注入约定**：所有服务从 `viper.GetString("jwt.secret")` 读取密钥；`pkg/jwtx` 所有函数接收 `secret string` 参数，不持有全局状态、不读环境变量；禁止调用方传入字面量。**例外（仅 M4 一次性告警）：** `JWTAuthMiddleware` 为兑现「开发模式首请求 WARN 提示共享对称密钥模型」可读取 `LOG_MODE` 显示模式开关并持一个进程内一次性标志（`sync.Once`）——该标志与其所读的模式值不属密钥/凭据状态，不构成对本条「不持有全局状态/不读环境变量」的违反（密钥本身仍只能由参数注入） |
+| J1 | `GenerateAccessToken(userID, role, regionID, secret)` — HS256，15 分钟；`regionID` 为 J12 要求的 `region_id` claim 来源。`secret` 为空返回 `ErrEmptySecret`、`userID` 为空返回 `ErrEmptySubject`、`role` 非 6 角色白名单返回 `ErrInvalidRole`、`regionID` 不在 1–9 返回 `ErrInvalidRegion`（均为服务端/装配错误，调用方不得归 4xx 用户输入；区域值域唯一判据为 `pkg/locale.ValidRegionID`） |
+| J2 | `ValidateAccessToken(tokenString, secret, prevSecret...)` — 返回 Claims（用户标识取 `sub`）或区分过期/签名无效/格式错误；`prevSecret` 为 J12 轮换期前驱密钥（可省略），验签先当前后 prev；`secret` 为空时同返 `ErrEmptySecret`（防以空密钥验签放行伪造 token） |
+| J3 | `GenerateRefreshToken() (string, error)` — **不透明随机串**（32B `crypto/rand` → base64url），7 天；**不是 JWT、不经 `JWT_SECRET` 签发**（GC35）。服务端只存 `SHA-256(token)` 哈希：校验即对提交串求哈希 → 经 `user:refresh_lookup:{token_hash}` 反查 `user_id`（GC17 附表 A）→ 读 `user:refresh:{user_id}:{token_hash}` 条目，不存在即拒绝 |
+| J4 | `HashRefreshToken(token string) string` — 返回 `SHA-256(token)` hex，**直接作为 Redis key 后缀**（`user:refresh:{user_id}:{token_hash}`）与反查键名（`user:refresh_lookup:{token_hash}`）（GC35 / GC36）；无 `ValidateRefreshToken`（不透明串无签可验） |
+| J5 | `UserIDFromToken()` / `RoleFromToken()` / `RegionIDFromToken()` 便捷提取（`region_id` 的取用面；未认证返回 0，0 非合法区域；REST handler 侧亦可经 `pkg/middleware` 的 `CtxUserID` / `CtxUserRole` 取用，M6） |
 | J6 | `JWTAuthMiddleware(secret) gin.HandlerFunc` — Bearer token 验证，失败返回 401 |
 | J7 | 验证通过后设 `user_id` 和 `role` 到 Gin context |
 | J8 | Refresh token rotation：每次刷新签发新 token，旧条目状态由 `active` 翻转为 `used` + `used_at`，**保留至原 TTL 到期、不得提前删除**（GC36）。服务端只存 `SHA-256(token)` 哈希，禁止明文 |
-| J9 | **复用检测（修正：窗口内不得新发）：** 收到状态为 `used` 的 token 时——**60s 内**视为同一设备的重试/并发刷新，**返回该条目 `replaced_by` 所指向的已签发 token（同一条，不新发）**——**若 `replaced_by` 指向的条目已 `used`（链式 rotation：`token1 → token2 → token3` 后再复用 `token1`），则沿 `replaced_by` 链回溯至当前 `active` 条目并返回该条目的 token**（`used` 条目的 `payload` 密文已按 J13 摘除，无法重建其明文，故不可直接返回已 `used` 的那一条）；**链断裂或整链无 `active` 条目时**，按下方 `replaced_by` 缺失的同款口径降级为窗口内正常 rotation 新发 + WARN + 审计，不计异常；**超过 60s** → 判定为凭据泄露，WARN + `refresh_token_reuse_total` 递增，处置见 J10。`replaced_by` 缺失（脏数据）时降级为窗口内正常 rotation 新发 + WARN + 审计，不得直接判泄露。存储为 `user:refresh:{user_id}:{token_hash}` Hash（字段 `status` / `rotated_from` / `replaced_by` / `payload` / `created_at` / `used_at`，TTL 7d，GC17 / GC35）+ `user:refresh_idx:{user_id}` Set（TTL 随 SADD 刷新至与最新条目同寿命，GC17），**支持多设备同时在线**（N11） |
+| J9 | **复用检测（修正：窗口内不得新发）：** 收到状态为 `used` 的 token 时——**60s 内**视为同一设备的重试/并发刷新，**返回该条目 `replaced_by` 所指向的已签发 token（同一条，不新发）**——**若 `replaced_by` 指向的条目已 `used`（链式 rotation：`token1 → token2 → token3` 后再复用 `token1`），则沿 `replaced_by` 链回溯至当前 `active` 条目并返回该条目的 token**（`used` 条目的 `payload` 密文已按 J13 摘除，无法重建其明文，故不可直接返回已 `used` 的那一条）；**链断裂或整链无 `active` 条目时**，按下方 `replaced_by` 缺失的同款口径降级为窗口内正常 rotation 新发 + WARN + 审计（**审计落 user-svc U24**：`action=refresh` / `result=reuse_detected`，L18 / L19），不计异常；**超过 60s** → 判定为凭据泄露，WARN + `refresh_token_reuse_total` 递增，处置见 J10。`replaced_by` 缺失（脏数据）时降级为窗口内正常 rotation 新发 + WARN + 审计（**审计落 user-svc U24**：`action=refresh` / `result=reuse_detected`，L18 / L19），不得直接判泄露。存储为 `user:refresh:{user_id}:{token_hash}` Hash（字段 `status` / `rotated_from` / `replaced_by` / `payload` / `created_at` / `used_at`，TTL 7d，GC17 / GC35）+ `user:refresh_idx:{user_id}` Set（TTL 随 SADD 刷新至与最新条目同寿命，GC17），**支持多设备同时在线**（N11） |
 | J10 | **异常吊销：首次判定复用即吊销该用户全部 refresh token + 告警**（不设累计阈值）。吊销经 `user:refresh_idx:{user_id}` Set 枚举后批量删除 Hash 键；Set 异常缺失时以 `SCAN user:refresh:{user_id}:*` 兜底枚举 |
 | J11 | WebSocket 认证共享：notify-svc 使用同一对称密钥验签（握手实现见 notify-svc N2，校验口径同 M4，不另建一套） |
-| J12 | **access token 全量契约（GC34 的落地）：** 固定 **HS256**、**拒绝 `alg` 非 HS256**（含 `none`）；claims `sub`(user_id) / `role` / `region_id` / `token_type` / `iat` / `exp` / `nbf` / `iss=ceramic-trade` / `aud=ceramic-trade-web` **逐项校验**（`region_id` 为用户所属区域，服务端计价的区域来源分两处（**非单值来源**）——**浏览态**（PR4 / PR9 REST）取 JWT `region_id` claim、**下单复核**（CR2）由 order-svc 取 `GetUser` 权威 `region_id`；二者因区域变更触发 `RevokeAll`（U18 / U19）而收敛，短暂不一致时表现为 `price_mismatch` 阻断下单而非错价；区域变更须 `RevokeAll`，U18 / U19）；access 15min。**双密钥轮换：** `JWT_SECRET` + `JWT_SECRET_PREV` + `kid` 头（当前 `k1` / 前驱 `k0`），**签发只用当前、验签先当前后 prev**，`prev` 保留 ≥15min（覆盖 access 寿命，避免轮换即全量强制重新登录）；`JWT_SECRET` ≥32B base64 经 Secret 注入（J0） |
+| J12 | **access token 全量契约（GC34 的落地）：** 固定 **HS256**、**拒绝 `alg` 非 HS256**（含 `none`）；claims `sub`(user_id) / `role` / `region_id` / `token_type` / `iat` / `exp` / `iss=ceramic-trade` / `aud=ceramic-trade-web` **逐项校验**（`region_id` 为用户所属区域，服务端计价的区域来源分两处（**非单值来源**）——**浏览态**（PR4 / PR9 REST）取 JWT `region_id` claim、**下单复核**（CR2）由 order-svc 取 `GetUser` 权威 `region_id`；二者因区域变更触发 `RevokeAll`（U18 / U19）而收敛，短暂不一致时表现为 `price_mismatch` 阻断下单而非错价；区域变更须 `RevokeAll`，U18 / U19）；access 15min。**双密钥轮换：** `JWT_SECRET` + `JWT_SECRET_PREV` + `kid` 头（当前 `k1` / 前驱 `k0`），**签发只用当前、验签先当前后 prev**，`prev` 保留 ≥15min（覆盖 access 寿命，避免轮换即全量强制重新登录）；`JWT_SECRET` ≥32B base64 经 Secret 注入（J0）。**claims 全集即上列 8 项（`sub` / `role` / `region_id` / `token_type` / `iat` / `exp` / `iss` / `aud`）——不签发 `jti` / `nbf`**（SP3 同口径；无预签发 / 宽限场景，`nbf` 无签发来源）；**`iat` 为必需 claim**（缺失或晚于当前时刻一律拒绝，验签侧同归格式错），GC37 的吊销比较以此为唯一时间基；`region_id` 值域（1–9）随逐项校验一并判定。**`kid` 决定验签密钥：** 标 `k0` 的 token 只认前驱密钥（未配置 `prev` 即拒绝），缺省 / 未知 `kid` 才按「先当前后 prev」——不得用当前密钥放行标 `k0` 的 token |
 | J13 | **refresh token 的密文封装（GC35 的落地；J9「窗口内返回同一 token」的前提）：** 当前**有效条目**（`status=active`）额外以 **AES-256-GCM** 持有该 token 的密文；密钥由 `JWT_SECRET` 经 **HKDF-SHA256** 派生，**必须使用独立 info / salt 域，不得与 JWT 签名、`PAYMENT_HMAC_KEY`、`CA_MASTER_KEY` 等其他密钥用途复用**；rotation 时密文迁移至新条目并**立即从被替换条目摘除**（`used` 条目不保留）；`RevokeAll` 时随 Hash 键一并删除。密文属凭据材料，**禁止入日志**（GC46 脱敏清单）。Redis 键结构见 GC17 附表 A |
 
 > **多副本一致性：** J8 / J9 / J10 的判定与处置**全部基于 Redis 共享状态**（`user:refresh*` / `user:refresh_idx:*` / `user:revoked_at:*`），不依赖进程内计数，K8s 多副本下天然一致；实现时不得退化为本地缓存或本地计数。Redis 的键结构、TTL、枚举与 `RevokeAll` 落地见 **user-svc U24** 与 **GC17 附表 A**。
 
+> **API 归属（J8–J10 的落地分工）：** J8 / J9 / J10 为**语义契约、非 API 清单**：`pkg/jwtx` **不导出** rotation 编排 API（`TokenStore` / `RotateRefreshToken` / 异常检测器等一概不导出），只导出 **J3 / J4 / J13 的算法原语**（不透明串生成 / SHA-256 哈希 / AES-GCM 密文封装）与 **J12 的验签面**（含 M4 中间件）；rotation 状态机、复用判定与 `RevokeAll` 编排均落在 **user-svc U24**。`refresh_token_reuse_total` 仍由 `pkg/jwtx` 导出（GC52 既有指标），由 user-svc 在复用判定处递增。校验方（M4 / N2）只依赖 J12 验签面，不感知 rotation。
+
 ### 3.6 pkg/grpcx — gRPC 拦截器
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | G1 | `TimeoutInterceptor(defaultTimeout)` — 默认 3s，关键操作（支付/签章）5s |
 | G2 | 嵌套 deadline 传播：已有 deadline 取 `min(existing, configured)` |
 | G3 | `NewCircuitBreaker(failThreshold, openDuration)` — 连续 5 次失败 → 熔断 30s |
@@ -511,7 +517,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.7 pkg/db — 数据库轻量封装
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | D1 | `NewMySQL(dsn) (*sql.DB, error)` — 连接池：MaxOpen(25)/MaxIdle(5)/ConnMaxLifetime(5min)/ConnMaxIdleTime(1min) + ping |
 | D2 | `ScanRows(rows, dest)` — 列名→结构体字段映射，dest 为 `*[]*Struct` |
 | D3 | 无匹配列的 tag 跳过不报错；无对应列保持零值 |
@@ -525,18 +531,18 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.8 pkg/middleware — HTTP 中间件
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | M1 | 令牌桶 IP 限流：每 IP 速率可配置（默认 10 req/s，`RATELIMIT_IP_RPS`），超限 429。**「IP」取 gateway 覆盖后的 `X-Forwarded-For` 首段（GW2 口径），不得取 `RemoteAddr`**——gateway 位于 Ingress 之后，`RemoteAddr` 为 Ingress Controller Pod IP，会把全站流量算进同一个桶；**例外（R580-5）：** 请求完全无 `X-Forwarded-For`（绕过 gateway 的直连 / 本地调试与单测）时回退 `RemoteAddr`，生产路径必经 gateway，不影响上述口径 |
 | M2 | 令牌桶角色限流：按 JWT role 不同速率（`RATELIMIT_ROLE_RPS_<ROLE>`） |
 | M3 | `RateLimitMiddleware()` Gin handler |
-| M4 🆕 | `JWTAuth(secret)` Gin 中间件（REST 身份中间件，**各服务共用**，落地方案 §13.17 身份来源口径）：从 `Authorization: Bearer <access token>` 取 token，用 `pkg/jwtx.ValidateAccessToken` **自行验签**，提取 `user_id`/`role` 写入 gin.Context，失败 → 401（`ErrUnauthorized`=40100，E2）；顺带校验 Redis `user:revoked_at:{user_id}`（**`token.iat` 不晚于 `revoked_at`（含同一秒，fail-closed 从严，与 J10 同款比较）** → 401；Redis 不可用时降级为仅校验 `exp` + WARN + `auth_revocation_check_unavailable_total` 递增）。**本条为 GC37 校验侧的权威源**——notify-svc 的 WS 握手（N2）与 6 个 REST 服务共用同一口径，不得各写一套。**gateway 注入的 `X-User-ID`/`X-User-Role` 一律不参与鉴权**，仅供日志与链路标注（GW1）；**禁止任何 header 信任型身份中间件**（`X-User-*` 不得写入认证上下文供门禁消费）。实现名：`jwtx.JWTAuthMiddlewareWithRevocation(secret, store)`（本条完整口径）/ `jwtx.JWTAuthMiddleware(secret)`（不含吊销检查的精简入口）。开发模式（`LOG_MODE=development`）首请求 WARN 提示共享对称密钥模型。secret 一律从 `viper.GetString("jwt.secret")` 读取（J0），禁止字面量 |
+| M4 🆕 | `JWTAuth(secret)` Gin 中间件（REST 身份中间件，**各服务共用**，落地方案 §13.17 身份来源口径）：从 `Authorization: Bearer <access token>` 取 token，用 `pkg/jwtx.ValidateAccessToken` **自行验签**，提取 `user_id`/`role` 写入 gin.Context，失败 → 401（`ErrUnauthorized`=40100，E2）；顺带校验 Redis `user:revoked_at:{user_id}`（**`token.iat` 不晚于 `revoked_at`（含同一秒，fail-closed 从严，与 J10 同款比较）** → 401；Redis 不可用时降级为仅校验 `exp` + WARN + `auth_revocation_check_unavailable_total` 递增）。**本条为 GC37 校验侧的权威源**——notify-svc 的 WS 握手（N2）与 6 个 REST 服务共用同一口径，不得各写一套。**gateway 注入的 `X-User-ID`/`X-User-Role` 一律不参与鉴权**，仅供日志与链路标注（GW1）；**禁止任何 header 信任型身份中间件**（`X-User-*` 不得写入认证上下文供门禁消费）。实现名：`jwtx.JWTAuthMiddlewareWithRevocation(secret, store)`（本条完整口径）/ `jwtx.JWTAuthMiddleware(secret)`（不含吊销检查的精简入口）。开发模式（`LOG_MODE=development`）首请求 WARN 提示共享对称密钥模型。secret 一律从 `viper.GetString("jwt.secret")` 读取（J0），禁止字面量。**store 调用预算 2s**（与 H4 同值）：Redis 半死（连接在、不响应）时预算到点即按 store 不可用走降级，不得把登录态请求拖到客户端超时 |
 | M5 🆕 | `RequireRole(roles ...string)` 角色门禁：ctx 中角色不在允许列表 → 403（`ErrForbidden`=40300，E2）；允许列表由各服务 router 路由注册处按端点声明（AD2/AD63），入参用 `jwtx.Role*`/model 角色常量。**内置唯一包含关系（GC54）：入参含 `admin` 时自动把 `senior_admin` 追加进允许集**，路由处不必逐个补写；其余角色不做任何隐式扩展 |
 | M6 🆕 | `CtxUserID`/`CtxUserRole` 从 gin.Context 取认证身份；`PagingQuery` 结构（`page`/`page_size` form tag，binding `max=100` 拦截）为统一分页入参（GC23 的实现权威源），各服务列表查询结构内嵌之，避免分页校验规则多处复制 |
 
 ### 3.9 proto/ — Proto 定义 + buf 配置
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | P1 | `proto/buf.yaml` — lint + breaking change 检测 |
 | P2 | `proto/buf.gen.yaml` — Go 代码生成到 `proto/gen/go/`（.gitignore） |
 | P3 | `proto/common/v1/` — 共享消息：Pagination / Money / Address / TimeRange |
@@ -550,10 +556,10 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.10 pkg/outbox — Outbox Worker 框架
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | OB1 | 通用 Worker 框架封装在 `pkg/outbox`，**3 个服务**（order / user / sourcing-svc）共用，各服务仅实现事件序列化接口和表名配置 |
 | OB2 | Outbox 表（**列清单与类型为权威源**）：`id VARCHAR(36)` PK / `aggregate_id VARCHAR(36) NOT NULL` / `event_type VARCHAR(128)`(PascalCase) / `payload JSON NOT NULL` / `delivery_attempts INT NOT NULL DEFAULT 0`(上限 10) / `trace_context JSON NULL`(W3C JSON，与 OB5 同类型) / `created_at DATETIME(3) NOT NULL` / `published_at DATETIME(3) NULL` **另含** `next_retry_at DATETIME(3) NULL`（退避重试的下次投递时间，OB5）；索引 `(published_at, created_at)` / `(published_at, next_retry_at)` / `(aggregate_id)`；列清单与 `pkg/outbox` 的 `OutboxTableDDL` 对齐 |
-| OB3 | 轮询：Worker 周期读取未发布记录（`published_at IS NULL`），多副本并发采用 `SELECT ... FOR UPDATE SKIP LOCKED`（每批 100 行），**不依赖 leader 选举**；间隔和批量大小通过配置注入 |
+| OB3 | 轮询：Worker 周期读取未发布记录（`published_at IS NULL`），多副本并发采用 `SELECT ... FOR UPDATE SKIP LOCKED`（每批 100 行），**不依赖 leader 选举**；间隔和批量大小通过配置注入（`OUTBOX_POLL_INTERVAL` / `OUTBOX_BATCH_SIZE`，GC43；**服务须读取注入值传入 worker，不得以 `pkg/outbox` 默认值代替**） |
 | OB4 | Kafka 投递：发布到对应 topic，注入 W3C `traceparent`/`tracestate` 消息头 |
 | OB5 | 失败重试：`delivery_attempts` 递增 + 指数退避（`BaseRetryDelay` 1s → `MaxRetryDelay` 30s），耗尽（10 次）移入 `outbox_dead_letter` 表 **`outbox_dead_letter` 列清单（权威源）：** `id VARCHAR(36)` PK / `original_id VARCHAR(36) NOT NULL`（原 outbox 行 ID，**UNIQUE**；**人工重放时的 `event_id` 即取本列**，OR20 ④）/ `aggregate_id VARCHAR(36)` / `event_type VARCHAR(128)` / `payload JSON` / `delivery_attempts INT`（死信时次数）/ `trace_context JSON NULL` / `error_message TEXT NULL`（最后一次错误）/ `original_created_at DATETIME(3)` / `moved_at DATETIME(3)`；索引 `(moved_at)` / `(event_type)`（`original_id` 已 UNIQUE），与 `DeadLetterTableDDL` 对齐 |
 | OB6 | 死信：移入后 `outbox_dead_letter_total` 递增，Grafana 告警；死信行在管理后台"待人工处理"可见，支持人工重放 |
@@ -566,7 +572,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.11 Makefile + CI 骨架
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | CI1 | `make migrate-up`/`migrate-down`/`docker-build`/`docker-push`/`dev-up`/`dead-letter-replay`（**待实现**——骨架期 Makefile 暂未提供，勿视为既有命令）。迁移分批与就绪门见 DP3（方案 §13.10） |
 | CI2 | `.github/workflows/ci.yml`：checkout → lint(golangci-lint+proto lint) → test(`go test -race -cover`) → **配置门禁**（`helm lint` + `helm template` × dev/staging/prod + 「非 dev 且 `xpack=false` 的集群内 ES 必须渲染失败」回归 + `docker compose config -q` ×2 + `make helm-sync-migrations` 后 `git status --porcelain` 校验迁移副本无漂移（含未跟踪的新副本） + `doclint`）→ **集成测试**（`MIGRATE_REQUIRE_DSN=1 make migrate-up` 后校验 `user_db.schema_migrations.version ≥ 5`、`ca_db ≥ 2`，杜绝"Run migrations 实际空跑"）→ docker build → push GHCR |
 | CI3 | 测试分层：单元测试(每次 commit)、集成测试(testcontainers-go, PR)、契约测试(proto lint, PR)、E2E(合并 main 前) |
@@ -577,7 +583,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 > **范围：** 本节承载**本地两个 compose 文件**的口径（`docker-compose.infra.yml` 基础设施栈 + `docker-compose.yml` 全栈联调）；K8s 侧的部署形态见 DP1–DP4。条目编号 `INF1…`。
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | INF1 | **组件清单与版本基线：** 本地栈 = MySQL / Redis / Kafka / MongoDB / RustFS / Elasticsearch / Filebeat / Jaeger / Prometheus / Grafana / **MailPit（本地 SMTP mock——GC43 SMTP 默认 `localhost:1025` 的落点；仅 compose，生产用真实 SMTP，helm 不含）** 十一个组件；**`docker-compose.infra.yml` 的镜像 tag 与 helm `infra.*.image` 必须一致**（同一次发布两侧同步升级，禁止单侧漂移；适用于两侧均有的组件，compose-only 组件除外） |
 | INF2 | **启动顺序与健康门：** 依赖一律以 `depends_on: {condition: service_healthy}` 表达，**禁止 sleep 兜底**；健康检查须为组件级真实探活（如 `mysqladmin ping` / `kafka-topics.sh --list` / `_cluster/health`）；一次性初始化容器（kafka-init / rustfs-init）必须幂等且在其依赖就绪后才运行；**业务服务同样定义 healthcheck（R500-2）**：REST 服务 `wget -q -O /dev/null http://localhost:<port>/health`、纯 gRPC 服务 `wget -q -O /dev/null http://localhost:<METRICS_PORT>/metrics`——业务服务间依赖同样用 `service_healthy`（如 user-svc → ca-svc） |
 | INF3 | **宿主端口映射（固定，不复用）：** MySQL `3306` / Redis `6379` / Kafka `9092`（容器内）+ `9094`（宿主客户端）/ MongoDB `27017` / RustFS `9000`（S3 API）+ `9001`（控制台）/ Elasticsearch `9200` / Jaeger `16686`（UI）+ `4317`（OTLP gRPC）+ `4318`（OTLP HTTP）/ Prometheus `9090` / Grafana `3000` / MailPit `1025`（SMTP）+ `8025`（Web UI） |
@@ -592,7 +598,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.13 pkg/locale — 区域/国家/语言词汇单一事实源（已实现）
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | LO1 | `region.go`：固定 9 区域（ID 1-9 ↔ 英文名），`ValidRegionID(int8)` / `ValidRegionIDInt(int)`（int 版防截断绕过）/ `RegionName(id int8) (string, error)` |
 | LO2 | `country.go`：ISO 3166-1 alpha-2 全量 249 国家码白名单，`ValidCountry(code)` |
 | LO3 | `language.go`：固定 13 语言白名单（zh/en/es/de/ru/hi/fr/id/pt/ja/it/bn/ar）+ `Language*` 常量，`ValidLanguage(lang)` |
@@ -607,12 +613,12 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 3.15 pkg/otelx — 链路追踪（方案 §1.4 / §11.2）
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | OT1 | `Init(ctx, serviceName, endpoint)` — 初始化 OTel SDK（`OTEL_EXPORTER_OTLP_ENDPOINT`，默认 `localhost:4318`），返回 shutdown 函数；**失败不阻断服务启动**（WARN + 降级为 noop tracer，可观测性不得成为可用性依赖） |
 | OT2 | 传播器固定 **W3C TraceContext**（`traceparent` / `tracestate`），覆盖 **HTTP（gateway / REST）+ gRPC + Kafka** 三类载体 |
 | OT3 | gRPC 与 HTTP 的 server/client 拦截器统一注入与提取 span context；与 `pkg/grpcx` 拦截器链整合（由装配层挂载，不重复实现） |
 | OT4 | **Kafka 载体**：发布端在消息头注入 `traceparent` / `tracestate`（Outbox worker 投递时注入，EV6 / OB4）；消费端提取并恢复为 parent span |
-| OT5 | `TraceID(ctx) string` — 供 `pkg/apperr`（E6）与 `pkg/logger`（L12）提取 trace_id，**三处口径必须一致** |
+| OT5 | `TraceID(ctx) string` — 供 `pkg/apperr`（E6）与 `pkg/logger`（L12）提取 trace_id，**三处口径必须一致**——判据统一为 **`spanCtx.HasTraceID()`**（span context 只要携带 trace_id 即提取；`pkg/apperr` 保持 §2.3 的零内部依赖，独立实现同一判据，不反向依赖 `pkg/otelx`）；`pkg/otelx` 落地 `TraceID` 后须按同一判据实现 |
 | OT6 | 导出目标为 Jaeger Collector（OTLP/HTTP）；MVP 全量采样，`ENV=prod` 可按比例降采样 |
 
 ---
@@ -623,7 +629,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 > **规则：服务细节改对应拆分件；跨服务口径（§一 / §二 / §三 / §九）改本文件。**
 
 | 小节 | 服务 | 拆分件 | 本件定义编号 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 4.1 | user-svc | [`requirements/4.1-user-svc.md`](requirements/4.1-user-svc.md) | U1–U25（27 条，含后缀变体 U18a / U18b） |
 | 4.2 | product-svc | [`requirements/4.2-product-svc.md`](requirements/4.2-product-svc.md) | PR1–PR23（23 条） |
 | 4.3、4.5 | ca-svc | [`requirements/4.3-4.5-ca-svc.md`](requirements/4.3-4.5-ca-svc.md) | CA1–CA10（10 条）；CT1–CT12（12 条） |
@@ -639,18 +645,19 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 5.1 路由与安全（:8080）
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | GW1 | JWT 鉴权（pkg/jwtx）保护所有受保护路由。验证后从 claims 提取 `user_id` 和 `role`，转发前**先剥离并覆盖客户端自带的全部 `X-User-*` 头**再注入 `X-User-ID` 和 `X-User-Role`。**注入的头仅供下游日志与链路标注，不参与鉴权**——业务服务端按方案 §13.17 由 M4 `JWTAuth` 自行验签，作为 `RequireRole` 的**唯一依据**。遵从 **J0**：从 `viper.GetString("jwt.secret")` 读取密钥，禁止字面量 |
 | GW2 | HTTP 路由转发：`httputil.ReverseProxy`，服务地址通过环境变量注入，路由表代码中集中定义（**同名路径按 §九 通用约定 ⑥ 消歧**：`/api/v1/admin/ops/{service}/**` 按 `{service}` 段直接转发）。不做服务发现。**上游失败口径（R280-1①）：** 反代无法连通或读取上游（连接被拒 / DNS 失败 / 上游提前断开）→ 自定义 `ErrorHandler` 统一返回 **HTTP 502 + 标准 envelope**（E5 `{code,message,trace_id}`，`code = ErrUpstreamUnavailable`(50200)，E3 / E4）；**上游超时仍按 504**（`ErrStatusGatewayTimeout`），两者不得混用；**502 响应体必须是 envelope**（禁止透出 Go 默认错误体，否则破坏 E10 / FW10 的 `message` 契约）。**客户端真实 IP 传递口径（U5 IP 锁 / M1 IP 限流 / CT4 签名 IP 的唯一数据源）：** 反向代理转发时由 gateway **覆盖**（而非追加）`X-Forwarded-For`，取值为 Ingress 已校验的客户端 IP；gateway 自身**丢弃客户端自带的 `X-Forwarded-For`**（与 GW1 剥离 `X-User-*` 同款防伪处理），下游服务一律取该头首段、不得取 `RemoteAddr` |
 | GW3 | 令牌桶限流（pkg/middleware）：按 IP + 按角色。**实现形态（R560-2）：进程内令牌桶**（`golang.org/x/time/rate`，无外部依赖）——**多副本下实际限额 = 配置值 × 副本数**（gateway prod 3 副本 → 3×），属 MVP 取舍；**GC17 的 `ratelimit:{type}:{id}` 键为预留（当前实现不写）**，如需精确全局限额再切换 Redis + Lua。限流触发一律 **429 + E5 envelope**（`code=42900` / E10 ⑥ 文案 / **`Retry-After: 1`**），审计按 GW16 ② |
 | GW4 | 暴露 `/health` + `/ready` + `/metrics` |
+| GW17 | **探针/admin 独立端口（gateway 专用）：** `/health` / `/ready` **只注册在独立 admin 监听器**（端口由 `ADMIN_PORT` 注入，Helm 取值 `services.gateway.adminPort`，当前 9080）；**对外端口 `:8080` 只跑业务与 SSR，禁止注册这两个端点**。原因：Ingress 以 `path: /` + `pathType: Prefix` 把任意路径转到 gateway:8080（DP1b），而 `/ready` 的 503 响应体会回 checker 的错误原文（含内网地址等排障信息），挂在 8080 即经公网可读——**其余 7 个服务不经 Ingress，探针端口维持业务端口**。**`/metrics` 仍在业务端口**（GC52 抓取口径不变）。K8s 探针端口取 adminPort（R500）；ClusterIP Service 不暴露该端口（kubelet 直连 Pod IP），NetworkPolicy 仅放行 kubelet 探针网段（`networkPolicy.kubeletPodCIDR`）到该端口 |
 | GW15 | **CORS 与 CSP（GC49 的落地，gateway 对全部 HTML 响应下发）：** MVP 三端 SSR 同源不触发 CORS，仅 RustFS 直传 / Flutter / web-svc 拆分后需要；`CORS_ORIGINS` 显式列表（dev 可 `*`，**生产禁止**）。CSP 指令集：`default-src 'self'`；`script-src 'self' 'unsafe-inline'`；`style-src 'self' 'unsafe-inline'`；`img-src 'self' https://s3.<domain> data:`；`media-src https://s3.<domain>`；`connect-src 'self' wss://<host>`；`frame-ancestors 'none'`；`base-uri 'self'`。其他响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`（**HSTS 在 Ingress 下发**，gateway 不管）。**`script-src` 含 `'unsafe-inline'` 属已登记接受项，必须与"refresh token 存 localStorage"（FW6）组合评估**，不得单独论证。**`script-src` 不含 `'unsafe-eval'`，故前端库一律采用 CSP 构建（Alpine 用 `@alpinejs/csp`、禁用 `hx-on:` 内联表达式），不得为兼容标准构建而放开 `'unsafe-eval'`**。**补偿控制：** ① CSP 构建落地后评估把 `'unsafe-inline'` 收敛为 nonce / hash；本轮不收敛则残余风险接受（触发器 = XSS 归档事件）。**refresh token 存 localStorage 无设备绑定补偿**（曾登记的设备指纹方案已删除：同浏览器 XSS 场景下攻击者可读取同一指纹，无防护价值），残余风险依赖上述 CSP 收敛计划 |
 | GW5 | **审计日志查询代理（gateway → Elasticsearch）：** 供管理后台使用，**仅 `senior_admin` 可访问**（前端 AD66）。**只接受白名单参数** `time_from` / `time_to` / `service` / `action` / `user_id` / `resource` / `result`，内部拼装 bool query，**禁止透传客户端 DSL**。**`action` / `result` / `resource` 三个筛选参数均为精确匹配**（不做前缀 / 模糊匹配；取值见 L18 / L19 / L20）。限额：`size ≤ 200`、`from + size ≤ 10000`（ES 默认 `max_result_window`）、**必带时间范围**（缺省默认 24h、最大跳度 90d，超限返 400）。HTMX 分页，参数白名单外的查询键一律丢弃 + WARN |
 
 **pkg/middleware 使用约定**（GW3 补充）
 
 | # | 约定 |
-|---|------|
+| --- | ------ |
 | GW3a | 环境变量：IP 限流 `RATELIMIT_IP_RPS`（默认 10）；角色限流 `RATELIMIT_ROLE_RPS_<ROLE>`（role 取大写，如 `RATELIMIT_ROLE_RPS_CUSTOMER=5`） |
 | GW3b | 推荐默认速率（**6 角色**）：customer 5 / supplier 10 / sales 15 / inspector 10 / admin 20 / senior_admin 20。**无 `order_tracker` 档位**，不注入 `RATELIMIT_ROLE_RPS_ORDER_TRACKER` 环境变量 |
 | GW3c | 角色限流不区分端点——所有 API 共享同一令牌桶。如需按端点差异化（如 `/api/v1/orders` vs `/api/v1/products`），创建多个 `RateLimitMiddleware` 实例通过 Gin Group 分别应用。**FE4 落地（强制）：** `GET /api/v1/notifications/unread-count` 与 `GET /api/v1/conversations/unread-count` 两个 30–60s 轮询端点以独立 Gin Group 挂载、**豁免角色限流**（IP 限流照常），不得与业务 API 共享角色令牌桶 |
@@ -659,17 +666,18 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 **健康端点豁免**（GW4 补充）
 
-`/health`、`/ready`、`/metrics` 使用独立 Gin Group，不挂载 `RateLimitMiddleware`（K8s 探针与 Prometheus 抓取目标豁免限流）。
+`/health`、`/ready`、`/metrics` 使用独立 Gin Group，不挂载 `RateLimitMiddleware`（K8s 探针与 Prometheus 抓取目标豁免限流）。**gateway 侧按 GW17 分端口：** `/health` / `/ready` 只挂在 admin 监听器（`:9080`，`ADMIN_PORT`），对外端口 `:8080` 不注册两者；`/metrics` 仍随业务端口（GC52 抓取口径不变）。
 
 ### 5.2 Dashboard 聚合
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | GW6 | 管理后台 Dashboard：errgroup 并行 gRPC 调用各服务统计接口。order-svc GetOrderStats、user-svc GetUserStats、product-svc GetProductStats、payment-svc GetPaymentStats、sourcing-svc GetSourcingStats。各服务统计按卡片独立渲染。**5 个调用一律经 metadata 透传终端用户 JWT（`authorization: Bearer <access token>`）**——order-svc `GetOrderStats` 据此做按销售维度的范围过滤（OR10 / AD9）；缺失时各服务按未有身份处理（OR10 的退化规则）。**五个 `Get*Stats` 服务端一律以 `pkg/jwtx` 验签该透传 JWT 并 `RequireRole(sales, inspector, admin, senior_admin)`（内部角色，U7 / GC54；GC50 透传口径）——验签失败或角色不符返回 `PermissionDenied`；不得因“仅 order-svc 需按销售过滤”而对其余四个（`GetUserStats` / `GetProductStats` / `GetPaymentStats` / `GetSourcingStats`）免鉴权** |
 | GW7 | 供应商 Portal Dashboard：Gateway SSR 渲染时 errgroup 并行调 sourcing-svc REST（按 supplier_id 过滤）+ order-svc REST。不经过管理后台 gRPC 路径 |
 | GW8 | 部分降级：单服务失败独立报错（卡片显示"—"），不拖垮整页 |
 
 > **gRPC 调用方连接管理**（Dashboard 聚合专用）：
+>
 > - 下游服务：**5 个 Dashboard 统计接口**——order-svc `GetOrderStats`、user-svc `GetUserStats`、product-svc `GetProductStats`、payment-svc `GetPaymentStats`、sourcing-svc `GetSourcingStats`（GW6）
 > - 连接方式：在 `main` 中为**每个下游**各创建**独立长连接** `*grpc.ClientConn`，`defer Close()`，服务生命周期内复用——5 个独立连接（Dashboard 聚合并行调用，每服务独立熔断）
 > - 拦截器链配置：5 个下游均为只读统计接口，**统一配置**：`grpcx.ChainUnaryClient(grpcx.CallerServiceClientInterceptor("gateway"), grpcx.TimeoutInterceptor(3s), grpcx.RetryInterceptor(2), grpcx.CircuitBreakerInterceptor(cb))` + `ctx = grpcx.WithRetryable(ctx)` 标记
@@ -680,7 +688,7 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 ### 5.3 SSR 模板渲染
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | GW9 | SSR 数据获取：模板渲染前通过 REST 调用后端服务获取数据（复用已有 REST API）；**gateway 以 GC55 的 SSR 会话 cookie 认证，并将终端用户 JWT 以 `Authorization` 透传下游（GC50）**；**未携带有效 SSR cookie 时按未登录渲染——须跳过需认证的取数区块（可用优惠券、inbox 未读等），不得因 401 渲染错误页**。**SSR 过期首屏的补偿交互（有意行为，FW6 同步）：** SSR 首屏按未登录渲染后（GC55 cookie 过期），前端立即以 refresh token 调 `POST /api/v1/auth/refresh`；成功则对认证区块（Header 用户名、可用优惠券、inbox 未读）做一次 HTMX 局部刷新重建，**不整页 reload**；失败（refresh 过期）才跳转登录页。获取失败渲染错误页面（**区分网关层 502 与业务错误**：`code=50200` → 渲染「服务暂时不可用」+ 重试；业务错误按 `code` / `message` 展示，GW2 / FW11） |
 | GW10 | 模板嵌入：`web/` 目录通过 `go:embed` 编译嵌入二进制 |
 | GW11 | 布局系统：base 模板定义公共骨架，各页面模板继承。三端各一套 base |
@@ -700,21 +708,21 @@ WebSocket 不处理（notify-svc 独立管理）。TLS 不配置（K8s Ingress �
 ### 6.1 后端必须满足的前端契约
 
 | # | 契约 | 后端落地位置 |
-|---|------|-------------|
+| --- | ------ | ------------- |
 | FE1 | **金额一律以十进制字符串传输（GC26 已择定，禁止 number）**（`DECIMAL(12,2)`，四舍五入到分，不转「分」的 int64）。前端只做展示格式化与 `currency_code` 符号拼接，**禁止乘除 100**（GC26） | 全部金额字段（order / payment / product 券 / ca 合同金额） |
 | FE2 | **`Idempotency-Key` 请求头**：`POST /api/v1/orders` 必填；权威判据为 `orders.idempotency_key` UNIQUE；**只读校验失败不产生订单行、不消耗幂等键**（OR16 / CR2） | order-svc |
 | FE3 | **分页双口径**：REST 列表用 `page` + `page_size`（默认 20 / 上限 100 / 超限 400，响应含 `total`）；inbox 与会话历史用游标分页（`created_at` + `_id` / `seq`），**不提供 `skip`**（GC23 / N34 / N36） | 全部列表端点 + notify-svc |
 | FE4 | **未读数轮询端点**：`GET /api/v1/notifications/unread-count` 须支撑 30–60s 高频调用（轻量 count，走 MongoDB 索引），**不得被角色限流误伤**（N25 / GW3c） | notify-svc、gateway |
 | FE5 | **内容协商分流**：同一 `/api/v1/` 路径按 `Accept` / `HX-Request` 分流——Web 返回 HTML（完整页或 partial）、Flutter 返回 JSON，**服务层零适配**（GC21 / GW12） | gateway |
 | FE6 | **vendor 静态资源**：`/static/vendor/*` 由 gateway `embed` 自托管（HTMX / Alpine.js **CSP 构建** / Tailwind 3.4.16 **预编译 CSS 产物** / jsPDF 四个文件，方案 §1.3）；该路径**不挂载鉴权与限流中间件**，且不得列出目录 | gateway |
-| FE7 | **错误响应统一**：`{"code":N,"message":"...","trace_id":"..."}`；`code`→HTTP 映射见 **E4 / E7**（`pkg/apperr` 为唯一实现源，不再指向方案文档）；状态机非法迁移一律 `FailedPrecondition`（409）（GC2 / E4） | 全部 REST 服务 |
+| FE7 | **错误响应统一**：`{"code":N,"message":"...","trace_id":"..."}`（结构化明细经可选 `details` 字段承载：**仅 CR2 ② 的价格复核 / 起订量复核失败回带逐行差异行**——`product_id` / `server_price` / `moq`，只含差异行；**其余错误响应恒为三字段**，无明细时不出现，E5 / CR2）；`code`→HTTP 映射见 **E4 / E7**（`pkg/apperr` 为唯一实现源，不再指向方案文档）；状态机非法迁移一律 `FailedPrecondition`（409）（GC2 / E4） | 全部 REST 服务 |
 | FE8 | **401 语义单一**：未认证 / token 过期 / 已吊销一律 401，前端据此 refresh 或跳登录；**不得用 403 表示未认证**（M4 / GW1）。**登录端点的状态拒绝除外**：凭证正确但 `pending_review` / `disabled` 按 U5 / U20 返回 403「审核中」，属凭证校验之后的状态拒绝、非"未认证"（SP1 原样展示、不计输错锁定） | gateway + 6 个 REST 服务 |
 | FE9 | **WebSocket 握手**：`GET /ws/chat?token=...` 验签失败返 401；Ingress 单列 `/ws/chat` 直连 notify-svc:8089，**不经 gateway**（N1 / DP1） | notify-svc、Ingress |
 | FE10 | **预签名 URL 双端点**：PUT 5min（上传，限定 `Content-Type`；大小约束由回流 HeadObject 复核承担——SigV4 预签名 PUT 不支持 POST 式 policy 条件）；`order-media` GET 1h（客户端下载，签发前按 `order_media.purpose` 校验资源归属与用途权限；**唯一例外为 #16 邮件附件的 24h 内部 GET，见 GC29 / FF8 / N19**）；**一律用 `S3_PUBLIC_ENDPOINT` 签发**（GC29 / 方案 §13.13） | product-svc、order-svc |
 | FE11 | **日期一律 ISO 8601 UTC**（`2026-06-10T14:30:00Z`），前端按用户时区本地化；后端不返回本地化时间字符串 | 全部服务 |
 | FE12 | **当前用户信息端点** `GET /api/v1/users/me`：SSR 每次渲染（Header 用户名、账号安全页、`must_change_password` 拦截、证书补发入口可用性）都依赖它——**access token 的 claims 仅 `sub`/`role`/`region_id` 等身份标识（不含姓名 / 邮箱 / `must_change_password`），登录响应只在登录当刻有效**，故本端点是登录态的常规取数入口，须任一页面刷新后可用（U23）；**gateway 侧凭据为 GC55 的 SSR 会话 cookie**（硬刷新时浏览器不携带 `Authorization`，refresh token 又只存 localStorage，服务端读不到） | user-svc |
 | FE13 | **会话已读位点上报** `POST /api/v1/conversations/{id}/read`（body `last_read_seq`，单调推进）：没有它会话维度未读数无法清零（CL66 的会话红点会常亮），前端在会话打开 / 滚动到底时上报（N42 / N36） | notify-svc |
-| FE14 | **质量等级契约**：`POST /api/v1/orders` 与产品列表 / 详情可选携 `quality_standard`（0–5，**缺省 1 = SGS**，越界 400）；**价格一律由服务端按该等级下发**，前端只展示、**不持有质量系数表、不自行乘系数**（GC26 / PR23）。切换等级会触发一次 `ErrPriceMismatch`（40002 / HTTP 409，属正常流程，非错误），响应回带最新价，前端按 CL26 展示新旧价对比后以同一 `Idempotency-Key` 重试（E2 / CR2） | product-svc / order-svc |
+| FE14 | **质量等级契约**：`POST /api/v1/orders` 与产品列表 / 详情可选携 `quality_standard`（0–5，**缺省 1 = SGS**，越界 400）；**价格一律由服务端按该等级下发**，前端只展示、**不持有质量系数表、不自行乘系数**（GC26 / PR23）。切换等级会触发一次 `ErrPriceMismatch`（40002 / HTTP 409，属正常流程，非错误），响应经 `details` 回带**差异行**的最新价（E5 / CR2 ②），前端按 CL26 展示新旧价对比后以同一 `Idempotency-Key` 重试（E2 / CR2） | product-svc / order-svc |
 
 ### 6.2 页面清单与交互需求
 
@@ -727,13 +735,13 @@ WebSocket 不处理（notify-svc 独立管理）。TLS 不配置（K8s Ingress �
 ## 七、部署与基础设施
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | DP1 | K8s：**8 服务 Deployment**（gateway / user-svc / product-svc / order-svc / sourcing-svc / payment-svc / ca-svc / notify-svc）+ 6 基础设施 StatefulSet（MySQL/Redis/Kafka/MongoDB/RustFS/ES）+ 3 Deployment（Jaeger/Prometheus/Grafana）+ 1 DaemonSet（Filebeat）。NetworkPolicy 见 DP1a；Ingress 与暴露边界见 DP1b（端口与双协议口径见**方案 §2.2——非本文件 §2.2（异步依赖 / Kafka 事件）**；实际端口以 GC43 为准） |
 | DP1a | **NetworkPolicy（集群内网最小放行，方案 §13.8）：** ① **gateway :8080 放行 Ingress Controller**（Ingress `/` 的下一跳；Ingress 控制器所在 namespace 由 `networkPolicy.ingressNamespace` 配置、默认 `ingress-nginx`，按 namespace 标签精确匹配而非放行任意 namespace）+ Prometheus；② REST 端口（8081–8084、8089）仅放行 gateway，8089 额外允许 Ingress Controller（`/ws/chat`，WebSocket 不经 gateway）；③ **同端口 gRPC（8081–8084）按调用方白名单放行——8081 额外允许 notify-svc**（N5 `GetUser` / N21 `ListUserIDsByRole`；REST 与 gRPC 同端口，见 §4.1）**与 order-svc**（CR2 ① `GetUser` / OR15 inspector 角色校验）**与 product-svc**（PR15 `GetUser` 归属校验 / PR14 ③ `ListUserIDsByRole` 全量发券客户清单），**8082 额外允许 order-svc**（`GetProduct` / `GetProductPrice` / `ValidateCoupon` / `RedeemCoupon` / `RollbackCoupon` / `QueryCouponOperation`），8083 / 8084 仅 gateway（Dashboard `Get*Stats`）；④ 独立 gRPC 端口（8085、8086）按调用方白名单——ca-svc :8086 仅放行 `[order-svc, user-svc]`，payment-svc :8085 放行 `[order-svc, gateway]`（gateway 调 `GetPaymentStats`，GW6）；⑤ `METRICS_PORT`（9081、9085、9086）及各服务 `/metrics` 放行 Prometheus（**含 user-svc 与纯 gRPC 服务的独立 `METRICS_PORT`**，见 GC1；**与上述同端口放行项叠加**：REST 服务同端口须同时放行 gateway 与 Prometheus）；⑥ MySQL 3306 放行 **6 个持库服务** + migration hook Job；⑦ Redis 6379 放行 **8 个服务**（gateway / user-svc / ca-svc / payment-svc / product-svc〔券幂等 + 发放 leader〕/ sourcing-svc / order-svc / notify-svc）；⑧ Kafka 9092 放行 **6 个服务**（order / sourcing / product / user / payment / notify-svc；**gateway 与 ca-svc 不接 Kafka**）；⑨ MongoDB 27017 仅 notify-svc；⑩ ES 9200 放行 Filebeat（写）+ gateway（读 `logs-audit-*`）；⑪ RustFS 9000 放行 Ingress Controller + product-svc + order-svc；**⑫ Jaeger Collector :4318 放行全部 8 服务**（OTLP/HTTP；OT1 / GC43 的 `OTEL_EXPORTER_OTLP_ENDPOINT`；端口不通时按 OT1 降级为 noop tracer、不阻断启动，故须显式放行以免链路静默全丢）。**上述各组件的入站策略须同时放行相应的一次性 Job**：`migration` / `seedadmin`（⑥ 的 MySQL）、`mysql-backup`（⑥ 的 MySQL 备份 CronJob）、`init-kafka-topics`（⑧）、`init-es`（⑩，F1 的 ILM / 索引模板创建）、`init-rustfs`（⑪）——Job 的 Pod 标签由 `migration-hook.yaml` / `infra-init-jobs.yaml` 显式打上，**否则严格 CNI 下迁移与初始化会被挡在库外**。**身份防伪的生产边界是业务服务端自行验签（M4 / 方案 §13.17），NetworkPolicy 只承担网络层隔离**，不再作为 header 信任的依据（GW1） |
 | DP1b | **Ingress 路由共 3 条：** `/` → gateway:8080、**`/ws/chat` → notify-svc:8089**（WebSocket 不经 gateway，N1；`wss://` 在此终止 TLS；访问日志脱敏要求见 N2）、`s3.<domain>/` → rustfs:9000。Ingress Controller 以 LoadBalancer 暴露；RustFS 9001 控制台、Prometheus、Grafana、Jaeger、Elasticsearch **不经 Ingress 暴露** |
 | DP2 | Helm Chart：单 chart，环境区分 values（dev/staging/prod）；**服务清单驱动统一模板**——`templates/deployments.yaml` / `services.yaml` 以 `range .Values.services` 渲染，不逐服务复制模板。**`values*.yaml` 与 `templates/` 中的服务清单需同步为 8 个**（coupon-svc / review-svc / contract-svc 三个条目已于 2026-09-15 删除） |
 | DP3 | 迁移编排：**6 个 MySQL 库 + 1 个 MongoDB 索引初始化**，跨库无物理外键，顺序按业务层数据引用（方案 §13.10）。Helm hook post-install/pre-upgrade Job 按序执行（pre-install 阶段 infra 尚未创建，不可用）。**分批：batch 1（无依赖，并行 migrate up）`user_db` / `product_db` / `payment_db` / `ca_db` → batch 2（引用 batch 1，串行）`sourcing_db`（供应商副本 ← user-svc）→ `order_db`（user_id / product_id / sales_id / 证书引用）→ batch 3 notify-svc MongoDB 索引初始化**。`product_db` 含优惠券模板 / 实例 / 核销表；`ca_db` 含 CA 证书表与合同 / 签名表。就绪门见 DP3a；expand-contract 约束见 DP3b。user-svc 首个 senior_admin 引导（seedadmin）于迁移完成后以一次性 Job 执行（U18a） |
-| DP3a | **就绪门：** 本地由脚本按 batch 执行 `migrate up`（带重试）；K8s 业务 Pod 的 init container 轮询 MySQL 端口可达**且** `schema_migrations` 版本 ≥ 期望值——**期望值由 helm values 的 `migration.expectedVersions.<服务名>`（**map；某服务期望值为 0 时不渲染该服务的 init container**）注入为环境变量 `MIGRATION_EXPECTED_VERSION`（登记见 GC43 附表），随迁移文件新增同步递增**——之后才启动业务容器；纯 gRPC 服务的就绪探针为 gRPC Health，不存在 `/ready` |
+| DP3a | **就绪门：** 本地由脚本按 batch 执行 `migrate up`（带重试）；K8s 业务 Pod 的 init container 轮询 MySQL 端口可达**且** `schema_migrations` 版本 ≥ 期望值——**期望值由 helm values 的 `migration.expectedVersions.<服务名>`（**map；某服务期望值为 0 时不渲染该服务的 init container**）注入为环境变量 `MIGRATION_EXPECTED_VERSION`（登记见 GC43 附表），随迁移文件新增同步递增**——之后才启动业务容器；纯 gRPC 服务的就绪探针为 gRPC Health（`service: ready`，H6），不存在 `/ready` |
 | DP3b | **兼容性约束（强制 expand-contract）：** 同一发布内只允许加表 / 加列 / 加索引，禁止删列、改列类型、重命名；删除类变更隔一个发布周期执行 |
 | DP4 | CD：`.github/workflows/cd.yml` 触发 ArgoCD 同步，ArgoCD 监控 helm/ 自动同步 k3s |
 | DP5 | CI 流水线见 3.11 节 CI2 |
@@ -858,7 +866,7 @@ ceramic-trade/
 ```
 
 | # | 需求 |
-|---|------|
+| --- | ------ |
 | ST1 | **每服务标准布局：** `cmd/` + `internal/` + `migrations/` + `Dockerfile` + 独立 `go.mod`。**gateway 无 `migrations/`**（无数据库）；notify-svc 的 `migrations/` 存 MongoDB 索引初始化脚本而非 SQL |
 | ST2 | **`internal/` 不得跨服务引用：** 服务间只经 REST / gRPC / Kafka 通信（方案 §12.1）；共用代码一律下沉 `pkg/` |
 | ST3 | **`gateway/internal/webrender/` 内部代码隔离：** SSR 渲染与收银台页集中在此包，不与 `proxy` / `auth` 交叉引用，以便后续整体拆为独立 **web-svc**（方案 §八 Flutter 备注中的拆分触发条件） |
@@ -866,8 +874,8 @@ ceramic-trade/
 | ST5 | **`proto/` 集中式单一目录：** 全部服务共用，buf 管理 lint 与 breaking change；`gen/go/` 为生成产出，入 `.gitignore` 不提交（§3.9） |
 | ST6 | **`pkg/` 为独立 Go module：** 自有 `go.mod`，经根 `go.work` 的 `use ./pkg` 被各服务引用；`pkg/outbox` 仅 order-svc / user-svc / sourcing-svc 三个发布服务依赖（§2.3） |
 | ST7 | **骨架占位：** 各服务 `Dockerfile`、`docker-compose.yml`、`ci.yml` / `cd.yml`、`helm/` 模板在项目初始化时为骨架占位，在对应 Phase 实现时填充（§2.4 构建顺序） |
-| ST8 | **`cmd/` 形态：** `cmd/main.go` 只做依赖组装与生命周期（bootstrap 按 logger → config → otel → DB/Redis → clients → services → router/gRPC → metrics → outbox worker → listen/graceful 编号注释）；服务专项配置集中在 `cmd/config.go` 的 `svcConfig` + `loadSvcConfig`，**禁止 `viper.GetString` 散落 main**。**显式依赖组装，不引入 DI 框架**（wire / fx）；构造参数 ≤4 用位置参数，更多用 Deps/Options struct。**一次性 Job 用独立 binary `cmd/<job>/main.go`**（禁主 main 内 `os.Args` 分支），与 Dockerfile / Makefile 同步构建（U18 seedadmin 即此形态） |
-| ST9 | **关停顺序：** 主服务 graceful shutdown → outbox worker → **metrics 最后停**（关停窗口保留可观测性） |
+| ST8 | **`cmd/` 形态：** `cmd/main.go` 只做依赖组装与生命周期（bootstrap 按 logger → config → otel → DB/Redis → clients → services → router/gRPC → metrics → outbox worker → listen/graceful 编号注释）；服务专项配置集中在 `cmd/config.go` 的 `svcConfig` + `loadSvcConfig`（**嵌套 key 的 env 绑定一律用 `pkg/config.BindEnv`**：os env 与 `.env` 文件平键两类来源同时生效，`viper.BindEnv` 仅覆盖 os env），**禁止 `viper.GetString` 散落 main**；**config 装载后须调用 `pkg/config.Validate` 校验必需键**（清单见 §3.2 C8）。**显式依赖组装，不引入 DI 框架**（wire / fx）；构造参数 ≤4 用位置参数，更多用 Deps/Options struct。**一次性 Job 用独立 binary `cmd/<job>/main.go`**（禁主 main 内 `os.Args` 分支），与 Dockerfile / Makefile 同步构建（U18 seedadmin 即此形态） |
+| ST9 | **关停顺序：** 主服务 graceful shutdown → outbox worker → **metrics 最后停**（关停窗口保留可观测性）；排空预算读 `SHUTDOWN_GRACE` 注入值（GC43 / GC53，禁硬编码） |
 | ST10 | **明确不做（防过度设计）：** ① 不拆 `store` 大接口（单库单服务下聚合接口 + 测试内嵌覆写 mock 已够用）；② 不拆 `service` 子包（约 15 文件以内单包，超规模再按域拆）；③ **事件契约不 proto 化**（GC18 已定 JSON + outbox 标准信封；事件类型常量与 payload 是产生方领域知识，留服务 `internal/service/event.go`）；④ `model` 不依赖服务内 `service`/`store`/`handler`（可引 pkg 基础包）；⑤ `handler` 不手写分页 / RBAC / 错误映射，一律走 pkg（GC23 / GC54 / E2） |
 | ST11 | **新服务骨架 checklist：** ① 建 `services/<name>-svc`（ST1 形态）+ `go mod init` + 加入 `go.work` / `go.work.sum`；② `cmd/main.go` 以 user-svc 为底稿替换依赖组装（ST8）；③ proto 契约先行（`make proto`），gRPC server 挂 protovalidate + `grpcx.ServiceAuthInterceptor` 调用方白名单（DP1a）；④ 路由逐端点按 §九 角色列声明 `middleware.RequireRole`（GC54）；⑤ migrations 与 model 结构体逐字段对齐（GC24 / GC27）；⑥ 列表端点内嵌 `middleware.PagingQuery`（GC23）；⑦ 有 Kafka 事件：service 层定义事件类型映射与 payload，**与业务写同事务落 outbox**（禁先发事件后落库；列口径 OB2；OB8 直接发布的服务除外）；⑧ 测试按 GC14（service 编排 mock store + handler 绑定 / 错误映射；横切件已由 pkg 测试覆盖，不重复测） |
 
@@ -882,7 +890,7 @@ ceramic-trade/
 ### 9.1 user-svc（:8081）
 
 | 方法 | 路径 | 作用 | 角色 | 备注 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | GET | `/api/v1/auth/challenge` | 取注册 PoP nonce（响应 `{nonce_id, nonce}`，注册请求须回传 `nonce_id`） | 公 | `user:challenge:{nonce_id}`，GETDEL 单次使用（U2 / CA2） |
 | POST | `/api/v1/auth/otp/send` | 发送邮箱 OTP | 公 | 统一 204，60s / 10 次每日闸门（U2 / GC17） |
 | POST | `/api/v1/auth/register` | 注册（**customer / supplier**） | 公 | 必填 `code` + `public_key_pem` + **`nonce_id`** + `pop_signature`（U2 / U4）；`role` 白名单 `customer\|supplier`，缺省 customer；supplier 注册落 `status='pending_review'`，不可登录、待 U20 审核通过后转 `active`；**另有可选字段 `sales_employee_no`（U3 销售工号；无效不返 400，WARN + 回退自动分配）**。**响应 `{user_id, role, status, cert_id, sales_id, sales_bind_fallback}`**（U3 / U4；CL62 据此提示销售绑定回退）；**成功 201**（CL62 / §九 通用约定 ⑦） |
@@ -922,7 +930,7 @@ ceramic-trade/
 ### 9.2 product-svc（:8082，含优惠券模块）
 
 | 方法 | 路径 | 作用 | 角色 | 备注 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | GET | `/api/v1/products` | 产品列表（搜索 / 分类筛选 / 分页 + 可选 `quality_standard`） | 公 | 按访问者区域展示价格；**未登录 / 无区域按 `DEFAULT_REGION_ID`**（PR4 / PR8）。**默认仅返回在售产品**（PR22 首页取在售、PR8 浏览侧口径；公开端点不返回草稿 / 下架，管理端读全状态走 `GET /api/v1/admin/products`）。**可选查询参数 `quality_standard`（0–5，缺省按 SGS(1) 计价）**——浏览态用缺省、确认订单页切换质量时带上以取该等级价（PR23）。**可选 `sort`（默认 `created_at DESC`）、`limit`（≤20，首页推荐用，PR22——`limit=N` 等价 `page_size=N&page=1` 的 GC23 分页请求、响应同 GC23 结构含 `total`，与 `page` / `page_size` 同传时以后者为准、`limit` 忽略）；`featured` 置顶参与排序**。**可选 `region_id`——登录态由服务端按 JWT `region_id` claim 覆盖客户端传值，未登录访客才允许按 `region_id` 或 `DEFAULT_REGION_ID` 计价**（PR4 / J12） |
 | GET | `/api/v1/products/{id}` | 产品详情（图文 + 区域价 + 可用券提示 + 可选 `quality_standard`） | 公 | PR9；未登录按 `DEFAULT_REGION_ID`（PR4）；`quality_standard` 同上一行 |
 | GET | `/api/v1/categories` | 品类树（L1 材质 + L2 器型） | 公 | 亦为打标下拉数据源（PR3 / AD55）；**响应 `{code, name, level, children[]}`，`name` 由 `name_i18n` 按请求者语言选取（登录态取该用户 `language`、未登录取 `en`，缺失回退 `en`，LO3 白名单；端点不接受语言参数）** |
@@ -952,7 +960,7 @@ ceramic-trade/
 ### 9.3 order-svc（:8083）
 
 | 方法 | 路径 | 作用 | 角色 | 备注 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | POST | `/api/v1/orders` | **确认订单**：幂等创建 `PENDING`（可选 `quality_standard`，缺省 1 = SGS） | C | `Idempotency-Key` 必填；质量等级越界 400（CR1–CR4 / OR16 / O1） |
 | GET | `/api/v1/orders` | 订单列表（按角色与归属过滤 + `status` / `created_from` / `created_to` / `customer_id` 筛选） | 登录 | 参数与归属口径见 OR11 |
 | GET | `/api/v1/orders/{id}` | 订单详情 + 状态时间线 + 支付状态 | C / S / I / SUP / A / SA | OR11 |
@@ -986,7 +994,7 @@ ceramic-trade/
 ### 9.4 sourcing-svc（:8084）
 
 | 方法 | 路径 | 作用 | 角色 | 备注 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | GET | `/api/v1/sourcing` | 寻源单列表（管理全量；**供应商仅见 `sourcing_invitations` 中含自身的寻源单**，S1） | A / SA / S / SUP | S11；**销售为只读**（本服务对销售无写端点）；SUP 过滤依据为邀约快照，非查询时重算匹配；**SUP 视角每行附 `bid_submitted`（自身是否已报价，SP4 待报价数）**。**查询参数：`status`（可重复，多值 OR：`OPEN` / `UNDER_REVIEW` / `SUPPLIER_SELECTED` / `CANCELLED`）、`bid_submitted`（bool，仅 SUP 视角生效）、`page` / `page_size`（GC23）；SP4 待报价数 = `status=OPEN&bid_submitted=false` 的 `total`、SP5 中标数 = `status=SUPPLIER_SELECTED` 的 `total`、SP8 待报价列表 = `status=OPEN&bid_submitted=false`——`total` 为筛选后计数（GC23），不传筛选则回全量** |
 | GET | `/api/v1/sourcing/{id}` | 寻源单详情（报价列表 + Top 3） | A / SA / S / SUP | S8 / S15；**销售为只读、SUP 为供应商视角**（响应按角色裁剪，见下）；**SUP 须在该寻源单的 `sourcing_invitations` 内（否则 403，S1）；响应按角色裁剪：剔除报价列表与 Top 3（竞对信息），仅返回 `items` 明细 / `categories` / `quality_standard` / `deadline` + 自身报价（S6）**，裁剪口径与 OR11 同款；SUP 在本端点上无写操作，报价一律经 S6 的 `/api/v1/sourcing/{id}/bids` |
 | POST | `/api/v1/sourcing/{id}/bids` | 提交 / 修改报价（价格 + 交期） | SUP | **先校验在该寻源单 `sourcing_invitations` 内（否则 403，同详情端点，S6）**，再按 `deadline` 校验，S6 |
@@ -999,7 +1007,7 @@ ceramic-trade/
 ### 9.5 notify-svc（:8089）
 
 | 方法 | 路径 | 作用 | 角色 | 备注 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | GET | `/ws/chat?token=<JWT>` | WebSocket 握手（不经 gateway） | 登录 | N1 / N2 日志脱敏 |
 | GET | `/api/v1/notifications` | 站内消息列表（游标分页；可选 `type`（通知编号）/ `created_from` / `created_to` / `limit`（默认 20）筛选；**游标参数 `cursor`（不透明串，前端原样回传、不得自行拼接）；响应 `next_cursor`（缺省 = 无更多）**——AD70 下拉最近 20 条 / AD71 按类型与时间筛选） | 登录 | N36 |
 | GET | `/api/v1/notifications/unread-count` | 未读数（30–60s 轮询） | 登录 | N25，不得被角色限流误伤 |
@@ -1015,7 +1023,7 @@ ceramic-trade/
 ### 9.6 gateway（:8080）
 
 | 方法 | 路径 | 作用 | 角色 | 备注 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | GET | `/health` `/ready` `/metrics` | 健康与指标（豁免限流） | 公 | GC1 / GW4；仅内网可达 |
 | GET | `/static/vendor/*` | 自托管前端脚本（embed） | 公 | 不挂鉴权与限流，FE6 |
 | GET | `/api/v1/dashboard` | 管理后台 Dashboard（SSR + gRPC 聚合） | S / I / A / SA | GW6 / GW8；**限内部员工角色**（customer / supplier 无入口，U7） |

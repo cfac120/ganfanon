@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 // authHeader 为测试签发 access token（M4：服务端自行验签，不接受 X-User-* 头）。
 func authHeader(t *testing.T, userID, role string) string {
 	t.Helper()
-	tok, err := jwtx.GenerateAccessToken(userID, role, testSecret)
+	tok, err := jwtx.GenerateAccessToken(userID, role, 1, testSecret)
 	require.NoError(t, err)
 	return "Bearer " + tok
 }

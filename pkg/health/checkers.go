@@ -58,15 +58,25 @@ func NewRedisChecker(client *redis.Client) NamedChecker {
 type kafkaChecker struct{ client KafkaClient }
 
 // Check 遍历 Kafka broker 列表，检查至少有一个 broker 处于已连接状态。
+// 全部未连接时保留首个 broker 的底层错误（sarama Broker.Connected 的 connErr，
+// 含 dial 失败原因），避免只报 "no connected brokers" 而丢失排障根因。
 func (c *kafkaChecker) Check(ctx context.Context) error {
 	brokers := c.client.Brokers()
 	if len(brokers) == 0 {
 		return fmt.Errorf("kafka: no brokers")
 	}
+	var firstErr error
 	for _, b := range brokers {
-		if ok, _ := b.Connected(); ok {
+		ok, err := b.Connected()
+		if ok {
 			return nil
 		}
+		if firstErr == nil && err != nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return fmt.Errorf("kafka: no connected brokers: %w", firstErr)
 	}
 	return fmt.Errorf("kafka: no connected brokers")
 }

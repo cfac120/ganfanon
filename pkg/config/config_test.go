@@ -1,8 +1,11 @@
 package config_test
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/config"
@@ -12,16 +15,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLoad_ReadsEnvFile(t *testing.T) {
+// newViperTest 初始化 logger 与 viper 的测试样板：logger 以 development 模式落盘到
+// t.TempDir()（部分用例读取 test_svc_log.json 断言日志），viper 在测试结束时 Reset。
+// 返回的 dir 可直接用于放置 .env 文件。
+func newViperTest(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
-	defer cleanup()
+	t.Cleanup(logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir)))
 	t.Cleanup(func() { viper.Reset() })
+	return dir
+}
+
+func TestLoad_ReadsEnvFile(t *testing.T) {
+	dir := newViperTest(t)
 
 	envPath := filepath.Join(dir, ".env")
-	err := os.WriteFile(envPath, []byte("TMP_K=tmp_v"), 0644)
+	err := os.WriteFile(envPath, []byte("TMP_K=tmp_v"), 0o644)
 	require.NoError(t, err)
 
 	err = config.Load(envPath)
@@ -35,16 +45,15 @@ func TestLoad_ReadsEnvFile(t *testing.T) {
 	assert.Contains(t, string(content), `"path":"`+envPath+`"`)
 }
 
-func TestLoad_EnvVarOverride(t *testing.T) {
-	dir := t.TempDir()
-
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
-	defer cleanup()
-	t.Cleanup(func() { viper.Reset() })
+// TestLoad_FlatKeyEnvOverridesFile 验证 AutomaticEnv + SetEnvKeyReplacer 对平键的
+// env-over-file 覆盖行为（DB_HOST 不在 baseConfigEnvBindings 中，走顶层 AutomaticEnv
+// 路径）。嵌套 key（mysql.host）的覆盖语义由 TestUnmarshalBaseConfig_EnvOverridesEnvFile
+// 与 TestBindEnv_BackfillFromFile 锁定。
+func TestLoad_FlatKeyEnvOverridesFile(t *testing.T) {
+	dir := newViperTest(t)
 
 	envPath := filepath.Join(dir, ".env")
-	err := os.WriteFile(envPath, []byte("DB_HOST=file_val"), 0644)
+	err := os.WriteFile(envPath, []byte("DB_HOST=file_val"), 0o644)
 	require.NoError(t, err)
 
 	t.Setenv("DB_HOST", "env_val")
@@ -61,12 +70,7 @@ func TestLoad_EnvVarOverride(t *testing.T) {
 }
 
 func TestLoad_AutomaticEnv(t *testing.T) {
-	dir := t.TempDir()
-
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
-	defer cleanup()
-	t.Cleanup(func() { viper.Reset() })
+	dir := newViperTest(t)
 
 	t.Setenv("DB_HOST", "env_val")
 
@@ -86,12 +90,7 @@ func TestLoad_AutomaticEnv(t *testing.T) {
 // TestLoad_ParseErrorFails 验证：.env 文件存在但解析失败时必须返回 error（fail-fast），
 // 避免静默降级用错配置。
 func TestLoad_ParseErrorFails(t *testing.T) {
-	dir := t.TempDir()
-
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
-	defer cleanup()
-	t.Cleanup(func() { viper.Reset() })
+	dir := newViperTest(t)
 
 	// 用目录冒充配置文件：读取必然失败（"is a directory"），且不是 IsNotExist，
 	// 稳定触发"文件存在但不可读/解析失败"分支（viper env 解析器对内容过于宽容）
@@ -164,12 +163,7 @@ func TestUnmarshalBaseConfig(t *testing.T) {
 
 func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
 	// 关键场景：K8s 部署仅注入 env var，无 .env 文件 —— 验证 BindEnv 修复
-	dir := t.TempDir()
-
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
-	defer cleanup()
-	t.Cleanup(func() { viper.Reset() })
+	dir := newViperTest(t)
 
 	t.Setenv("MYSQL_HOST", "mysql-svc")
 	t.Setenv("MYSQL_PORT", "3306")
@@ -198,17 +192,13 @@ func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
 	cfg, err := config.UnmarshalBaseConfig()
 	require.NoError(t, err)
 	assert.Equal(t, "mysql-svc", cfg.DB.Host)
+	assert.Equal(t, 3306, cfg.DB.Port, "env 路径 string→int 弱类型转换")
 	assert.Equal(t, "kafka-svc:9092", cfg.Kafka.Brokers)
 	assert.Equal(t, "mongodb://notify:notify-dev@mongo-svc:27017/notify_db", cfg.Mongo.URI)
 }
 
 func TestUnmarshalBaseConfig_S3EnvVars(t *testing.T) {
-	dir := t.TempDir()
-
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
-	defer cleanup()
-	t.Cleanup(func() { viper.Reset() })
+	dir := newViperTest(t)
 
 	t.Setenv("S3_ENDPOINT", "rustfs:9000")
 	t.Setenv("S3_PUBLIC_ENDPOINT", "https://s3.example.com")
@@ -228,4 +218,308 @@ func TestUnmarshalBaseConfig_S3EnvVars(t *testing.T) {
 	assert.Equal(t, "ceramic", viper.GetString("s3.bucket_prefix"))
 	assert.Equal(t, "https://s3.example.com", viper.GetString("s3.public_endpoint"))
 	assert.Equal(t, "us-east-1", viper.GetString("s3.region"))
+}
+
+// TestUnmarshalBaseConfig_FromEnvFile 验证"仅 .env 文件、无 os env"场景（本地裸跑）：
+// 文件平键经 BindEnv 回填 default 层后，UnmarshalBaseConfig 可得全部嵌套值。
+func TestUnmarshalBaseConfig_FromEnvFile(t *testing.T) {
+	dir := newViperTest(t)
+
+	// 空串在 viper 语义中等同未设置（allowEmptyEnv=false），用于隔离宿主 os env
+	for _, k := range []string{
+		"MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "DB_NAME",
+		"JWT_SECRET", "JWT_SECRET_PREV", "REDIS_ADDR", "KAFKA_BROKERS", "S3_ENDPOINT", "MONGO_URI",
+	} {
+		t.Setenv(k, "")
+	}
+
+	envPath := filepath.Join(dir, ".env")
+	content := "MYSQL_HOST=file_mysql\n" +
+		"MYSQL_PORT=3306\n" +
+		"MYSQL_USER=file_user\n" +
+		"MYSQL_PASSWORD=file_pass\n" +
+		"DB_NAME=file_db\n" +
+		"JWT_SECRET=file_jwt\n" +
+		"JWT_SECRET_PREV=file_prev\n" +
+		"REDIS_ADDR=file_redis:6379\n" +
+		"KAFKA_BROKERS=file_kafka:9092\n" +
+		"S3_ENDPOINT=file_s3:9000\n" +
+		"MONGO_URI=mongodb://file:mongo@file_mongo:27017/file_db"
+	require.NoError(t, os.WriteFile(envPath, []byte(content), 0o644))
+
+	require.NoError(t, config.Load(envPath))
+	cfg, err := config.UnmarshalBaseConfig()
+	require.NoError(t, err)
+
+	assert.Equal(t, "file_mysql", cfg.DB.Host)
+	assert.Equal(t, 3306, cfg.DB.Port)
+	assert.Equal(t, "file_user", cfg.DB.User)
+	assert.Equal(t, "file_pass", cfg.DB.Password)
+	assert.Equal(t, "file_db", cfg.DB.Name)
+	assert.Equal(t, "file_jwt", cfg.JWT.Secret)
+	assert.Equal(t, "file_prev", cfg.JWT.SecretPrev)
+	assert.Equal(t, "file_redis:6379", cfg.Redis.Addr)
+	assert.Equal(t, "file_kafka:9092", cfg.Kafka.Brokers)
+	assert.Equal(t, "file_s3:9000", cfg.S3.Endpoint)
+	assert.Equal(t, "mongodb://file:mongo@file_mongo:27017/file_db", cfg.Mongo.URI)
+}
+
+// TestUnmarshalBaseConfig_EnvOverridesEnvFile 验证 C3：环境变量覆盖 .env 文件值
+// （回填走 default 层，env 层仍优先）。
+func TestUnmarshalBaseConfig_EnvOverridesEnvFile(t *testing.T) {
+	dir := newViperTest(t)
+
+	envPath := filepath.Join(dir, ".env")
+	require.NoError(t, os.WriteFile(envPath, []byte("MYSQL_HOST=file_mysql\nJWT_SECRET=file_jwt"), 0o644))
+	t.Setenv("MYSQL_HOST", "env_mysql")
+	t.Setenv("JWT_SECRET", "env_jwt")
+
+	require.NoError(t, config.Load(envPath))
+	cfg, err := config.UnmarshalBaseConfig()
+	require.NoError(t, err)
+
+	assert.Equal(t, "env_mysql", cfg.DB.Host)
+	assert.Equal(t, "env_jwt", cfg.JWT.Secret)
+}
+
+// TestValidate_EmptyEnvStringIsMissing 验证"空串 env = 未设置"：Validate 报缺失。
+func TestValidate_EmptyEnvStringIsMissing(t *testing.T) {
+	dir := newViperTest(t)
+
+	t.Setenv("JWT_SECRET", "")
+	require.NoError(t, config.Load(filepath.Join(dir, "missing.env")))
+
+	err := config.Validate([]string{"jwt.secret"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "jwt.secret")
+}
+
+// TestLoad_RepeatCallReplacesPreviousFileKeys 锁定重复 Load 语义：文件层被替换
+// （首次加载的 .env 键在第二次 Load 后消失），env/override 层不受影响。
+func TestLoad_RepeatCallReplacesPreviousFileKeys(t *testing.T) {
+	dir := newViperTest(t)
+
+	a := filepath.Join(dir, "a.env")
+	b := filepath.Join(dir, "b.env")
+	require.NoError(t, os.WriteFile(a, []byte("K_A=a_val\nK_SAME=from_a"), 0o644))
+	require.NoError(t, os.WriteFile(b, []byte("K_B=b_val\nK_SAME=from_b"), 0o644))
+
+	require.NoError(t, config.Load(a))
+	require.NoError(t, config.Load(b))
+
+	assert.Empty(t, viper.GetString("K_A"), "第二次 Load 后首次文件键应消失")
+	assert.Equal(t, "b_val", viper.GetString("K_B"))
+	assert.Equal(t, "from_b", viper.GetString("K_SAME"))
+}
+
+// TestLoad_RepeatCallClearsBackfilledDefaults 锁定重复 Load 语义的嵌套键侧：
+// 上一轮回填 default 的文件值不得残留到新文件（回归：曾残留 from_a）。
+func TestLoad_RepeatCallClearsBackfilledDefaults(t *testing.T) {
+	dir := newViperTest(t)
+
+	a := filepath.Join(dir, "a.env")
+	b := filepath.Join(dir, "b.env")
+	require.NoError(t, os.WriteFile(a, []byte("MYSQL_HOST=from_a"), 0o644))
+	require.NoError(t, os.WriteFile(b, []byte("OTHER_K=only_b"), 0o644))
+
+	require.NoError(t, config.Load(a))
+	assert.Equal(t, "from_a", viper.GetString("mysql.host"))
+
+	require.NoError(t, config.Load(b))
+	assert.Empty(t, viper.GetString("mysql.host"), "第二次 Load 后首次文件回填的嵌套值应消失")
+	assert.False(t, viper.IsSet("mysql.host"), "清理后 Validate 应判缺失")
+}
+
+// TestBindEnv_BackfillFromFile 直接锁定导出 BindEnv 的双来源契约：
+// os env 命中走 env 层；未命中时回填 .env 文件平键值；两者皆无则不回填。
+func TestBindEnv_BackfillFromFile(t *testing.T) {
+	dir := newViperTest(t)
+
+	envPath := filepath.Join(dir, ".env")
+	require.NoError(t, os.WriteFile(envPath, []byte("SMTP_HOST=file_smtp\nSMTP_PORT=1025"), 0o644))
+	require.NoError(t, config.Load(envPath))
+
+	// 仅文件：回填生效
+	require.NoError(t, config.BindEnv("smtp.host", "SMTP_HOST"))
+	require.NoError(t, config.BindEnv("smtp.port", "SMTP_PORT"))
+	assert.Equal(t, "file_smtp", viper.GetString("smtp.host"))
+	assert.Equal(t, "1025", viper.GetString("smtp.port"))
+	assert.True(t, viper.IsSet("smtp.host"))
+
+	// os env 覆盖文件值（C3）
+	t.Setenv("SMTP_HOST", "env_smtp")
+	require.NoError(t, config.BindEnv("smtp.host", "SMTP_HOST"))
+	assert.Equal(t, "env_smtp", viper.GetString("smtp.host"))
+
+	// 两者皆无：不回填，Validate 判缺失
+	require.NoError(t, config.BindEnv("smtp.from", "SMTP_FROM"))
+	assert.Empty(t, viper.GetString("smtp.from"))
+	assert.False(t, viper.IsSet("smtp.from"))
+}
+
+// TestBindEnv_EmptyKeyOrEnvNameFails 验证入口校验：空 key / 空 envName 直接返回 error。
+// viper.BindEnv 对两参调用（即使空串）不报错，防护靠本层显式校验（GR100）。
+func TestBindEnv_EmptyKeyOrEnvNameFails(t *testing.T) {
+	tests := []struct {
+		name    string
+		key     string
+		envName string
+	}{
+		{"empty key", "", "FOO_ENV"},
+		{"empty env name", "foo.key", ""},
+		{"both empty", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := config.BindEnv(tt.key, tt.envName)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be non-empty")
+		})
+	}
+}
+
+// TestUnmarshalBaseConfig_DBNameAndSecretPrevEnvOnly 验证 DB_NAME / JWT_SECRET_PREV
+// 的 os env 路径（K8s Secret 注入场景）。
+func TestUnmarshalBaseConfig_DBNameAndSecretPrevEnvOnly(t *testing.T) {
+	dir := newViperTest(t)
+
+	t.Setenv("DB_NAME", "env_db")
+	t.Setenv("JWT_SECRET_PREV", "env_prev")
+
+	require.NoError(t, config.Load(filepath.Join(dir, "missing.env")))
+	cfg, err := config.UnmarshalBaseConfig()
+	require.NoError(t, err)
+
+	assert.Equal(t, "env_db", cfg.DB.Name)
+	assert.Equal(t, "env_prev", cfg.JWT.SecretPrev)
+}
+
+// TestBindEnv_ConcurrentSafe 验证并发调用 BindEnv 不会触发 race detector（C102）：
+// backfilledKeys 包级 map 写入已经 bindMu 串行化。本用例必须在 `-race` 下跑才
+// 有拦截价值（CI 已默认带 -race）。
+func TestBindEnv_ConcurrentSafe(t *testing.T) {
+	dir := newViperTest(t)
+
+	envPath := filepath.Join(dir, ".env")
+	require.NoError(t, os.WriteFile(envPath, []byte("K1=v1\nK2=v2\nK3=v3\nK4=v4"), 0o644))
+	require.NoError(t, config.Load(envPath))
+
+	// 32 个 goroutine 并发调 BindEnv，key 各不重叠（viper 自身对同 key 并发写不安全，
+	// 本用例只验证 backfilledKeys map 的并发安全）
+	const n = 32
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			key := fmt.Sprintf("svc%d.field", i)
+			env := fmt.Sprintf("SVC%d_ENV", i)
+			assert.NoError(t, config.BindEnv(key, env))
+		})
+	}
+	wg.Wait()
+	// 能跑到这里就意味着 race detector 未报错（若 map 写入未上锁，-race 下必报）
+}
+
+// TestUnmarshalBaseConfig_InvalidPortType 验证类型不匹配时 Unmarshal 报错而非静默返 0：
+// MYSQL_PORT=abc 无法转成 int，viper/mapstructure 应返回 error，UnmarshalBaseConfig 包装后上抛。
+func TestUnmarshalBaseConfig_InvalidPortType(t *testing.T) {
+	dir := newViperTest(t)
+
+	t.Setenv("MYSQL_PORT", "abc")
+	require.NoError(t, config.Load(filepath.Join(dir, "missing.env")))
+
+	_, err := config.UnmarshalBaseConfig()
+	require.Error(t, err, "MYSQL_PORT=abc 转 int 应报错，不得静默返 0")
+	assert.Contains(t, err.Error(), "unmarshal base config")
+}
+
+// TestLoad_PanicsWithoutLogger 锁定 logger 前置依赖（C104）：Load 内部调 logger.L()，
+// 未初始化则 panic。避免未来重构意外去掉 logger 依赖（静默丢失 WARN/INFO）或
+// 调用方错序 bootstrap（config 先于 logger）时无测试拦截。
+func TestLoad_PanicsWithoutLogger(t *testing.T) {
+	logger.Reset()
+	t.Cleanup(func() { viper.Reset() })
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	require.NoError(t, os.WriteFile(envPath, []byte("K=v"), 0o644))
+
+	assert.Panics(t, func() { _ = config.Load(envPath) },
+		"logger 未初始化时 Load 应 panic（内部调 logger.L()）")
+}
+
+// TestMustLoad_PanicsOnError 验证 MustLoad 在 Load 返错时 panic（panic-on-error 契约）。
+func TestMustLoad_PanicsOnError(t *testing.T) {
+	dir := newViperTest(t)
+
+	// 用目录冒充配置文件：触发 ReadInConfig 非 NotFound 错误，Load 返错 → MustLoad panic
+	badPath := filepath.Join(dir, "bad.env")
+	require.NoError(t, os.Mkdir(badPath, 0o755))
+
+	assert.Panics(t, func() { config.MustLoad(badPath) })
+}
+
+// TestMustLoad_Success 验证 MustLoad 在正常路径上不 panic，且与 Load 行为一致。
+func TestMustLoad_Success(t *testing.T) {
+	dir := newViperTest(t)
+
+	envPath := filepath.Join(dir, ".env")
+	require.NoError(t, os.WriteFile(envPath, []byte("MYSQL_HOST=must_load_host"), 0o644))
+
+	assert.NotPanics(t, func() { config.MustLoad(envPath) })
+	assert.Equal(t, "must_load_host", viper.GetString("mysql.host"))
+}
+
+// TestValidate_ReturnsStructuredError 验证 Validate 返回的是 *config.ValidationError，
+// 调用方可用 errors.As 提取 Missing 清单（而不是从 error.Error() 文本里反向解析）。
+func TestValidate_ReturnsStructuredError(t *testing.T) {
+	t.Cleanup(func() { viper.Reset() })
+	viper.Set("mysql.host", "localhost")
+	// mysql.port / jwt.secret 缺失
+
+	err := config.Validate([]string{"mysql.host", "mysql.port", "jwt.secret"})
+	require.Error(t, err)
+
+	ve, ok := errors.AsType[*config.ValidationError](err)
+	require.True(t, ok, "Validate 应返回 *ValidationError")
+	assert.ElementsMatch(t, []string{"mysql.port", "jwt.secret"}, ve.Missing)
+	// Error() 文本格式保持与旧实现一致，已有 assert.Contains 断言不需适配
+	assert.Contains(t, ve.Error(), "mysql.port")
+	assert.Contains(t, ve.Error(), "jwt.secret")
+}
+
+// TestValidate_EmptyFileValueIsMissing 验证“空串即缺失”在文件层也生效：
+// .env 中 `MYSQL_HOST=` 使 config 层持有该键但值为空串，viper.IsSet("MYSQL_HOST")=true，
+// 仅靠 IsSet 会静默放行；Validate 额外拉 GetString 判空后将其归入 missing。
+func TestValidate_EmptyFileValueIsMissing(t *testing.T) {
+	dir := newViperTest(t)
+
+	envPath := filepath.Join(dir, ".env")
+	// 平键 MYSQL_HOST 空串（文件层）；同时 MYSQL_PORT 有值作对比
+	require.NoError(t, os.WriteFile(envPath, []byte("MYSQL_HOST=\nMYSQL_PORT=3306"), 0o644))
+	require.NoError(t, config.Load(envPath))
+
+	// 嵌套键 mysql.host 经 BindEnv 回填时空串被跳过（不回填），IsSet=false → 缺失
+	// 平键 MYSQL_HOST 在 config 层 IsSet=true 但值为空串 → 新增非空校验同样判为缺失
+	err := config.Validate([]string{"mysql.host", "MYSQL_HOST", "MYSQL_PORT"})
+	require.Error(t, err)
+
+	ve, ok := errors.AsType[*config.ValidationError](err)
+	require.True(t, ok)
+	assert.Contains(t, ve.Missing, "mysql.host", "嵌套键未回填空串应列为缺失")
+	assert.Contains(t, ve.Missing, "MYSQL_HOST", "平键空串也应列为缺失")
+	assert.NotContains(t, ve.Missing, "MYSQL_PORT", "非空值不应被列为缺失")
+}
+
+// TestValidate_EmptyOverrideIsMissing 验证 viper.Set(key, "") 显式写入空串同样被判为缺失，
+// 保证“空串即缺失”在 override 层也生效（与 file / env / default 层一致）。
+func TestValidate_EmptyOverrideIsMissing(t *testing.T) {
+	t.Cleanup(func() { viper.Reset() })
+	viper.Set("jwt.secret", "") // override 层显式置空
+
+	err := config.Validate([]string{"jwt.secret"})
+	require.Error(t, err)
+
+	ve, ok := errors.AsType[*config.ValidationError](err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"jwt.secret"}, ve.Missing)
 }

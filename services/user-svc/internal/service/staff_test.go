@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"regexp"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func (m *staffStore) GetUserIDsByRoles(_ context.Context, _ []string, _ bool) ([
 	return m.roleIDs, nil
 }
 
-// fakeTokenStore 实现 jwtx.TokenStore，仅 RevokeAll 有意义；
+// fakeTokenStore 实现 store.TokenStore，仅 RevokeAll 有意义；
 // 调用顺序记入共享 ops 切片（断言 fail-closed 先吊销后落库）。
 type fakeTokenStore struct {
 	revokeErr error
@@ -138,11 +139,34 @@ type fakeTokenStore struct {
 	revoked   []string
 }
 
-func (f *fakeTokenStore) MarkUsedIfAbsent(context.Context, string) (bool, error) { return true, nil }
+// 未使用的方法返回 error（而非静默成功）：StaffService 只应调用 RevokeAll，
+// 若将来误用其它方法，测试立即暴露。
+func (f *fakeTokenStore) Issue(context.Context, string, string, string, string, time.Time) error {
+	return errUnexpectedTokenStoreCall
+}
+
+func (f *fakeTokenStore) Rotate(context.Context, string, string, string, string, time.Time) (store.RotateResult, error) {
+	return store.RotateResult{}, errUnexpectedTokenStoreCall
+}
+
+func (f *fakeTokenStore) Reissue(context.Context, string, string, string, string, time.Time) error {
+	return errUnexpectedTokenStoreCall
+}
+
+func (f *fakeTokenStore) Entry(context.Context, string, string) (store.RefreshEntry, bool, error) {
+	return store.RefreshEntry{}, false, errUnexpectedTokenStoreCall
+}
+
+func (f *fakeTokenStore) LookupUser(context.Context, string) (string, bool, error) {
+	return "", false, errUnexpectedTokenStoreCall
+}
 
 func (f *fakeTokenStore) RevokedAt(context.Context, string) (time.Time, error) {
 	return time.Time{}, nil
 }
+
+// errUnexpectedTokenStoreCall 标记"测试替身被调用到不该调用的方法"。
+var errUnexpectedTokenStoreCall = errors.New("unexpected token store call in staff tests")
 
 func (f *fakeTokenStore) RevokeAll(_ context.Context, userID string) error {
 	if f.revokeErr != nil {
@@ -349,7 +373,7 @@ func TestStaffCreate_DuplicateEmail(t *testing.T) {
 		Language:   "de",
 		Role:       model.RoleSales,
 	}, "ROOT-1")
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 }
 
 // TestStaffCreate_DuplicateEmployeeNo 工号唯一键冲突（store 1062 哨兵）→ 409。
@@ -368,7 +392,7 @@ func TestStaffCreate_DuplicateEmployeeNo(t *testing.T) {
 		Language:   "de",
 		Role:       model.RoleSales,
 	}, "ROOT-1")
-	assertAppErr(t, err, apperr.ErrConflict.Code)
+	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 }
 
 // --- U18 员工编辑 ---

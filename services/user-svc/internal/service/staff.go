@@ -14,7 +14,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -54,11 +53,11 @@ func validPassword(pw string) bool {
 // seed-admin 最小装配可传 nil——SeedAdmin 不触碰 tokenStore。
 type StaffService struct {
 	store      store.Store
-	tokenStore jwtx.TokenStore
+	tokenStore store.TokenStore
 	withTx     TxFunc
 }
 
-func NewStaffService(store store.Store, tokenStore jwtx.TokenStore, withTx TxFunc) *StaffService {
+func NewStaffService(store store.Store, tokenStore store.TokenStore, withTx TxFunc) *StaffService {
 	return &StaffService{store: store, tokenStore: tokenStore, withTx: withTx}
 }
 
@@ -207,10 +206,10 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 		return s.store.CreateUserTx(ctx, tx, u)
 	}); err != nil {
 		if errors.Is(err, model.ErrEmailDuplicate) {
-			return nil, apperr.ErrConflict.WithMessage("邮箱已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
 		}
 		if errors.Is(err, model.ErrEmployeeNoDuplicate) {
-			return nil, apperr.ErrConflict.WithMessage("工号已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("工号已存在")
 		}
 		l.Error("staff: create failed", zap.String("email", req.Email), zap.Error(err))
 		return nil, apperr.ErrServiceUnavailable.WithMessage("创建员工失败,请稍后再试")
@@ -224,10 +223,11 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 
 // Update 编辑员工（name/language 整体更新；role 非空时角色变更，AD65）：
 //   - 角色变更先 `tokenStore.RevokeAll`（fail-closed 先吊销后落库，对齐改密
-//     时序）——pkg/jwtx RotateRefreshToken 沿用旧 token 的 role claim，角色
-//     仅 Login 时重读，不吊销则变更后旧 role 存活至 refresh token 过期 7d；
-//     吊销失败 → 503 且角色不变更。吊销成功后落库失败为混合状态（会话已吊销
-//     但角色未变），重试可恢复。
+//     时序）——吊销写 `user:revoked_at`（TTL 900s）并由 M4 拒绝旧 access token
+//     （access 只带签发时的 role，有效期 15min，不吊销则旧角色在窗口内仍生效），
+//     同时删除该用户全部 refresh 条目（refresh 每次刷新都按 user_id 重读权威
+//     role，不存在"沿用旧 role 存活 7d"的路径）；吊销失败 → 503 且角色不变更。
+//     吊销成功后落库失败为混合状态（会话已吊销但角色未变），重试可恢复。
 //   - 事务内 UpdateUserTx；name 变更时同事务写 UserNameChanged outbox（审计
 //     账——订单冗余名称列为下单时一次性快照，不随事件回写，ganfanon.md S4/S5
 //     快照口径，与 U16 本人改名同口径）；角色变更同事务 UpdateRoleTx。

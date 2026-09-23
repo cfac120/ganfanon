@@ -133,5 +133,8 @@ func TestKafkaChecker_Disconnected(t *testing.T) {
 	client := &mockKafkaClient{brokers: []*sarama.Broker{broker}}
 	checker := health.NewKafkaChecker(client)
 	err = checker.Check(context.Background())
-	assert.EqualError(t, err, "kafka: no connected brokers")
+	require.Error(t, err)
+	// 通用文案 + broker 的底层原因（sarama Broker.Connected 返回的 connErr）都要保留
+	assert.Contains(t, err.Error(), "kafka: no connected brokers")
+	assert.Contains(t, err.Error(), "connection refused")
 }

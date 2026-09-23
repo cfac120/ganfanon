@@ -28,16 +28,9 @@ var validRoles = map[string]struct{}{
 	RoleSupplier:    {},
 }
 
-// ValidRole 校验是否 6 角色之一（注册/员工创建/门禁入参的共用校验）。
+// ValidRole 校验是否 6 角色之一（注册/员工创建/门禁入参的共用校验，亦为
+// [GenerateAccessToken] 签发侧的 role 白名单）。
 func ValidRole(role string) bool {
 	_, ok := validRoles[role]
 	return ok
-}
-
-// ClientRoles 返回可自助注册的两类客户端角色（customer/supplier）。
-func ClientRoles() []string { return []string{RoleCustomer, RoleSupplier} }
-
-// StaffRoles 返回四类内部员工角色（仅可经员工创建入口分配，不走公开注册；U7）。
-func StaffRoles() []string {
-	return []string{RoleSales, RoleInspector, RoleAdmin, RoleSeniorAdmin}
 }

@@ -40,7 +40,7 @@ func main() {
 	if err != nil {
 		CALogger.Fatal(fmt.Sprintf("ca-svc: UnmarshalBaseConfig: %s", err.Error()))
 	}
-	svcCfg, err := loadSvcConfig()
+	svcCfg, err := loadSvcConfig(cfg)
 	if err != nil {
 		CALogger.Fatal(fmt.Sprintf("ca-svc: loadSvcConfig: %s", err.Error()))
 	}
