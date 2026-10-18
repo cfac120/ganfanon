@@ -1,7 +1,9 @@
 // sourcing.proto — sourcing-svc gRPC 服务定义
 //
-// sourcing-svc 主要通过 Kafka 异步通信（消费 order.confirmed/order.cancelled，发布寻源事件）。
-// gRPC 仅暴露 GetSourcingStats 供 Dashboard 聚合调用。
+// sourcing-svc 与 order-svc 纯 Kafka 异步通信、无同步 gRPC（S18 / §二 2.5）；
+// 供应商主数据副本与能力标签副本均经 Kafka 同步、保持无同步 gRPC 依赖（S5 / S22）。
+// gRPC 入站仅 gateway 一个调用方（被调方白名单 [gateway]，§二 2.5 / §4.6 被调方注），
+// 仅暴露 GetSourcingStats 供 Dashboard 聚合调用；proto 不承载任何 Kafka 事件 payload 定义。
 
 syntax = "proto3";
 
@@ -12,48 +14,70 @@ option go_package = "github.com/cfac120/ganfanon/proto/gen/go/sourcing/v1;sourci
 import "common/v1/common.proto";
 import "buf/validate/validate.proto";
 
-// SupplierDistribution — 供应商分布统计
-// dimension: "region" 或 "capability"；value: 具体区域名或能力标签
+// SupplierDistribution — 供应商分布统计（维度 = L1 材质 code，S20 登记的唯一维度）
+// 不提供 region 维度：本地 suppliers 副本无区域列（S1），user.supplier.changed 载荷亦不含区域（S22）——
+// 取区域名需跨服务调用，会破坏 S22「保持无同步 gRPC 依赖」
 message SupplierDistribution {
-  string dimension = 1;
-  string value = 2;
-  int64 count = 3;
+  reserved 1;              // 原 string dimension（region 维度已删除，按 P3 双留字段号与字段名）
+  reserved "dimension";
+  string category = 2 [(buf.validate.field).string = {in: ["bone-china", "porcelain", "stoneware", "earthenware", "glass"]}];  // L1 材质 code（supplier_tags.category 去重，值域同 PR3 五类）
+  int64 count = 3;         // 该材质下的供应商数（副本 suppliers.status='active' 才计入，S4 / S22）
 }
 
-// GetSourcingStatsRequest — Dashboard 统计请求
-// time_range 可选，空 = 全量统计
+// GetSourcingStatsRequest — Dashboard 统计请求（S20）
+// time_range 可选：按 sourcing_requests.created_at（寻源单生成时刻）筛选，空 = 全量；
+// 日界按 Asia/Shanghai 换算（GC28 ④，proto 层不表达时区，与 common/v1 TimeRange 同口径）
 message GetSourcingStatsRequest {
   common.v1.TimeRange time_range = 1;
-  // 限制 supplier_distribution 返回条数
-  // 0 = 不限（MVP）；生产建议设 50~100，防止维度爆炸
-  int32 top_n = 2 [(buf.validate.field).int32.gte = 0];
+  // supplier_distribution 返回条数上限（common.v1.StatsOptions.top_n，0 = 不限；负值 → InvalidArgument；S20）
+  common.v1.StatsOptions options = 2;
 }
 
-// GetSourcingStatsResponse — Dashboard 统计响应
+// GetSourcingStatsResponse — Dashboard 统计响应（S20 四类指标）
 //
-// 注意：avg_bid_rate 和 selection_rate 使用 double 类型。
-// 这些是非金额的计算比率（0.0~1.0），用于 Dashboard 展示，
-// double 的 ~15 位有效数字对百分比展示足够精确，不适用金额类 string 约束。
+// 注意：avg_bid_rate 与 selection_rate 使用 double——它们是非金额的 0.0~1.0 比率，
+// 不受 GC26「金额禁浮点」的约束（~15 位有效数字对百分比展示足够精确）；
+// 比率类可用 double 的口径已登记在 GC26，金额类仍一律 common.v1.Money 十进制字符串。
+// 两个比率一律由 sourcing-svc **算好下发**（同 payment.proto 的 success_rate / PAY15 口径），
+// gateway 与前端不自行派生；**分母为 0 时取 0，不得返回 NaN / ±Inf**——实测 protojson 把 NaN
+// 序列化为字符串 "NaN"（前端 Number("NaN") → 展示 NaN%）、encoding/json 直接报
+// `unsupported value: NaN`，AD7 卡片会整块失败；且 avg_bid_rate 的分母（邀约快照数）不单独下发，
+// 0 分母与真实 0% 在 wire 上不可区分，故一律按「取 0」统一（S20 / PAY15）。
 message GetSourcingStatsResponse {
-  // 状态概览
-  int64 active_auctions = 1;     // 进行中的竞价数
-  int64 pending_review = 2;      // 待管理层选定供应商的竞价数（v3.6：销售审阅与审批环节取消；字段名沿用，避免 wire 不兼容）
-  int64 completed_auctions = 3;  // 已完成的竞价数
+  // ① 竞价状态概览（状态 ↔ 字段映射以 S20 登记为唯一源；四态计数可加总回 total_auctions，
+  //    但本消息只下发三个聚合字段，可核对的恒等式见字段 9 注）
+  int64 active_auctions = 1;     // 进行中的竞价数 = OPEN + UNDER_REVIEW（S14）
+  // 原字段 2 名 pending_review 已退役（S20 改名 awaiting_selection：S11 / S12 已无销售审阅与审批
+  // 环节，旧名会诱导实现者与前端臆造审阅步骤；本包无任何 wire 消费者——sourcing-svc 无实现、
+  // gateway 零引用、proto/gen/go/ 不入库，「避免 wire 不兼容」的沿用理由不成立）。
+  // 留名不留号，同 common.proto 的 reserved "currency" 房规（P3）
+  reserved "pending_review";
+  int64 awaiting_selection = 2;  // 待高级管理选定供应商的竞价数 = UNDER_REVIEW（S14）；与 users.status='pending_review'（供应商待审核，U20）是两个无关概念
+  int64 completed_auctions = 3;  // 已结束的竞价数 = SUPPLIER_SELECTED + CANCELLED（S14 / S17）
 
-  // 参与度
-  int64 active_bids = 4;         // 活跃投标数
-  double avg_bid_rate = 5;       // 平均投标率（投标数/匹配供应商数，0.0~1.0）
+  // ③ 供应商参与度（分子分母口径以 S20 登记为唯一源）
+  int64 active_bids = 4;         // 有效报价数（口径同 S9 的 quote_count：已剔除价格 ≤ 0 / 交期 ≤ 0 的无效报价）
+  double avg_bid_rate = 5;       // 投标率 = 有效报价数 ÷ 邀约快照数（sourcing_invitations 行数，S1 / S4），0.0~1.0；服务端算好下发，分母为 0（S2 匹配空集合时不写邀约行、寻源单照常落 OPEN）时取 0
 
-  // 完成质量
-  int64 auctions_with_selection = 6;  // 已成功选定供应商的竞价数
-  double selection_rate = 7;          // 选定成功率（selected/completed，0.0~1.0）
+  // ② 寻源单中标率（寻源单级；与 S21 的供应商级 win_rate 不是同一指标、不可互相校验）
+  reserved 6;                    // 原 int64 auctions_with_selection（「完成质量」维度在 on_time_rate / quality_pass_rate 列按 S10 删除后无数据源，且与中标率同源重复）
+  reserved "auctions_with_selection";
+  // S10「Schema 不设 on_time_rate / quality_pass_rate、不留空壳列」+ S20「『完成质量』维度已失效、
+  // 不得以已选定数 / 选定率顶替」：按 P3 的扩大解释例外把纯文字约束变成 buf build 可拦的机械
+  // 约束（同 user.v1.User 的 cert_status / cert_issued_at）；二者从未在本消息定义过，故只留名不留号
+  reserved "on_time_rate", "quality_pass_rate";
+  double selection_rate = 7;     // 中标率 = SUPPLIER_SELECTED 寻源单数 ÷ 寻源单总数（= total_auctions，分母含被订单取消中止的 CANCELLED，S17），0.0~1.0；服务端算好下发，分母为 0（尚无寻源单）时取 0
 
-  // 供应商分布（按 region / capability 维度）
+  // ④ 供应商分布（仅 L1 材质维度，无 region 维度）
   repeated SupplierDistribution supplier_distribution = 8;
+
+  int64 total_auctions = 9;      // 寻源单总数（S20 中标率分母）；= active_auctions + completed_auctions——awaiting_selection（UNDER_REVIEW）已计入 active_auctions、是它的子集，不参与加总（三字段直加会重复计一次）；S20「四态计数可加总」指 OPEN + UNDER_REVIEW + SUPPLIER_SELECTED + CANCELLED
 }
 
-// SourcingService — 采购寻源竞价服务
+// SourcingService — 采购寻源竞价服务（入站仅 gateway，§二 2.5 / S18）
 service SourcingService {
   // Dashboard 聚合统计（只读）
+  // 调用方 gateway：可重试 2 次 / 超时 3s / 各服务独立实例（§一 弹性表 `Get*Stats` 行、GW6 / GW8）；
+  // 终端用户身份走 metadata 透传、须验签并 RequireRole，不得入消息字段（GC50）
   rpc GetSourcingStats(GetSourcingStatsRequest) returns (GetSourcingStatsResponse);
 }

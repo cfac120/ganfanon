@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/handler"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -53,7 +54,7 @@ func TestStaffHandler_List_Success(t *testing.T) {
 			return &service.StaffListResponse{Items: []service.StaffItem{}, Total: 0, Page: 1, PageSize: 20}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/staff?q=王&page=1&page_size=20")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/staff?q=王&page=1&page_size=20")
 	c.Set("user_id", "admin1")
 
 	h.List(c)
@@ -75,7 +76,7 @@ func TestStaffHandler_Create_Success(t *testing.T) {
 			return &service.StaffItem{ID: "s1", Email: req.Email, Role: "sales", EmployeeNo: &req.EmployeeNo}, nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
 	c.Set("user_id", "admin1")
 
 	h.Create(c)
@@ -96,7 +97,7 @@ func TestStaffHandler_Create_WeakPassword(t *testing.T) {
 		},
 	})
 	body := `{"email":"staff@example.com","password":"12345678","name":"王五","employee_no":"E001","region_id":1,"country":"CN","language":"zh","role":"sales"}`
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", body)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff", body)
 	c.Set("user_id", "admin1")
 
 	h.Create(c)
@@ -113,7 +114,7 @@ func TestStaffHandler_Create_DuplicateEmail(t *testing.T) {
 			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
 	c.Set("user_id", "admin1")
 
 	h.Create(c)
@@ -129,7 +130,7 @@ func TestStaffHandler_Create_DuplicateEmployeeNo(t *testing.T) {
 			return nil, apperr.ErrFailedPrecondition.WithMessage("工号已存在")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody)
 	c.Set("user_id", "admin1")
 
 	h.Create(c)
@@ -147,7 +148,7 @@ func TestStaffHandler_Create_InvalidRole(t *testing.T) {
 			},
 		})
 		body := `{"email":"staff@example.com","password":"pass1234","name":"王五","employee_no":"E001","region_id":1,"country":"CN","language":"zh","role":"` + role + `"}`
-		c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", body)
+		c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff", body)
 		c.Set("user_id", "admin1")
 
 		h.Create(c)
@@ -159,7 +160,7 @@ func TestStaffHandler_Create_InvalidRole(t *testing.T) {
 
 func TestStaffHandler_Create_MissingFields(t *testing.T) {
 	h := newStaffHandler(&mockStaffSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff", `{"email":"staff@example.com"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff", `{"email":"staff@example.com"}`)
 	c.Set("user_id", "admin1")
 
 	h.Create(c)
@@ -174,7 +175,7 @@ func TestStaffHandler_Get_Success(t *testing.T) {
 			return &service.StaffItem{ID: "s1", Email: "a@b.com", Role: "admin"}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/staff/s1")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/staff/s1")
 	c.Params = gin.Params{{Key: "id", Value: "s1"}}
 	c.Set("user_id", "admin1")
 
@@ -193,7 +194,7 @@ func TestStaffHandler_Get_NotFound(t *testing.T) {
 			return nil, apperr.ErrNotFound.WithMessage("员工不存在")
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/staff/ghost")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/staff/ghost")
 	c.Params = gin.Params{{Key: "id", Value: "ghost"}}
 	c.Set("user_id", "admin1")
 
@@ -213,7 +214,7 @@ func TestStaffHandler_Update_RoleChange(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/staff/s1", `{"name":"赵六","language":"zh","role":"admin"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/staff/s1", `{"name":"赵六","language":"zh","role":"admin"}`)
 	c.Params = gin.Params{{Key: "id", Value: "s1"}}
 	c.Set("user_id", "admin1")
 
@@ -231,7 +232,7 @@ func TestStaffHandler_Update_InvalidRole(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/staff/s1", `{"name":"赵六","language":"zh","role":"customer"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/staff/s1", `{"name":"赵六","language":"zh","role":"customer"}`)
 	c.Params = gin.Params{{Key: "id", Value: "s1"}}
 	c.Set("user_id", "admin1")
 
@@ -243,7 +244,7 @@ func TestStaffHandler_Update_InvalidRole(t *testing.T) {
 
 func TestStaffHandler_Update_MissingName(t *testing.T) {
 	h := newStaffHandler(&mockStaffSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/staff/s1", `{"language":"zh"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/staff/s1", `{"language":"zh"}`)
 	c.Params = gin.Params{{Key: "id", Value: "s1"}}
 	c.Set("user_id", "admin1")
 
@@ -261,7 +262,7 @@ func TestStaffHandler_SetStatus_Enable(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff/s1/enable", "")
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff/s1/enable", "")
 	c.Params = gin.Params{{Key: "id", Value: "s1"}, {Key: "action", Value: "enable"}}
 	c.Set("user_id", "admin1")
 
@@ -278,7 +279,7 @@ func TestStaffHandler_SetStatus_Disable(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff/s1/disable", "")
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff/s1/disable", "")
 	c.Params = gin.Params{{Key: "id", Value: "s1"}, {Key: "action", Value: "disable"}}
 	c.Set("user_id", "admin1")
 
@@ -290,7 +291,7 @@ func TestStaffHandler_SetStatus_Disable(t *testing.T) {
 
 func TestStaffHandler_SetStatus_InvalidAction(t *testing.T) {
 	h := newStaffHandler(&mockStaffSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff/s1/delete", "")
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff/s1/delete", "")
 	c.Params = gin.Params{{Key: "id", Value: "s1"}, {Key: "action", Value: "delete"}}
 	c.Set("user_id", "admin1")
 
@@ -305,7 +306,7 @@ func TestStaffHandler_SetStatus_NotFound(t *testing.T) {
 			return apperr.ErrNotFound.WithMessage("员工不存在")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/staff/ghost/disable", "")
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/staff/ghost/disable", "")
 	c.Params = gin.Params{{Key: "id", Value: "ghost"}, {Key: "action", Value: "disable"}}
 	c.Set("user_id", "admin1")
 

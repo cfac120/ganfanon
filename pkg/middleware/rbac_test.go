@@ -10,19 +10,20 @@ import (
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/middleware"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const testSecret = "test_secret"
+const testSecret = "unit_test_secret_0123456789_abcde"
 
 func TestMain(m *testing.M) {
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	os.Exit(m.Run())
 }
 
-// authHeader 为测试签发 access token（M4：服务端自行验签，不接受 X-User-* 头）。
+// authHeader 为测试签发 access token（服务端自行验签，不接受 X-User-* 头）。
 func authHeader(t *testing.T, userID, role string) string {
 	t.Helper()
 	tok, err := jwtx.GenerateAccessToken(userID, role, 1, testSecret)
@@ -30,10 +31,10 @@ func authHeader(t *testing.T, userID, role string) string {
 	return "Bearer " + tok
 }
 
-// newProtectedRouter 挂 M4 认证中间件 + 待测 RequireRole。
+// newProtectedRouter 挂认证中间件 + 待测 RequireRole。
 func newProtectedRouter(roles ...string) *gin.Engine {
 	r := gin.New()
-	r.Use(jwtx.JWTAuthMiddleware(testSecret))
+	r.Use(middleware.JWTAuth(testSecret))
 	r.GET("/protected", middleware.RequireRole(roles...), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"user_id": middleware.CtxUserID(c),
@@ -104,7 +105,7 @@ func TestRequireRole(t *testing.T) {
 	})
 }
 
-// TestRequireRole_AdminImpliesSeniorAdmin 锁 GC54 的唯一包含关系（M5 内置）。
+// TestRequireRole_AdminImpliesSeniorAdmin 锁唯一包含关系（内置 admin ⇒ senior_admin）。
 func TestRequireRole_AdminImpliesSeniorAdmin(t *testing.T) {
 	t.Run("声明 admin ⇒ senior_admin 放行", func(t *testing.T) {
 		w := doProtected(t, newProtectedRouter(jwtx.RoleAdmin), authHeader(t, "sa-1", jwtx.RoleSeniorAdmin))

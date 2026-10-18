@@ -1,17 +1,21 @@
-// Package middleware 提供 HTTP 中间件（令牌桶限流等）。
+// Package middleware 提供 HTTP 中间件与身份取用契约。
 //
-// 包含以下中间件：
+// 包含：
+// - JWTAuth / JWTAuthWithRevocation: REST 身份中间件（自行验签 + 吊销检查）
+// - CtxUserID / CtxUserRole / CtxRegionID: 认证身份取用
+// - RequireRole: 角色门禁
 // - RateLimitMiddleware: IP + 角色双层令牌桶限流
+// - PagingQuery: 统一分页入参
 //
-// 与 GC17 的偏差说明：GC17 定义了 Redis key 前缀 ratelimit:{type}:{id}（暗示
-// 集中式计数），当前实现为进程内令牌桶（M1-M3 未强制 Redis）。多副本部署时
-// 实际限额 = 配置值 × 副本数（如 gateway 3 副本）。MVP 阶段可接受；
-// 后续如需精确全局限额，应切换为 pkg/redis + Lua 的共享计数实现。
+// 限流为进程内令牌桶：多副本部署时实际限额 = 配置值 × 副本数（如 gateway 3 副本），
+// MVP 阶段可接受；后续如需精确全局限额，应切换为 Redis + Lua 的共享计数实现。
 package middleware
 
 import (
+	"context"
 	"fmt"
-	"net/http"
+	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,13 +46,25 @@ type roleLimiter struct {
 	entry map[string]*limiterEntry
 }
 
+// defaultCleanupInterval 为未显式配置时的清理周期。
+const defaultCleanupInterval = 5 * time.Minute
+
+// maxIPKeyLen 为限流键的长度上限：XFF 首段由客户端可控，超长串一律视为非法并
+// 回退 RemoteAddr，避免任意长头值直接成为 map key（桶表内存放大）。
+const maxIPKeyLen = 64
+
+// unknownIPKey 为 RemoteAddr 完全缺失时的固定占位键（不为空串，避免与 XFF
+// 归一化后的合法 IP 混淆、也避免所有无来源请求共用空串桶）。
+const unknownIPKey = "unknown"
+
 // config 中间件配置，通过 functional options 模式注入。
 type config struct {
 	ipLimit         int                  // 每 IP 令牌桶速率（req/s），0 表示禁用 IP 限流
 	ipBurst         int                  // 每 IP 令牌桶容量
 	roleLimits      map[string]roleLimit // 角色 → 速率配置
-	cleanupInterval time.Duration        // 过期清理周期
+	cleanupInterval time.Duration        // 过期清理周期（>0）
 	now             func() time.Time     // 时钟函数（生产=time.Now，测试可注入假时钟）
+	ctx             context.Context      // 清理 goroutine 的生命周期：cancel 即退出，nil 视为 Background
 }
 
 // Option 函数式配置选项。
@@ -66,13 +82,23 @@ type rateLimitMiddleware struct {
 
 // cleanupLoop 后台清理 goroutine：定期扫描 IP 和角色限流器集合，
 // 移除超过 cleanupInterval 未访问的条目，防止内存泄漏。
-// 由 buildHandler 通过 sync.Once 惰性启动（首个请求触发）。
+// 由 buildHandler 通过 sync.Once 惰性启动（首个请求触发）；ctx 被取消（或进程
+// 关停信号下传）时立即返回，不留下无法收敛的常驻 goroutine。
 func (m *rateLimitMiddleware) cleanupLoop() {
+	ctx := m.cfg.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ticker := time.NewTicker(m.cfg.cleanupInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		m.cleanupIPs()
-		m.cleanupRoles()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.cleanupIPs()
+			m.cleanupRoles()
+		}
 	}
 }
 
@@ -115,36 +141,82 @@ func (m *rateLimitMiddleware) cleanupRoles() {
 	}
 }
 
+// clientIP 提取限流用客户端 IP：优先取 `X-Forwarded-For` 首段（gateway 覆盖该头为
+// Ingress 已校验的客户端 IP），首段缺失 / 空白 / 非法时
+// 回退 RemoteAddr（直连 / 本地调试与单测）。
+//
+// 首段须经 net.ParseIP 校验并以 ip.String() 归一化：同一客户端存在多种文本形式
+// （`::1` / `0:0:0:0:0:0:0:1` / `::ffff:1.2.3.4`），不归一化会让每种写法各占
+// 一个桶——换写法即重置配额，IP 限流形同虚设；非法首段（含超长串）一律回退，
+// 不让客户端可控头值直接成为桶键。
+//
+// 不用 gin 的 ClientIP()：它依赖引擎的可信代理配置——调用方一旦按安全建议
+// SetTrustedProxies(nil) 收敛，ClientIP() 恒返 RemoteAddr（= Ingress Pod IP，
+// 全站流量算进同一个桶），正是本限流要禁止的模式；且其 X-Real-IP 回退分支
+// 为文档未登记口径（伪造该头可换桶）。本函数只按上述口径实现，跨配置稳定。
+func clientIP(ctx *gin.Context) string {
+	if xff := ctx.GetHeader("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i >= 0 {
+			xff = xff[:i]
+		}
+		if seg := strings.TrimSpace(xff); seg != "" && len(seg) <= maxIPKeyLen {
+			if ip := net.ParseIP(seg); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	// RemoteIP() 在 RemoteAddr 非 host:port 形式（裸 IPv6 / unix socket / 空）时
+	// 返回空串——此时若直接把空串当键，所有这类请求会共用一个 "" 桶（互相牵连
+	// 429）；故退化时取原始 RemoteAddr，彻底无来源信息才用固定占位键。
+	if remote := ctx.RemoteIP(); remote != "" {
+		if ip := net.ParseIP(remote); ip != nil {
+			return ip.String()
+		}
+		return remote
+	}
+	if ra := ctx.Request.RemoteAddr; ra != "" {
+		return ra
+	}
+	return unknownIPKey
+}
+
 // buildHandler 构建 Gin handler 函数。首次调用时通过 sync.Once 启动后台清理 goroutine。
 // 执行顺序：IP 限流（不依赖认证）→ 角色限流（依赖 Gin context 中的 user_id/role）。
 func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
+	// 全维度禁用（ipLimit<=0 且未配置任何角色）时无任何限流状态可清理，
+	// 返回纯转发 handler，不启动后台 goroutine。
+	if m.cfg.ipLimit <= 0 && len(m.cfg.roleLimits) == 0 {
+		return func(ctx *gin.Context) { ctx.Next() }
+	}
+
 	m.cleanupOnce.Do(func() { go m.cleanupLoop() })
 
 	return func(ctx *gin.Context) {
 		// IP 限流（ipLimit <= 0 时跳过）。
 		if m.cfg.ipLimit > 0 {
-			ip := ctx.ClientIP()
+			ip := clientIP(ctx)
 			ipEntry := getIPLimiter(&m.ipLimiters, ip, m.cfg)
 			// lastAccess 在 Allow 之前更新，确保被限流的活跃条目不被清理。
 			ipEntry.lastAccess.Store(m.cfg.now().Unix())
 			if !ipEntry.limiter.Allow() {
-				traceID := apperr.TraceIDFromCtx(ctx.Request.Context())
-				// R560-1：审计三元组按 L18 / L19 / L20 登记口径——action=ratelimit_exceeded、
+				// 审计三元组——action=ratelimit_exceeded、
 				// result=quota_exceeded、resource="-"（无单一实体动作固定占位，不得写自由文本）
+				//
+				// 取 logger 走 logger.LFromContext（携带请求 span 的 trace_id）：pkg/logger
+				// 未初始化时已回退为 no-op（不再 panic），本 429 必经路径无须再兜底，日志
+				// 失败也不会把 429 退化成 panic/500。JWTAuth 侧（吊销降级 WARN、开发模式
+				// 提示）同样直连 logger.LFromContext，口径一致。
 				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), "", "ratelimit_exceeded", "-", "quota_exceeded")
-				// R560-3：429 文案属 E10 契约（FW10 直接展示），不携 IP / 角色等内部标识
+				// 错误响应体唯一出口 NewErrorResponse（文案为哨兵默认值）；
+				// Retry-After 头由本中间件另行设置，不进构造函数。
 				ctx.Header("Retry-After", "1")
-				ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-					"code":     apperr.ErrRateLimitExceeded.Code,
-					"message":  "操作过于频繁，请稍后再试",
-					"trace_id": traceID,
-				})
+				abortWithAppErr(ctx, apperr.ErrRateLimitExceeded.WithMessage("too many requests, please try again later"))
 				return
 			}
 		}
 
-		role := ctx.GetString("role")
-		userID := ctx.GetString("user_id")
+		role := ctx.GetString(CtxKeyRole)
+		userID := ctx.GetString(CtxKeyUserID)
 		if role == "" || userID == "" {
 			// 未认证请求（如 /health）跳过角色限流，仅 IP 限流生效。
 			ctx.Next()
@@ -161,16 +233,12 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 		// lastAccess 在 Allow 之前更新，确保被限流的活跃条目不被清理。
 		roleEntry.lastAccess.Store(m.cfg.now().Unix())
 		if !roleEntry.limiter.Allow() {
-			traceID := apperr.TraceIDFromCtx(ctx.Request.Context())
-			// R560-1：同 IP 分支——三元组按 L18 / L19 / L20（resource 固定 "-"）
+			// 同 IP 分支——三元组（resource 固定 "-"）
+			// 同上：logger.LFromContext 未初始化时回退 no-op，不再让 429 退化为 panic。
 			logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), userID, "ratelimit_exceeded", "-", "quota_exceeded")
-			// R560-3：同 IP 分支文案（E10 ⑥）
+			// 同 IP 分支——NewErrorResponse 唯一出口 + Retry-After 另行设置
 			ctx.Header("Retry-After", "1")
-			ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"code":     apperr.ErrRateLimitExceeded.Code,
-				"message":  "操作过于频繁，请稍后再试",
-				"trace_id": traceID,
-			})
+			abortWithAppErr(ctx, apperr.ErrRateLimitExceeded.WithMessage("too many requests, please try again later"))
 			return
 		}
 
@@ -182,16 +250,22 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 // RateLimitMiddleware 创建 IP + 角色双层限流 Gin handler。
 //
 // 默认配置：IP 限流 10 req/s burst 20，清理周期 5 分钟。
-// 通过 options 覆盖：WithIPLimit 覆盖 IP 维度，WithRoleLimit 覆盖角色维度。
+// 通过 options 覆盖：WithIPLimit 覆盖 IP 维度，WithRoleLimit 覆盖角色维度，
+// WithCleanupInterval / WithNow 覆盖清理周期与时钟（测试注入）。
 //
-// 返回 error 触发条件：ipLimit/burst/rps/role 配置违反约束（rps < 0、burst <= 0、burst < rps）。
+// ctx 决定后台清理 goroutine 的生命周期：cancel 后 goroutine 立即退出，调用方
+// 应把服务关停用的 context 传进来（进程关停序列收敛，无残留 goroutine）。
+//
+// 返回 error 触发条件：ipLimit/burst/rps/role/cleanupInterval 配置违反约束
+// （rps < 0、burst <= 0、burst < rps、cleanupInterval <= 0）。
 // 调用方（如 gateway main）收到 error 应 fail-fast（log.Fatal 或 panic）。
-func RateLimitMiddleware(opts ...Option) (gin.HandlerFunc, error) {
+func RateLimitMiddleware(ctx context.Context, opts ...Option) (gin.HandlerFunc, error) {
 	cfg := config{
 		ipLimit:         10,
 		ipBurst:         20,
 		now:             time.Now,
-		cleanupInterval: 5 * time.Minute,
+		cleanupInterval: defaultCleanupInterval,
+		ctx:             ctx,
 	}
 	for _, f := range opts {
 		f(&cfg)
@@ -206,9 +280,16 @@ func RateLimitMiddleware(opts ...Option) (gin.HandlerFunc, error) {
 	return m.buildHandler(), nil
 }
 
-// validate 校验 config 各字段：rps/burst 非负且 burst >= rps（GW3d）。
+// validate 校验 config 各字段：rps/burst 非负且 burst >= rps、
+// cleanupInterval > 0（time.NewTicker 不接受非正周期）。
 // ipLimit=0 表示禁用 IP 限流（合法），roleLimits 未配置或为空 map 表示禁用角色限流（合法）。
 func validate(cfg *config) error {
+	if cfg.now == nil {
+		cfg.now = time.Now
+	}
+	if cfg.cleanupInterval <= 0 {
+		return fmt.Errorf("pkg/middleware: cleanupInterval must be > 0")
+	}
 	if cfg.ipLimit < 0 {
 		return fmt.Errorf("pkg/middleware: ipLimit must be >= 0")
 	}
@@ -248,10 +329,22 @@ func WithRoleLimit(role string, rps, burst int) Option {
 	}
 }
 
-// WithRoleLimitRPS 配置指定角色的限流，burst 按 GW3d 默认取 rps × 2（2 秒突发窗口）。
+// WithRoleLimitRPS 配置指定角色的限流，burst 默认取 rps × 2（2 秒突发窗口）。
 // 需要自定义 burst（如 Dashboard 并发场景）时改用 WithRoleLimit。
 func WithRoleLimitRPS(role string, rps int) Option {
 	return WithRoleLimit(role, rps, rps*2)
+}
+
+// WithCleanupInterval 覆盖过期条目的清理周期（默认 5 分钟）。必须 > 0：
+// 周期越短桶表内存越紧、越长则过期条目驻留越久。测试可注入极小周期以覆盖清理路径。
+func WithCleanupInterval(d time.Duration) Option {
+	return func(c *config) { c.cleanupInterval = d }
+}
+
+// WithNow 注入时钟函数（默认 time.Now）。测试注入假时钟后，令牌恢复与过期清理
+// 均可在不 sleep 的前提下确定性断言。
+func WithNow(now func() time.Time) Option {
+	return func(c *config) { c.now = now }
 }
 
 // getIPLimiter 获取/创建指定 IP 的限流器。使用 sync.Map.LoadOrStore 保证并发安全：
@@ -270,6 +363,15 @@ func getIPLimiter(sm *sync.Map, ip string, cfg config) *limiterEntry {
 
 // getRoleLimiter 获取/创建指定 user_id 的角色限流器。Double-check locking 模式：
 // 先 RLock 读路径，miss 后升级为 Lock 写路径，并在 Lock 内二次验证防止并发插入。
+//
+// 桶只以 user_id 为键（per-user 单桶），命中即返回，**不比较 rps/burst 是否变化**
+// ——即会话内角色变更（如 sales → admin）后仍按旧 rps 放行，直至该条目被
+// cleanupLoop 清理重建（最长一个 cleanupInterval，默认 5 分钟）。这是**有意取舍**：
+// ① 漂移方向为 fail-closed（提权后仍受旧低 rps 约束，不会因提权而放宽限流）；
+// ② 替代方案「命中时 rps/burst 不一致即重建」会在提权瞬间**重置令牌桶**，使提权者
+// 立刻获得满 burst，是放大而非收紧；
+// ③ per-user 单桶本就不期待按角色重建。若将来要求角色变更即刻生效，
+// 须同时决定旧桶剩余令牌如何处置（当前实现无此钩子）。
 func getRoleLimiter(rl *roleLimiter, userID string, rps, burst int) *limiterEntry {
 	rl.RLock()
 	entry, ok := rl.entry[userID]

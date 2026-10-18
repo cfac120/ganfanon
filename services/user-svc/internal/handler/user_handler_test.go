@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/handler"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -57,7 +58,7 @@ func TestUserHandler_UpdateMyName_Success(t *testing.T) {
 			return "李四", nil
 		},
 	}, &mockCertReissueSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`)
 	c.Set("user_id", "u1")
 
 	h.UpdateMyName(c)
@@ -70,7 +71,7 @@ func TestUserHandler_UpdateMyName_Success(t *testing.T) {
 
 func TestUserHandler_UpdateMyName_MissingName(t *testing.T) {
 	h := newUserHandler(&mockCustomerSvc{}, &mockCertReissueSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{}`)
 	c.Set("user_id", "u1")
 
 	h.UpdateMyName(c)
@@ -80,7 +81,7 @@ func TestUserHandler_UpdateMyName_MissingName(t *testing.T) {
 
 func TestUserHandler_UpdateMyName_WhitespaceName(t *testing.T) {
 	h := newUserHandler(&mockCustomerSvc{}, &mockCertReissueSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"   "}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"   "}`)
 	c.Set("user_id", "u1")
 
 	h.UpdateMyName(c)
@@ -93,7 +94,7 @@ func TestUserHandler_UpdateMyName_WhitespaceName(t *testing.T) {
 func TestUserHandler_UpdateMyName_TooLong(t *testing.T) {
 	h := newUserHandler(&mockCustomerSvc{}, &mockCertReissueSvc{})
 	long := strings.Repeat("长", 129)
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"`+long+`"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"`+long+`"}`)
 	c.Set("user_id", "u1")
 
 	h.UpdateMyName(c)
@@ -107,7 +108,7 @@ func TestUserHandler_UpdateMyName_NotFound(t *testing.T) {
 			return "", apperr.ErrNotFound.WithMessage("用户不存在")
 		},
 	}, &mockCertReissueSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`)
 	c.Set("user_id", "ghost")
 
 	h.UpdateMyName(c)
@@ -117,7 +118,7 @@ func TestUserHandler_UpdateMyName_NotFound(t *testing.T) {
 
 func TestUserHandler_UpdateMyName_MissingIdentity(t *testing.T) {
 	h := newUserHandler(&mockCustomerSvc{}, &mockCertReissueSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`)
 
 	h.UpdateMyName(c)
 
@@ -132,7 +133,7 @@ func TestUserHandler_CertReissue_Success(t *testing.T) {
 			return &service.ReissueResponse{UserID: "u1", CertID: "CERT-2"}, nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
 	c.Set("user_id", "u1")
 
 	h.CertReissue(c)
@@ -150,7 +151,7 @@ func TestUserHandler_CertReissue_NoCert(t *testing.T) {
 			return nil, apperr.ErrInvalidParam.WithMessage("无证书可补发")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
 	c.Set("user_id", "u1")
 
 	h.CertReissue(c)
@@ -164,7 +165,7 @@ func TestUserHandler_CertReissue_CAFailure(t *testing.T) {
 			return nil, apperr.ErrServiceUnavailable.WithMessage("证书补发失败")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
 	c.Set("user_id", "u1")
 
 	h.CertReissue(c)
@@ -174,7 +175,7 @@ func TestUserHandler_CertReissue_CAFailure(t *testing.T) {
 
 func TestUserHandler_CertReissue_MissingIdentity(t *testing.T) {
 	h := newUserHandler(&mockCustomerSvc{}, &mockCertReissueSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"PEM-KEY"}`)
 
 	h.CertReissue(c)
 

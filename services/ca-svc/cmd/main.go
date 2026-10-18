@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"buf.build/go/protovalidate"
 	"github.com/cfac120/ganfanon/pkg/config"
 	"github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/pkg/grpcx"
@@ -17,11 +17,11 @@ import (
 	"github.com/cfac120/ganfanon/pkg/otelx"
 	"github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
-	validateInterceptor "github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/protovalidate"
-	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 )
 
 func main() {
@@ -33,9 +33,8 @@ func main() {
 
 	//2. Config — BaseConfig 公共项 + svcConfig 服务专项（cmd/config.go：
 	//   HTTP_PORT/METRICS_PORT/DB_NAME/CA_MASTER_KEY，K8s 由 deployments.yaml 注入）。
-	if err := config.Load(".env"); err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: config.Load: %s", err.Error()))
-	}
+	//   MustLoad：加载失败 panic（启动期无降级手段，堆栈直出根因，避免三行样板）
+	config.MustLoad(".env")
 	cfg, err := config.UnmarshalBaseConfig()
 	if err != nil {
 		CALogger.Fatal(fmt.Sprintf("ca-svc: UnmarshalBaseConfig: %s", err.Error()))
@@ -47,12 +46,11 @@ func main() {
 
 	//3. Observability — otelx 统一 bootstrap（tracer 全局注册，纯 gRPC 服务
 	//   无需向下游传递 provider：otelgrpc StatsHandler 读全局）。
+	//   OT1：InitTracer 失败自行 WARN + 降级 noop，不返回错误、不阻断启动。
+	//   服务名取注入值 SERVICE_NAME（GC43-A：与日志侧同源），不硬编码字面量。
 	ctx := context.Background()
-	if _, tracerShutdown, err := otelx.InitTracer(ctx, "ca-svc"); err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: otelx.InitTracer: %s", err.Error()))
-	} else {
-		defer tracerShutdown()
-	}
+	_, tracerShutdown := otelx.InitTracer(ctx, os.Getenv("SERVICE_NAME"))
+	defer tracerShutdown()
 
 	//4.
 	if _, meterShutdown, err := otelx.InitMeter(); err != nil {
@@ -64,7 +62,7 @@ func main() {
 	//5. MySQL — 连接池；ca_db 独立数据库，遵守"每服务一库、禁止跨库 JOIN"架构规则。
 	//   变量名用 database 避免 shadow pkg/db import。
 	dsn := db.MySQLDSN(cfg.DB.User, cfg.DB.Password, cfg.DB.Host, cfg.DB.Port, svcCfg.DBName)
-	database, err := db.NewMySQL(dsn)
+	database, err := db.NewMySQL(ctx, dsn)
 	if err != nil {
 		CALogger.Fatal(fmt.Sprintf("ca-svc: db.NewMySQL: %s", err.Error()))
 	}
@@ -95,21 +93,31 @@ func main() {
 		CALogger.Fatal(fmt.Sprintf("ca-svc: InitCA: %s", err.Error()))
 	}
 
-	//9. gRPC Server — 拦截器链（认证先于校验：未授权请求不消耗校验资源）：
-	//     recovery → ServiceAuthInterceptor → protovalidate；otelgrpc StatsHandler。
+	//9. gRPC Server — 拦截器链统一经 grpcx.NewServerUnaryInterceptors 装配点
+	//     （recovery → metrics → auth → protovalidate 顺序由其内部固定，见 §3.9 P3）；
+	//     otelgrpc StatsHandler 单独挂。
 	//   调用方白名单为服务间拓扑契约（安全边界，非环境配置），保持代码内声明，
 	//   与 user-svc 同风格，不进 env。
-	validator, err := protovalidate.New()
+	validator, err := grpcx.NewValidator()
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: protovalidate.New: %s", err.Error()))
+		CALogger.Fatal(fmt.Sprintf("ca-svc: grpcx.NewValidator: %s", err.Error()))
 	}
 
 	server := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
+		// GC53：纯 gRPC 服务硬化——入站消息上限 1MB（与 REST 侧 http.MaxBytesReader 同额；
+		// 只限入站，ContractRender 的 2MB 为出站响应、不受本项约束，CT2）；
+		// Keepalive Time 30s / Timeout 10s / MinTime 5s（GC53 登记值）
+		grpc.MaxRecvMsgSize(1024*1024),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    30 * time.Second,
+			Timeout: 10 * time.Second,
+		}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime: 5 * time.Second,
+		}),
 		grpc.ChainUnaryInterceptor(
-			recovery.UnaryServerInterceptor(),
-			grpcx.ServiceAuthInterceptor([]string{"order-svc", "user-svc"}),
-			validateInterceptor.UnaryServerInterceptor(validator),
+			grpcx.NewServerUnaryInterceptors([]string{"order-svc", "user-svc"}, validator)...,
 		),
 	)
 
@@ -123,8 +131,17 @@ func main() {
 	)
 	defer healthCleanup()
 
-	//10. Metrics — 独立端口 /metrics（otelx 托管 goroutine + 关停）。
-	metricsStop := otelx.StartMetricsServer(svcCfg.MetricsAddr)
+	// 指标注册冲突 fail-fast（grpcx GR101）：同名收集器顶替时本包计数器
+	// 采集端不可见，启动期显式校验（init 注册无法告警，链接顺序不确定）。
+	if err := grpcx.ValidateRegistration(); err != nil {
+		CALogger.Fatal(fmt.Sprintf("ca-svc: grpcx metrics registration: %s", err.Error()))
+	}
+
+	//10. Metrics — 独立端口 /metrics（otelx 托管；同步 bind，绑定失败 fail-fast）。
+	metricsStop, err := otelx.StartMetricsServer(svcCfg.MetricsAddr)
+	if err != nil {
+		CALogger.Fatal(fmt.Sprintf("ca-svc: otelx.StartMetricsServer: %s", err.Error()))
+	}
 
 	//11. 监听 + Graceful Shutdown — SIGINT/SIGTERM → GracefulStop 拒新请求、
 	//    等待进行中请求完成；10s 未完成强制 Stop（避免耗尽 K8s 30s 优雅期被 SIGKILL）。
@@ -155,8 +172,9 @@ func main() {
 	}()
 	select {
 	case <-gracefulDone:
-	case <-time.After(10 * time.Second):
-		CALogger.Warn("ca-svc: graceful stop timeout (10s), forcing stop")
+	case <-time.After(svcCfg.ShutdownGrace):
+		CALogger.Warn("ca-svc: graceful stop timeout, forcing stop",
+			zap.Duration("grace", svcCfg.ShutdownGrace))
 		server.Stop()
 		<-gracefulDone
 	}

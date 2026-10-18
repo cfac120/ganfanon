@@ -9,6 +9,10 @@ services:
     image: mysql:8.4
     container_name: ceramic-mysql
     restart: unless-stopped
+    # 显式钉死服务端时区为 UTC：pkg/db.MySQLDSN 固定 loc=UTC 解析 TIMESTAMP
+    # （outbox next_retry_at / processed_events 清理依赖 DB 与应用的 UTC 一致性），
+    # 不依赖镜像默认 SYSTEM 时区。
+    command: ["--default-time-zone=+00:00"]
     environment:
       # 仅注入 root（GC41：root 仅用于初始化与迁移）；应用账号由 init-databases.sql 逐服务创建
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}

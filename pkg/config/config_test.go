@@ -162,7 +162,7 @@ func TestUnmarshalBaseConfig(t *testing.T) {
 }
 
 func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
-	// 关键场景：K8s 部署仅注入 env var，无 .env 文件 —— 验证 BindEnv 修复
+	// 关键场景：K8s 部署仅注入 env var，无 .env 文件 —— 验证 BindEnv
 	dir := newViperTest(t)
 
 	t.Setenv("MYSQL_HOST", "mysql-svc")
@@ -181,7 +181,7 @@ func TestUnmarshalBaseConfig_EnvOnly(t *testing.T) {
 	assert.Equal(t, "mysql-svc", viper.GetString("MYSQL_HOST"))
 	assert.Equal(t, "k8s-secret", viper.GetString("JWT_SECRET"))
 
-	// 嵌套 key（必须 BindEnv 才能解析 —— 这是修复点）
+	// 嵌套 key（必须 BindEnv 才能解析）
 	assert.Equal(t, "mysql-svc", viper.GetString("mysql.host"))
 	assert.Equal(t, "redis-svc:6379", viper.GetString("redis.addr"))
 	assert.Equal(t, "kafka-svc:9092", viper.GetString("kafka.brokers"))
@@ -264,7 +264,7 @@ func TestUnmarshalBaseConfig_FromEnvFile(t *testing.T) {
 	assert.Equal(t, "mongodb://file:mongo@file_mongo:27017/file_db", cfg.Mongo.URI)
 }
 
-// TestUnmarshalBaseConfig_EnvOverridesEnvFile 验证 C3：环境变量覆盖 .env 文件值
+// TestUnmarshalBaseConfig_EnvOverridesEnvFile 验证环境变量覆盖 .env 文件值
 // （回填走 default 层，env 层仍优先）。
 func TestUnmarshalBaseConfig_EnvOverridesEnvFile(t *testing.T) {
 	dir := newViperTest(t)
@@ -313,7 +313,7 @@ func TestLoad_RepeatCallReplacesPreviousFileKeys(t *testing.T) {
 }
 
 // TestLoad_RepeatCallClearsBackfilledDefaults 锁定重复 Load 语义的嵌套键侧：
-// 上一轮回填 default 的文件值不得残留到新文件（回归：曾残留 from_a）。
+// 上一轮回填 default 的文件值不得残留到新文件。
 func TestLoad_RepeatCallClearsBackfilledDefaults(t *testing.T) {
 	dir := newViperTest(t)
 
@@ -328,6 +328,34 @@ func TestLoad_RepeatCallClearsBackfilledDefaults(t *testing.T) {
 	require.NoError(t, config.Load(b))
 	assert.Empty(t, viper.GetString("mysql.host"), "第二次 Load 后首次文件回填的嵌套值应消失")
 	assert.False(t, viper.IsSet("mysql.host"), "清理后 Validate 应判缺失")
+}
+
+// TestLoad_RepeatCallKeepsExternalBindEnvBackfill 锁定重复 Load 的清理边界：
+// Load 只清理**自己**经 baseConfigEnvBindings 回填的 default 值，不得连带清掉服务侧
+// 显式 BindEnv 的回填（否则本地裸跑 + 测试重入场景下 topic 名 / gRPC 地址等会静默变空）。
+func TestLoad_RepeatCallKeepsExternalBindEnvBackfill(t *testing.T) {
+	dir := newViperTest(t)
+
+	first := filepath.Join(dir, "a.env")
+	second := filepath.Join(dir, "b.env")
+	// a.env 提供服务专项平键与一个 base 键；b.env 故意不含这两者
+	require.NoError(t, os.WriteFile(first, []byte("KAFKA_TOPIC_USER=topic.a\nMYSQL_HOST=from_a"), 0o644))
+	require.NoError(t, os.WriteFile(second, []byte("OTHER_K=only_b"), 0o644))
+
+	require.NoError(t, config.Load(first))
+	// 服务侧在 Load 之后绑定自己的专项键（user-svc / ca-svc 的 cmd/config.go 即此形态）
+	require.NoError(t, config.BindEnv("kafka.topic_user", "KAFKA_TOPIC_USER"))
+	require.NoError(t, config.BindEnv("svc_only.key", "SVC_ONLY_ENV"))
+	// 键不在 .env 中 → 无回填、无值（对照组：下面断言它始终为空）
+	assert.Empty(t, viper.GetString("svc_only.key"))
+	assert.Equal(t, "topic.a", viper.GetString("kafka.topic_user"))
+
+	require.NoError(t, config.Load(second))
+
+	assert.Equal(t, "topic.a", viper.GetString("kafka.topic_user"),
+		"服务侧 BindEnv 的回填不得被重复 Load 清理（否则 topic 名静默变空）")
+	assert.Empty(t, viper.GetString("mysql.host"),
+		"Load 自身回填的 base 键仍应按原语义清掉")
 }
 
 // TestBindEnv_BackfillFromFile 直接锁定导出 BindEnv 的双来源契约：
@@ -346,7 +374,7 @@ func TestBindEnv_BackfillFromFile(t *testing.T) {
 	assert.Equal(t, "1025", viper.GetString("smtp.port"))
 	assert.True(t, viper.IsSet("smtp.host"))
 
-	// os env 覆盖文件值（C3）
+	// os env 覆盖文件值
 	t.Setenv("SMTP_HOST", "env_smtp")
 	require.NoError(t, config.BindEnv("smtp.host", "SMTP_HOST"))
 	assert.Equal(t, "env_smtp", viper.GetString("smtp.host"))
@@ -358,7 +386,7 @@ func TestBindEnv_BackfillFromFile(t *testing.T) {
 }
 
 // TestBindEnv_EmptyKeyOrEnvNameFails 验证入口校验：空 key / 空 envName 直接返回 error。
-// viper.BindEnv 对两参调用（即使空串）不报错，防护靠本层显式校验（GR100）。
+// viper.BindEnv 对两参调用（即使空串）不报错，防护靠本层显式校验。
 func TestBindEnv_EmptyKeyOrEnvNameFails(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -394,9 +422,9 @@ func TestUnmarshalBaseConfig_DBNameAndSecretPrevEnvOnly(t *testing.T) {
 	assert.Equal(t, "env_prev", cfg.JWT.SecretPrev)
 }
 
-// TestBindEnv_ConcurrentSafe 验证并发调用 BindEnv 不会触发 race detector（C102）：
-// backfilledKeys 包级 map 写入已经 bindMu 串行化。本用例必须在 `-race` 下跑才
-// 有拦截价值（CI 已默认带 -race）。
+// TestBindEnv_ConcurrentSafe 验证并发调用 BindEnv 不会触发 race detector：
+// BindEnv 全函数体经 bindMu 串行化（含 viper 自身的 env 绑定表 / default 层写入）。
+// 本用例必须在 `-race` 下跑才有拦截价值（CI 已默认带 -race）。
 func TestBindEnv_ConcurrentSafe(t *testing.T) {
 	dir := newViperTest(t)
 
@@ -404,8 +432,9 @@ func TestBindEnv_ConcurrentSafe(t *testing.T) {
 	require.NoError(t, os.WriteFile(envPath, []byte("K1=v1\nK2=v2\nK3=v3\nK4=v4"), 0o644))
 	require.NoError(t, config.Load(envPath))
 
-	// 32 个 goroutine 并发调 BindEnv，key 各不重叠（viper 自身对同 key 并发写不安全，
-	// 本用例只验证 backfilledKeys map 的并发安全）
+	// 32 个 goroutine 并发调 BindEnv，key 各不重叠——实现已把 BindEnv 全函数体串行化
+	// （含 viper.BindEnv / GetString / SetDefault 三步），同 key 与异 key 并发均安全；
+	// 此处用异 key 是为了让每个 goroutine 的断言互不干扰、可分辨归属。
 	const n = 32
 	var wg sync.WaitGroup
 	for i := range n {
@@ -432,10 +461,10 @@ func TestUnmarshalBaseConfig_InvalidPortType(t *testing.T) {
 	assert.Contains(t, err.Error(), "unmarshal base config")
 }
 
-// TestLoad_PanicsWithoutLogger 锁定 logger 前置依赖（C104）：Load 内部调 logger.L()，
-// 未初始化则 panic。避免未来重构意外去掉 logger 依赖（静默丢失 WARN/INFO）或
-// 调用方错序 bootstrap（config 先于 logger）时无测试拦截。
-func TestLoad_PanicsWithoutLogger(t *testing.T) {
+// TestLoad_SucceedsWithoutLogger 锁定 logger 前置依赖已解耦：pkg/logger 回退为 no-op 后
+// Load 内部 logger.L() 不再 panic——即便调用方错序 bootstrap（config 先于 logger），
+// Load 仍正常返回（WARN/INFO 静默落 no-op），不把可恢复的装配问题升级成 panic。
+func TestLoad_SucceedsWithoutLogger(t *testing.T) {
 	logger.Reset()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -443,8 +472,10 @@ func TestLoad_PanicsWithoutLogger(t *testing.T) {
 	envPath := filepath.Join(dir, ".env")
 	require.NoError(t, os.WriteFile(envPath, []byte("K=v"), 0o644))
 
-	assert.Panics(t, func() { _ = config.Load(envPath) },
-		"logger 未初始化时 Load 应 panic（内部调 logger.L()）")
+	var err error
+	require.NotPanics(t, func() { err = config.Load(envPath) },
+		"logger 未初始化时 Load 不得 panic（logger.L() 已回退为 no-op）")
+	require.NoError(t, err, "Load 在无 logger 时仍应正常返回")
 }
 
 // TestMustLoad_PanicsOnError 验证 MustLoad 在 Load 返错时 panic（panic-on-error 契约）。
@@ -482,7 +513,7 @@ func TestValidate_ReturnsStructuredError(t *testing.T) {
 	ve, ok := errors.AsType[*config.ValidationError](err)
 	require.True(t, ok, "Validate 应返回 *ValidationError")
 	assert.ElementsMatch(t, []string{"mysql.port", "jwt.secret"}, ve.Missing)
-	// Error() 文本格式保持与旧实现一致，已有 assert.Contains 断言不需适配
+	// Error() 文本包含缺失键名
 	assert.Contains(t, ve.Error(), "mysql.port")
 	assert.Contains(t, ve.Error(), "jwt.secret")
 }

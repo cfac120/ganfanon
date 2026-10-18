@@ -9,6 +9,7 @@ import (
 
 	"github.com/cfac120/ganfanon/pkg/outbox"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
+	"github.com/google/uuid"
 )
 
 // 表内 PascalCase 事件类型（event_type 列，§12.3 双轨制）。
@@ -42,6 +43,7 @@ var EventTypeMap = map[string]string{
 // 事件为审计账——订单冗余名称列为下单时一次性快照，order-svc 不消费本事件，
 // ganfanon.md S4/S5 快照口径）。
 type userNameChangedPayload struct {
+	EventID string `json:"event_id"`
 	UserID  string `json:"user_id"`
 	NewName string `json:"new_name"`
 }
@@ -51,12 +53,16 @@ type userNameChangedPayload struct {
 //
 // 纯写入：不持有事务、不做业务判断、不查 DB；由调用方（customer.go 本人改名 /
 // staff.go 员工编辑）在姓名落库后同事务调用（"谁持有事务谁 Append"约定）。
+// event_id 预生成并同值写入 record.ID 与 payload 顶层（§2.2 全项目唯一口径：
+// event_id = outbox 行 id，消费端 processed_events / N32 inbox 幂等键取值源）。
 func appendUserNameChanged(ctx context.Context, tx *sql.Tx, userID, newName string) error {
-	payload, err := json.Marshal(userNameChangedPayload{UserID: userID, NewName: newName})
+	eventID := uuid.NewString()
+	payload, err := json.Marshal(userNameChangedPayload{EventID: eventID, UserID: userID, NewName: newName})
 	if err != nil {
 		return fmt.Errorf("events: marshal %s payload: %w", eventUserNameChanged, err)
 	}
 	return outbox.InsertRecord(ctx, tx, "outbox", &outbox.OutboxRecord{
+		ID:          eventID,
 		AggregateID: userID,
 		EventType:   eventUserNameChanged,
 		Payload:     payload,
@@ -65,6 +71,7 @@ func appendUserNameChanged(ctx context.Context, tx *sql.Tx, userID, newName stri
 
 // supplierRegistrationSubmittedPayload #31 事件负载（GC18：携带最新字段值，消费方不回查）。
 type supplierRegistrationSubmittedPayload struct {
+	EventID       string   `json:"event_id"`
 	SupplierID    string   `json:"supplier_id"`
 	Email         string   `json:"email"`
 	Name          string   `json:"name"`
@@ -78,9 +85,11 @@ type supplierRegistrationSubmittedPayload struct {
 // 非导出：消费方全在 service 包内（"谁持有事务谁 Append"约定）。
 // targetUserIDs 由调用方（register.go）在事务外经 store.GetUserIDsByRoles 解析后传入
 // （N18 发布方解析口径）；本函数为纯写入，不持有事务、不做业务判断、不查 DB。
-// OutboxRecord.ID 留空由 outbox.InsertRecord 自动生成。
+// event_id 预生成并同值写入 record.ID 与 payload 顶层（§2.2 口径）。
 func appendSupplierRegistrationSubmitted(ctx context.Context, tx *sql.Tx, supplierID, email, name string, targetUserIDs ...string) error {
+	eventID := uuid.NewString()
 	payload, err := json.Marshal(supplierRegistrationSubmittedPayload{
+		EventID:       eventID,
 		SupplierID:    supplierID,
 		Email:         email,
 		Name:          name,
@@ -90,6 +99,7 @@ func appendSupplierRegistrationSubmitted(ctx context.Context, tx *sql.Tx, suppli
 		return fmt.Errorf("events: marshal %s payload: %w", eventSupplierRegistrationSubmitted, err)
 	}
 	return outbox.InsertRecord(ctx, tx, "outbox", &outbox.OutboxRecord{
+		ID:          eventID,
 		AggregateID: supplierID,
 		EventType:   eventSupplierRegistrationSubmitted,
 		Payload:     payload,
@@ -98,6 +108,7 @@ func appendSupplierRegistrationSubmitted(ctx context.Context, tx *sql.Tx, suppli
 
 // supplierTagChangedPayload #15 事件负载（GC18：变更后全量标签，sourcing-svc 直接覆盖本地副本）。
 type supplierTagChangedPayload struct {
+	EventID    string                    `json:"event_id"`
 	SupplierID string                    `json:"supplier_id"`
 	Tags       []supplierTagChangedEntry `json:"tags"`
 	ChangedAt  time.Time                 `json:"changed_at"`
@@ -111,6 +122,7 @@ type supplierTagChangedEntry struct {
 
 // supplierReviewCompletedPayload #32 事件负载（通知矩阵：target_user_ids 路由推送）。
 type supplierReviewCompletedPayload struct {
+	EventID       string   `json:"event_id"`
 	SupplierID    string   `json:"supplier_id"`
 	Result        string   `json:"result"` // approved | rejected
 	TargetUserIDs []string `json:"target_user_ids"`
@@ -127,7 +139,9 @@ func appendSupplierTagChanged(ctx context.Context, tx *sql.Tx, supplierID string
 	for i, tag := range tags {
 		entries[i] = supplierTagChangedEntry{Category: tag.Category, QualityStandard: tag.QualityStandard}
 	}
+	eventID := uuid.NewString()
 	payload, err := json.Marshal(supplierTagChangedPayload{
+		EventID:    eventID,
 		SupplierID: supplierID,
 		Tags:       entries,
 		ChangedAt:  time.Now(),
@@ -136,6 +150,7 @@ func appendSupplierTagChanged(ctx context.Context, tx *sql.Tx, supplierID string
 		return fmt.Errorf("events: marshal %s payload: %w", eventSupplierTagChanged, err)
 	}
 	return outbox.InsertRecord(ctx, tx, "outbox", &outbox.OutboxRecord{
+		ID:          eventID,
 		AggregateID: supplierID,
 		EventType:   eventSupplierTagChanged,
 		Payload:     payload,
@@ -149,7 +164,9 @@ func appendSupplierTagChanged(ctx context.Context, tx *sql.Tx, supplierID string
 // targetUserIDs=［供应商本人］，由调用方（supplier.go）在事务外经 store.GetUserByID
 // 取得后传入（N18 发布方解析口径）；本函数为纯写入，不持有事务、不做业务判断、不查 DB。
 func appendSupplierReviewCompleted(ctx context.Context, tx *sql.Tx, supplierID, result string, targetUserIDs ...string) error {
+	eventID := uuid.NewString()
 	payload, err := json.Marshal(supplierReviewCompletedPayload{
+		EventID:       eventID,
 		SupplierID:    supplierID,
 		Result:        result,
 		TargetUserIDs: targetUserIDs,
@@ -158,6 +175,7 @@ func appendSupplierReviewCompleted(ctx context.Context, tx *sql.Tx, supplierID, 
 		return fmt.Errorf("events: marshal %s payload: %w", eventSupplierReviewCompleted, err)
 	}
 	return outbox.InsertRecord(ctx, tx, "outbox", &outbox.OutboxRecord{
+		ID:          eventID,
 		AggregateID: supplierID,
 		EventType:   eventSupplierReviewCompleted,
 		Payload:     payload,

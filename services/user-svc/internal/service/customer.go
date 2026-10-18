@@ -94,15 +94,15 @@ func (s *CustomerService) GetCustomer(ctx context.Context, customerID, operatorI
 	u, err := s.store.GetUserByID(ctx, customerID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return nil, apperr.ErrNotFound.WithMessage("客户不存在")
+			return nil, apperr.ErrNotFound.WithMessage("customer does not exist")
 		}
 		return nil, fmt.Errorf("customer: get customer: %w", err)
 	}
 	if u.Role != model.RoleCustomer {
-		return nil, apperr.ErrNotFound.WithMessage("客户不存在")
+		return nil, apperr.ErrNotFound.WithMessage("customer does not exist")
 	}
 	if operatorRole == model.RoleSales && (u.SalesID == nil || *u.SalesID != operatorID) {
-		return nil, apperr.ErrForbidden.WithMessage("无权查看该客户")
+		return nil, apperr.ErrForbidden.WithMessage("not allowed to view this customer")
 	}
 	item := customerItemFromUser(u)
 	return &item, nil
@@ -123,7 +123,7 @@ func (s *CustomerService) BindSales(ctx context.Context, customerID, salesID, op
 	l := logger.LFromContext(ctx)
 
 	if operatorRole != model.RoleAdmin && operatorRole != model.RoleSeniorAdmin {
-		return apperr.ErrForbidden.WithMessage("仅管理员可更换客户销售")
+		return apperr.ErrForbidden.WithMessage("only administrators can change a customer's sales representative")
 	}
 
 	// 目标客户必须存在且为客户角色（与 GetCustomer 同口径）：
@@ -131,23 +131,23 @@ func (s *CustomerService) BindSales(ctx context.Context, customerID, salesID, op
 	customer, err := s.store.GetUserByID(ctx, customerID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return apperr.ErrNotFound.WithMessage("客户不存在")
+			return apperr.ErrNotFound.WithMessage("customer does not exist")
 		}
 		return fmt.Errorf("customer: bind sales: get customer: %w", err)
 	}
 	if customer.Role != model.RoleCustomer {
-		return apperr.ErrNotFound.WithMessage("客户不存在")
+		return apperr.ErrNotFound.WithMessage("customer does not exist")
 	}
 
 	target, err := s.store.GetUserByID(ctx, salesID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return apperr.ErrInvalidParam.WithMessage("目标销售不存在")
+			return apperr.ErrInvalidParam.WithMessage("target sales representative does not exist")
 		}
 		return fmt.Errorf("customer: bind sales: get target: %w", err)
 	}
 	if target.Role != model.RoleSales || target.Status != model.UserStatusActive {
-		return apperr.ErrInvalidParam.WithMessage("目标用户不是有效销售")
+		return apperr.ErrInvalidParam.WithMessage("target user is not a valid sales representative")
 	}
 
 	if err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -155,7 +155,7 @@ func (s *CustomerService) BindSales(ctx context.Context, customerID, salesID, op
 	}); err != nil {
 		l.Error("customer: bind sales failed",
 			zap.String("customer_id", customerID), zap.String("sales_id", salesID), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("换绑销售失败,请稍后再试")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to change sales assignment, please try again later")
 	}
 
 	logger.AuditWithFields(l, operatorID, auditActionSalesAssigned, "user:"+customerID, "success",
@@ -183,7 +183,7 @@ func (s *CustomerService) UpdateUserName(ctx context.Context, userID, newName st
 
 	newName = strings.TrimSpace(newName)
 	if newName == "" || utf8.RuneCountInString(newName) > maxNameLen {
-		return "", apperr.ErrInvalidParam.WithMessage("姓名不能为空且不超过 128 字符")
+		return "", apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
 	}
 
 	// 新旧同名（仅 trim 差异）幂等返回：不落库不发事件，与员工编辑口径一致
@@ -198,7 +198,7 @@ func (s *CustomerService) UpdateUserName(ctx context.Context, userID, newName st
 		return appendUserNameChanged(ctx, tx, userID, newName)
 	}); err != nil {
 		l.Error("customer: update name failed", zap.String("user_id", userID), zap.Error(err))
-		return "", apperr.ErrServiceUnavailable.WithMessage("改名失败,请稍后再试")
+		return "", apperr.ErrServiceUnavailable.WithMessage("failed to change name, please try again later")
 	}
 
 	logger.Audit(l, userID, auditActionUserNameChanged, "user:"+userID, "success")

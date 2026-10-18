@@ -6,22 +6,26 @@ import (
 	"strings"
 
 	"github.com/cfac120/ganfanon/pkg/health"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/middleware"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
-	"go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Deps 装配依赖集中注入：infra 三件 + 各 service（service 字段随 handler 步逐次添加）。
 // service 字段为消费方窄接口类型——装配层传具体 service 结构体，测试可注入 mock。
 // gin.Engine 无 DI 机制，"注入"即构造函数参数。
 type Deps struct {
-	TracerProvider *trace.TracerProvider
-	DB             *sql.DB
-	RDB            *redis.Client
+	// TracerProvider 为 otelx.InitTracer 产出的 provider（API 接口；otelx 降级时为
+	// noop provider，otelgin 注入仍可用）。
+	TracerProvider trace.TracerProvider
+	// ServiceName 为追踪 / 指标的服务名标签（GC43-A SERVICE_NAME 注入值，与
+	// otelx.InitTracer 同源；otelgin 的 span service.name 取此值）。
+	ServiceName string
+	DB          *sql.DB
+	RDB         *redis.Client
 
 	// JWTSecret 为 M4 身份中间件的验签密钥（J0：来自配置，禁止字面量）。
 	JWTSecret string
@@ -29,7 +33,7 @@ type Deps struct {
 	// 验签先当前后 prev；空 = 无轮换进行中。
 	JWTSecretPrev string
 	// Revocation 为 access token 吊销检查的可选来源（M4 / GC37 校验侧）；nil = 仅校验 exp。
-	Revocation jwtx.RevocationChecker
+	Revocation middleware.RevocationChecker
 
 	AuthSvc      authSvc
 	RegisterSvc  registerSvc
@@ -51,12 +55,15 @@ func NewRouter(deps Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(
 		gin.Recovery(),
-		otelgin.Middleware("user-svc", otelgin.WithTracerProvider(deps.TracerProvider)),
+		otelgin.Middleware(deps.ServiceName, otelgin.WithTracerProvider(deps.TracerProvider)),
 	)
 	r.GET("/health", health.HealthHandler())
-	// checker 必须实例化传入（ReadyHandler 签名为 ...NamedChecker，传构造函数无法编译）；
-	// Kafka 不纳入 ready——outbox 先落 MySQL，Kafka 短时故障不应摘除 Pod。
-	r.GET("/ready", health.ReadyHandler(health.NewMySQLChecker(deps.DB), health.NewRedisChecker(deps.RDB)))
+	// checker 必须实例化传入（ReadyHandler 签名为 ...NamedChecker，传构造函数无法编译）。
+	// **仅含 MySQL（GC1 ①）**，两条排除各自有据：
+	//   - Kafka 不纳入：outbox 先落 MySQL，事件由后台 worker 补投，Kafka 短时故障不应摘除 Pod；
+	//   - Redis 不纳入：Redis 故障按 GC37 降级放行（fail-open），不得因 Redis 抖动摘掉全部 Pod。
+	// 不要"补全" Redis / Kafka checker——那会让任一依赖抖动直接摘流量，与上述容错模型相悖。
+	r.GET("/ready", health.ReadyHandler(health.NewMySQLChecker(deps.DB)))
 
 	authH := NewAuthHandler(deps.AuthSvc, deps.RegisterSvc, deps.OTPSvc)
 	public := r.Group("/api/v1/auth") // 公开路由，无门禁（U2/U4/U5/U6）
@@ -64,7 +71,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	public.POST("/register", authH.Register)
 	public.POST("/login", authH.Login)
 	public.POST("/refresh", authH.Refresh)
-	self := r.Group("/api/v1", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation, deps.JWTSecretPrev)) // 登录态（全角色），无角色门禁
+	self := r.Group("/api/v1", middleware.JWTAuthWithRevocation(deps.JWTSecret, deps.Revocation, deps.JWTSecretPrev)) // 登录态（全角色），无角色门禁
 	self.POST("/auth/change-password", authH.ChangePassword)
 	self.POST("/auth/logout", authH.Logout)
 
@@ -73,15 +80,15 @@ func NewRouter(deps Deps) *gin.Engine {
 	self.POST("/users/me/certificate/reissue", userH.CertReissue)
 
 	certH := NewCertHandler(deps.CertAdminSvc)
-	admin := r.Group("/api/v1/admin", jwtx.JWTAuthMiddlewareWithRevocation(deps.JWTSecret, deps.Revocation, deps.JWTSecretPrev)) // 管理端点：登录态 + 逐端点角色门禁
-	admin.GET("/certificates", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.List)
-	admin.POST("/certificates/:certID/revoke", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.Revoke)
-	admin.POST("/certificates/verify", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), certH.Verify)
+	admin := r.Group("/api/v1/admin", middleware.JWTAuthWithRevocation(deps.JWTSecret, deps.Revocation, deps.JWTSecretPrev)) // 管理端点：登录态 + 逐端点角色门禁
+	admin.GET("/certificates", middleware.RequireRole(model.RoleAdmin), certH.List)
+	admin.POST("/certificates/:certID/revoke", middleware.RequireRole(model.RoleAdmin), certH.Revoke)
+	admin.POST("/certificates/verify", middleware.RequireRole(model.RoleAdmin), certH.Verify)
 
 	customerH := NewCustomerHandler(deps.CustomerSvc)
-	admin.GET("/customers", middleware.RequireRole(model.RoleSales, model.RoleAdmin, model.RoleSeniorAdmin), customerH.List)
-	admin.GET("/customers/:id", middleware.RequireRole(model.RoleSales, model.RoleAdmin, model.RoleSeniorAdmin), customerH.Detail)
-	admin.PUT("/customers/:id/sales", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), customerH.BindSales)
+	admin.GET("/customers", middleware.RequireRole(model.RoleSales, model.RoleAdmin), customerH.List)
+	admin.GET("/customers/:id", middleware.RequireRole(model.RoleSales, model.RoleAdmin), customerH.Detail)
+	admin.PUT("/customers/:id/sales", middleware.RequireRole(model.RoleAdmin), customerH.BindSales)
 
 	staffH := NewStaffHandler(deps.StaffSvc)
 	admin.GET("/staff", middleware.RequireRole(model.RoleSeniorAdmin), staffH.List)
@@ -91,12 +98,12 @@ func NewRouter(deps Deps) *gin.Engine {
 	admin.POST("/staff/:id/:action", middleware.RequireRole(model.RoleSeniorAdmin), staffH.SetStatus)
 
 	supplierH := NewSupplierHandler(deps.SupplierSvc)
-	admin.GET("/suppliers", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), supplierH.List)
-	admin.GET("/suppliers/:id", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), supplierH.Detail)
-	admin.POST("/suppliers/:id/:action", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), supplierH.Review)
-	admin.GET("/suppliers/:id/tags", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), supplierH.TagList)
-	admin.PUT("/suppliers/:id/tags", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), supplierH.TagUpsert)
-	admin.DELETE("/suppliers/:id/tags/:category", middleware.RequireRole(model.RoleAdmin, model.RoleSeniorAdmin), supplierH.TagDelete)
+	admin.GET("/suppliers", middleware.RequireRole(model.RoleAdmin), supplierH.List)
+	admin.GET("/suppliers/:id", middleware.RequireRole(model.RoleAdmin), supplierH.Detail)
+	admin.POST("/suppliers/:id/:action", middleware.RequireRole(model.RoleAdmin), supplierH.Review)
+	admin.GET("/suppliers/:id/tags", middleware.RequireRole(model.RoleAdmin), supplierH.TagList)
+	admin.PUT("/suppliers/:id/tags", middleware.RequireRole(model.RoleAdmin), supplierH.TagUpsert)
+	admin.DELETE("/suppliers/:id/tags/:category", middleware.RequireRole(model.RoleAdmin), supplierH.TagDelete)
 
 	return r
 }

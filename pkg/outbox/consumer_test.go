@@ -2,27 +2,48 @@ package outbox_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cfac120/ganfanon/pkg/outbox"
+	pkgtestutil "github.com/cfac120/ganfanon/pkg/testutil"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// initConsumerTestLogger 注入 zaptest observer 作为全局 logger，供 Retry / Process
+// 的耗尽分支 WARN 断言取用（未初始化时 logger.L() 已回退为 no-op、不再 panic，但
+// 断言仍需 observer core 捕获）。与 internal test 的
+// initTestLogger 同构，但仅用导出 API（本文件属外部测试包 outbox_test）。
+func initConsumerTestLogger(t *testing.T) {
+	t.Helper()
+	_ = pkgtestutil.ObserverLogger(t)
+}
 
 // =============================================================================
 // NewProcessedEvents
 // =============================================================================
 
 func TestNewProcessedEvents_DefaultTable(t *testing.T) {
+	initConsumerTestLogger(t)
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB)
+	pe, err := outbox.NewProcessedEvents(sqlDB)
+	require.NoError(t, err)
 	require.NotNil(t, pe)
+}
+
+func TestNewProcessedEvents_NilDBReturnsError(t *testing.T) {
+	_, err := outbox.NewProcessedEvents(nil)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "db is nil")
 }
 
 func TestNewProcessedEvents_CustomTable(t *testing.T) {
@@ -30,7 +51,8 @@ func TestNewProcessedEvents_CustomTable(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed"))
+	require.NoError(t, err)
 	require.NotNil(t, pe)
 }
 
@@ -43,7 +65,8 @@ func TestIsProcessed_True(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events WHERE event_id = \?`).
 		WithArgs("evt-1").
@@ -60,7 +83,8 @@ func TestIsProcessed_False(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events WHERE event_id = \?`).
 		WithArgs("evt-2").
@@ -77,7 +101,8 @@ func TestIsProcessed_DBError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events WHERE event_id = \?`).
 		WithArgs("evt-3").
@@ -95,7 +120,8 @@ func TestIsProcessed_CustomTable(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("my_custom_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("my_custom_events"))
+	require.NoError(t, err)
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM my_custom_events WHERE event_id = \?`).
 		WithArgs("evt-4").
@@ -116,7 +142,8 @@ func TestMarkProcessed_Success(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -136,7 +163,8 @@ func TestMarkProcessed_EmptyEventID(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -152,7 +180,8 @@ func TestMarkProcessed_EmptyEventType(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -168,7 +197,8 @@ func TestMarkProcessed_DBError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -190,7 +220,8 @@ func TestMarkProcessed_DuplicateIgnored(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -210,7 +241,8 @@ func TestMarkProcessed_CustomTable(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -234,7 +266,8 @@ func TestProcessedEvents_AcceptsStdLibInterfaces(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("events"))
+	require.NoError(t, err)
 
 	// IsProcessed 使用 *sql.DB
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM events`).
@@ -264,7 +297,8 @@ func TestIsProcessed_EmptyEventID(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events WHERE event_id = \?`).
 		WithArgs("").
@@ -285,7 +319,8 @@ func TestRetry_SuccessFirstAttempt(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	calls := 0
 	err = pe.Retry(context.Background(), "test-topic", "test-cg",
@@ -310,10 +345,11 @@ func TestRetry_SuccessAfterRetries(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	pe := outbox.NewProcessedEvents(sqlDB,
+	pe, err := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
 		outbox.WithConsumerRetryConfig(*cfg),
 	)
+	require.NoError(t, err)
 
 	calls := 0
 	err = pe.Retry(context.Background(), "test-topic", "test-cg",
@@ -330,6 +366,7 @@ func TestRetry_SuccessAfterRetries(t *testing.T) {
 }
 
 func TestRetry_ExhaustedReturnsRetryExhaustedError(t *testing.T) {
+	initConsumerTestLogger(t)
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
@@ -341,10 +378,11 @@ func TestRetry_ExhaustedReturnsRetryExhaustedError(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	pe := outbox.NewProcessedEvents(sqlDB,
+	pe, err := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
 		outbox.WithConsumerRetryConfig(*cfg),
 	)
+	require.NoError(t, err)
 
 	err = pe.Retry(context.Background(), "test-topic", "test-cg",
 		func(ctx context.Context) error {
@@ -360,6 +398,7 @@ func TestRetry_ExhaustedReturnsRetryExhaustedError(t *testing.T) {
 }
 
 func TestRetry_ContextCanceled(t *testing.T) {
+	initConsumerTestLogger(t)
 	sqlDB, _, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
@@ -371,10 +410,11 @@ func TestRetry_ContextCanceled(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	pe := outbox.NewProcessedEvents(sqlDB,
+	pe, err := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
 		outbox.WithConsumerRetryConfig(*cfg),
 	)
+	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // 立即取消
@@ -396,10 +436,11 @@ func TestMoveToDeadLetter_Success(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB,
+	pe, err := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
 		outbox.WithDLQTable("consumer_dead_letter"),
 	)
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -424,10 +465,11 @@ func TestMoveToDeadLetter_NilLastErr(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB,
+	pe, err := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("processed_events"),
 		outbox.WithDLQTable("consumer_dead_letter"),
 	)
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -455,10 +497,11 @@ func TestNewProcessedEvents_WithDLQTable(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB,
+	pe, err := outbox.NewProcessedEvents(sqlDB,
 		outbox.WithTable("pe"),
 		outbox.WithDLQTable("custom_dlq"),
 	)
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
@@ -481,9 +524,9 @@ func TestNewProcessedEvents_PanicsOnInvalidDLQTable(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	assert.Panics(t, func() {
-		outbox.NewProcessedEvents(sqlDB, outbox.WithDLQTable("bad;DROP users"))
-	})
+	_, err = outbox.NewProcessedEvents(sqlDB, outbox.WithDLQTable("bad;DROP users"))
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid dead letter table name")
 }
 
 // =============================================================================
@@ -495,10 +538,14 @@ func TestCleanupProcessedEvents_Success(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
-	mock.ExpectExec(`DELETE FROM processed_events WHERE processed_at < \?`).
-		WithArgs(sqlmock.AnyArg()).
+	// 保留期截止点由 DB 侧时钟折算（NOW()-INTERVAL 7 DAY 口径）：
+	// SQL 里是 DATE_SUB 表达式，参数只传「保留期的微秒数」，不再传 Go 侧算好的
+	// 时间点——后者在 Pod 时钟快于 DB 时会提前删除幂等标记。
+	mock.ExpectExec(`DELETE FROM processed_events WHERE processed_at < DATE_SUB\(NOW\(3\), INTERVAL \? MICROSECOND\) LIMIT 1000`).
+		WithArgs(int64(7 * 24 * time.Hour / time.Microsecond)).
 		WillReturnResult(sqlmock.NewResult(42, 42))
 
 	n, err := pe.CleanupProcessedEvents(context.Background(), 7*24*time.Hour)
@@ -512,7 +559,8 @@ func TestCleanupProcessedEvents_DBError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = sqlDB.Close() }()
 
-	pe := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
 
 	mock.ExpectExec(`DELETE FROM processed_events`).
 		WithArgs(sqlmock.AnyArg()).
@@ -522,4 +570,407 @@ func TestCleanupProcessedEvents_DBError(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "connection lost")
 	assert.Equal(t, int64(0), n)
+}
+
+// 多批循环：首批删满 cleanupBatchSize(1000) → 继续；次批不足一批 → 停止并累计
+func TestCleanupProcessedEvents_MultipleBatches(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	// 两批同一条 SQL、同一保留期参数（DB 侧时钟折算，见上方用例注释）
+	mock.ExpectExec(`DELETE FROM processed_events WHERE processed_at < DATE_SUB\(NOW\(3\), INTERVAL \? MICROSECOND\) LIMIT 1000`).
+		WithArgs(int64(7 * 24 * time.Hour / time.Microsecond)).
+		WillReturnResult(sqlmock.NewResult(0, 1000))
+	mock.ExpectExec(`DELETE FROM processed_events WHERE processed_at < DATE_SUB\(NOW\(3\), INTERVAL \? MICROSECOND\) LIMIT 1000`).
+		WithArgs(int64(7 * 24 * time.Hour / time.Microsecond)).
+		WillReturnResult(sqlmock.NewResult(0, 400))
+
+	n, err := pe.CleanupProcessedEvents(context.Background(), 7*24*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1400), n)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// =============================================================================
+// MoveToDeadLetter 幂等（重复 event_id 容忍）
+// =============================================================================
+
+func TestMoveToDeadLetter_DuplicateEventIDIgnored(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB,
+		outbox.WithTable("processed_events"),
+		outbox.WithDLQTable("consumer_dead_letter"),
+	)
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec("INSERT INTO consumer_dead_letter").
+		WillReturnError(errors.New("Error 1062: Duplicate entry 'evt-1' for key 'consumer_dead_letter.idx_event_id'"))
+
+	err = pe.MoveToDeadLetter(context.Background(), tx,
+		"evt-1", "order.confirmed", "order-events", "cg1",
+		[]byte(`{}`), nil, 5, errors.New("boom"),
+	)
+	assert.NoError(t, err, "重复死信行应幂等容忍（写死信与 commit 之间崩溃后重投）")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// =============================================================================
+// Process（框架闭环）
+// =============================================================================
+
+func newFastRetryPe(t *testing.T, sqlDB *sql.DB, attempts int) *outbox.ProcessedEvents {
+	t.Helper()
+	cfg, err := outbox.NewConsumerRetryConfig(
+		outbox.WithRetryMaxAttempts(attempts),
+		outbox.WithBaseDelay(1*time.Nanosecond),
+		outbox.WithMaxDelay(1*time.Nanosecond),
+	)
+	require.NoError(t, err)
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithConsumerRetryConfig(*cfg))
+	require.NoError(t, err)
+	return pe
+}
+
+func TestProcess_ValidationErrors(t *testing.T) {
+	sqlDB, _, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+	pe, err := outbox.NewProcessedEvents(sqlDB)
+	require.NoError(t, err)
+
+	run := outbox.DirectTxRunner(func(context.Context) error { return nil })
+	base := outbox.ProcessParams{EventID: "e", EventType: "t", Topic: "tp", ConsumerGroup: "cg", RunTx: run}
+
+	cases := []struct {
+		name   string
+		mutate func(*outbox.ProcessParams)
+		want   string
+	}{
+		{"empty event id", func(p *outbox.ProcessParams) { p.EventID = "" }, "EventID is empty"},
+		{"empty event type", func(p *outbox.ProcessParams) { p.EventType = "" }, "EventType is empty"},
+		{"empty topic", func(p *outbox.ProcessParams) { p.Topic = "" }, "Topic is empty"},
+		{"nil runtx", func(p *outbox.ProcessParams) { p.RunTx = nil }, "RunTx is nil"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			tc.mutate(&p)
+			err := pe.Process(context.Background(), p)
+			assert.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestProcess_AlreadyProcessedSkipsHandler(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+	pe := newFastRetryPe(t, sqlDB, 5)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events WHERE event_id = \?`).
+		WithArgs("evt-1").
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+
+	calls := 0
+	err = pe.Process(context.Background(), outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		RunTx: outbox.DirectTxRunner(func(context.Context) error { calls++; return nil }),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, calls, "去重命中不得执行 handler")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProcess_SuccessMarksProcessed(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+	pe := newFastRetryPe(t, sqlDB, 5)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
+	// 尝试事务：handler 成功 → 提交
+	mock.ExpectBegin()
+	mock.ExpectCommit()
+	// 标记小事务
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO processed_events \(event_id, event_type\) VALUES \(\?, \?\)`).
+		WithArgs("evt-1", "order.confirmed").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	calls := 0
+	committed := 0
+	err = pe.Process(context.Background(), outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		Commit: func() error { committed++; return nil },
+		RunTx:  outbox.DirectTxRunner(func(context.Context) error { calls++; return nil }),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, 1, committed, "handler 成功→标记后框架应提交 offset（OB7）")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProcess_ExhaustedWritesDLQAndIncrementsMetric(t *testing.T) {
+	initConsumerTestLogger(t)
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	reg := prometheus.NewRegistry()
+	cfg, err := outbox.NewConsumerRetryConfig(
+		outbox.WithRetryMaxAttempts(2),
+		outbox.WithBaseDelay(1*time.Nanosecond),
+		outbox.WithMaxDelay(1*time.Nanosecond),
+	)
+	require.NoError(t, err)
+	pe, err := outbox.NewProcessedEvents(sqlDB,
+		outbox.WithConsumerRetryConfig(*cfg),
+		outbox.WithConsumerMetrics(outbox.NewConsumerMetrics(reg)),
+	)
+	require.NoError(t, err)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
+	// 2 次尝试事务均回滚（handler 失败）
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	// 死信小事务
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO consumer_dead_letter").
+		WithArgs(sqlmock.AnyArg(), "evt-1", "order.confirmed", "order-events", "cg",
+			[]byte(`{"k":1}`), "boom", []byte(`{"traceparent":"00-aaa-bbb-01"}`), 2).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	calls := 0
+	committed := 0
+	err = pe.Process(context.Background(), outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		Commit:       func() error { committed++; return nil },
+		Payload:      []byte(`{"k":1}`),
+		TraceContext: []byte(`{"traceparent":"00-aaa-bbb-01"}`),
+		RunTx: outbox.DirectTxRunner(func(context.Context) error {
+			calls++
+			return errors.New("boom")
+		}),
+	})
+	require.NoError(t, err, "耗尽→死信落库成功属终态，返回 nil 供调用方 commit")
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, 1, committed, "死信落库后框架应提交 offset 续消费（OB7）")
+	assert.Equal(t, float64(1), testutil.ToFloat64(
+		outbox.NewConsumerMetrics(reg).KafkaDLQTotal.WithLabelValues("cg", "order-events")),
+		"kafka_dlq_total 应在死信行落盘成功后递增（GC52）")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProcess_DLQWriteFailureReturnsErrorAndNoMetric(t *testing.T) {
+	initConsumerTestLogger(t)
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	reg := prometheus.NewRegistry()
+	cfg, err := outbox.NewConsumerRetryConfig(
+		outbox.WithRetryMaxAttempts(1),
+		outbox.WithBaseDelay(1*time.Nanosecond),
+		outbox.WithMaxDelay(1*time.Nanosecond),
+	)
+	require.NoError(t, err)
+	pe, err := outbox.NewProcessedEvents(sqlDB,
+		outbox.WithConsumerRetryConfig(*cfg),
+		outbox.WithConsumerMetrics(outbox.NewConsumerMetrics(reg)),
+	)
+	require.NoError(t, err)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	// 死信小事务：INSERT 失败 → 回滚 → Process 返回 error
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO consumer_dead_letter").
+		WillReturnError(errors.New("db down"))
+	mock.ExpectRollback()
+
+	err = pe.Process(context.Background(), outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		Commit: func() error { t.Fatal("死信写入失败不得提交 offset"); return nil },
+		RunTx:  outbox.DirectTxRunner(func(context.Context) error { return errors.New("boom") }),
+	})
+	assert.Error(t, err, "死信未落盘必须返回 error，调用方不得 commit offset")
+	m := outbox.NewConsumerMetrics(reg)
+	assert.Equal(t, float64(0), testutil.ToFloat64(m.KafkaDLQTotal.WithLabelValues("cg", "order-events")),
+		"死信写入失败不得递增 kafka_dlq_total")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProcess_ContextCanceledNoDLQWrite(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	cfg, err := outbox.NewConsumerRetryConfig(
+		outbox.WithRetryMaxAttempts(5),
+		outbox.WithBaseDelay(50*time.Millisecond),
+		outbox.WithMaxDelay(1*time.Second),
+	)
+	require.NoError(t, err)
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithConsumerRetryConfig(*cfg))
+	require.NoError(t, err)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	err = pe.Process(ctx, outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		RunTx: outbox.DirectTxRunner(func(context.Context) error {
+			cancel() // 首次尝试失败即取消，退避等待被打断 → ctx.Err()
+			return errors.New("boom")
+		}),
+	})
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NoError(t, mock.ExpectationsWereMet(), "ctx 取消不得写死信")
+}
+
+// Commit 失败：DB 终态已落盘但 offset 提交失败 → Process 返回包装错误，
+// 指标不得再动（终态已落盘，重投后走去重命中路径续 commit）
+func TestProcess_CommitFailureReturnsError(t *testing.T) {
+	initConsumerTestLogger(t)
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	reg := prometheus.NewRegistry()
+	cfg, err := outbox.NewConsumerRetryConfig(
+		outbox.WithRetryMaxAttempts(3),
+		outbox.WithBaseDelay(1*time.Nanosecond),
+		outbox.WithMaxDelay(1*time.Nanosecond),
+	)
+	require.NoError(t, err)
+	pe, err := outbox.NewProcessedEvents(sqlDB,
+		outbox.WithConsumerRetryConfig(*cfg),
+		outbox.WithConsumerMetrics(outbox.NewConsumerMetrics(reg)),
+	)
+	require.NoError(t, err)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
+	// 尝试事务：handler 成功 → 提交
+	mock.ExpectBegin()
+	mock.ExpectCommit()
+	// 标记小事务
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO processed_events \(event_id, event_type\) VALUES \(\?, \?\)`).
+		WithArgs("evt-1", "order.confirmed").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	err = pe.Process(context.Background(), outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		Commit: func() error { return errors.New("offset commit failed") },
+		RunTx:  outbox.DirectTxRunner(func(context.Context) error { return nil }),
+	})
+	assert.Error(t, err, "Commit 失败必须返回 error（调用方不得视为已消费）")
+	assert.Contains(t, err.Error(), "commit offset")
+	assert.Equal(t, float64(0), testutil.ToFloat64(
+		outbox.NewConsumerMetrics(reg).KafkaDLQTotal.WithLabelValues("cg", "order-events")),
+		"commit 失败不得递增 kafka_dlq_total")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// =============================================================================
+// Process 入参必填校验（EventID / EventType / Topic / ConsumerGroup / RunTx）
+// =============================================================================
+
+// TestProcess_RequiredParams 表驱动锁入参必填校验：四项字符串任一为空、
+// 或 RunTx 为 nil，都必须在**任何 DB 操作之前**被拒。
+//
+// ConsumerGroup 在列清单里是 NOT NULL，而 MySQL 的 NOT NULL 只挡 NULL、空串照样
+// 写入成功——故必须由入口校验，否则死信行的 consumer_group 会为空串、人工重放无法
+// 判断归属消费组，kafka_dlq_total{consumer_group=""} 也会出现混排序列。
+// sqlmock 未设任何期望，故「未发起 DB 操作」由 ExpectationsWereMet 空断言反向证明。
+func TestProcess_RequiredParams(t *testing.T) {
+	tests := []struct {
+		name   string
+		params outbox.ProcessParams
+	}{
+		{"EventID 为空", outbox.ProcessParams{EventID: "", EventType: "order.confirmed",
+			Topic: "order-events", ConsumerGroup: "cg", RunTx: okHandler}},
+		{"EventType 为空", outbox.ProcessParams{EventID: "evt-1", EventType: "",
+			Topic: "order-events", ConsumerGroup: "cg", RunTx: okHandler}},
+		{"Topic 为空", outbox.ProcessParams{EventID: "evt-1", EventType: "order.confirmed",
+			Topic: "", ConsumerGroup: "cg", RunTx: okHandler}},
+		{"ConsumerGroup 为空", outbox.ProcessParams{EventID: "evt-1", EventType: "order.confirmed",
+			Topic: "order-events", ConsumerGroup: "", RunTx: okHandler}},
+		{"RunTx 为 nil", outbox.ProcessParams{EventID: "evt-1", EventType: "order.confirmed",
+			Topic: "order-events", ConsumerGroup: "cg", RunTx: nil}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sqlDB, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = sqlDB.Close() }()
+
+			pe, err := outbox.NewProcessedEvents(sqlDB)
+			require.NoError(t, err)
+
+			err = pe.Process(context.Background(), tt.params)
+			require.Error(t, err, "必填项缺失必须被拒")
+			// 反向断言：未发起任何 DB 操作（去重查询都不该发生）
+			assert.NoError(t, mock.ExpectationsWereMet(),
+				"入参校验必须发生在任何 DB 操作之前")
+		})
+	}
+}
+
+func okHandler(context.Context, *sql.Tx) error { return nil }
+
+// TestRetry_DoesNotIncrementKafkaDLQTotal 锁「唯一递增点」口径：
+// 已废弃的 Retry 不含死信落库，故**不得**递增 kafka_dlq_total——否则 DLQ 写失败时
+// 指标已增，会把告警误导为「已死信」。真正的递增点只有 Process（落盘成功后）。
+func TestRetry_DoesNotIncrementKafkaDLQTotal(t *testing.T) {
+	initConsumerTestLogger(t)
+	sqlDB, _, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	reg := prometheus.NewRegistry()
+	cfg, err := outbox.NewConsumerRetryConfig(
+		outbox.WithRetryMaxAttempts(2),
+		outbox.WithBaseDelay(time.Nanosecond),
+		outbox.WithMaxDelay(time.Nanosecond),
+	)
+	require.NoError(t, err)
+	pe, err := outbox.NewProcessedEvents(sqlDB,
+		outbox.WithConsumerRetryConfig(*cfg),
+		outbox.WithConsumerMetrics(outbox.NewConsumerMetrics(reg)),
+	)
+	require.NoError(t, err)
+
+	err = pe.Retry(context.Background(), "order-events", "cg",
+		func(context.Context) error { return errors.New("boom") })
+	require.Error(t, err, "重试耗尽必须返回 error")
+
+	m := outbox.NewConsumerMetrics(reg)
+	assert.Equal(t, float64(0), testutil.ToFloat64(m.KafkaDLQTotal.WithLabelValues("cg", "order-events")),
+		"Retry 不含死信落库，不得递增 kafka_dlq_total（GC52：Process 为唯一递增点）")
 }

@@ -5,9 +5,8 @@ import (
 )
 
 // RefreshTokenReuseTotal counts refresh token reuse detections (possible token theft).
-// 指标定义留在本包（GC52 既有指标），**递增点在 user-svc U24 的复用判定处**（§3.5
-// 「API 归属」）；导出供外部 _test.go 通过 testutil.ToFloat64 读取，避免 production
-// 代码 import testutil。
+// 指标定义留在本包，**递增点在 user-svc 的 refresh token 复用判定处**；导出供外部
+// _test.go 通过 testutil.ToFloat64 读取，避免 production 代码 import testutil。
 var RefreshTokenReuseTotal = prometheus.NewCounter(
 	prometheus.CounterOpts{
 		Name: "refresh_token_reuse_total",
@@ -15,19 +14,19 @@ var RefreshTokenReuseTotal = prometheus.NewCounter(
 	},
 )
 
-// AuthRevocationCheckUnavailableTotal 统计 access token 吊销检查因 store 不可用而降级的次数
-// （M4 / GC37 校验侧；指标表登记口径：> 0 持续 5min → 告警）。
-var AuthRevocationCheckUnavailableTotal = prometheus.NewCounter(prometheus.CounterOpts{
-	Name: "auth_revocation_check_unavailable_total",
-	Help: "Total number of access-token revocation checks skipped because the revocation store was unavailable (M4: fallback to exp-only).",
-})
-
 func init() {
-	for _, c := range []prometheus.Collector{RefreshTokenReuseTotal, AuthRevocationCheckUnavailableTotal} {
-		if err := prometheus.Register(c); err != nil {
-			if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
-				panic("jwtx: failed to register metric: " + err.Error())
-			}
+	if err := prometheus.Register(RefreshTokenReuseTotal); err != nil {
+		are, ok := err.(prometheus.AlreadyRegisteredError)
+		if !ok {
+			panic("jwtx: failed to register metric: " + err.Error())
 		}
+		// 必须回填为已注册的那个实例：否则包变量仍指向从未注册的 collector，
+		// user-svc 的 Inc() 全部打进无人暴露的计数器 → /metrics 上永远看不到该指标，
+		// 凭据泄露告警静默失效（且测试与生产读同源，回归也发现不了）。
+		c, ok := are.ExistingCollector.(prometheus.Counter)
+		if !ok {
+			panic("jwtx: registered collector for refresh_token_reuse_total is not a Counter")
+		}
+		RefreshTokenReuseTotal = c
 	}
 }

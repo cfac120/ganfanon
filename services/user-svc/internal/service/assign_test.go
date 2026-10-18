@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cfac120/ganfanon/pkg/locale"
+	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
@@ -80,6 +82,8 @@ func salesUser(id, language string, createdAt time.Time) *model.User {
 // newObserverLogger 注入 zaptest observer 作为全局 logger（审计/WARN 断言前提）。
 // 实现已上移 pkg/testutil（跨服务单一事实源），此处转发保持既有测试调用稳定。
 func newObserverLogger(t *testing.T) *observer.ObservedLogs {
+	// 固定 pepper：审计 user_id 的伪匿名口径（L26）在测试中确定性可断言
+	t.Setenv("AUDIT_PSEUDO_PEPPER", "test-pepper")
 	return testutil.ObserverLogger(t)
 }
 
@@ -90,7 +94,8 @@ func requireAuditAssigned(t *testing.T, recorded *observer.ObservedLogs, email, 
 	entries := recorded.FilterMessage("audit").All()
 	require.Len(t, entries, 1, "分配成功应恰好写一条审计")
 	fields := entries[0].ContextMap()
-	assert.Equal(t, email, fields["user_id"])
+	assert.Equal(t, logger.Pseudonymize(email), fields["user_id"],
+		"L26：注册路径无 UUID，user_id 承载伪匿名标识")
 	assert.Equal(t, "sales_assigned", fields["action"])
 	assert.Equal(t, "user:"+salesID, fields["resource"])
 	assert.Equal(t, "success", fields["result"])
@@ -259,8 +264,8 @@ func TestAssign_LanguageFallbackToEnglish(t *testing.T) {
 	ms := &mockStore{
 		sales: []*model.User{
 			salesUser("S-ZH", "zh", now.Add(-3*time.Hour)),
-			salesUser("S-EN1", model.LanguageEnglish, now.Add(-2*time.Hour)),
-			salesUser("S-EN2", model.LanguageEnglish, now.Add(-1*time.Hour)),
+			salesUser("S-EN1", locale.LanguageEnglish, now.Add(-2*time.Hour)),
+			salesUser("S-EN2", locale.LanguageEnglish, now.Add(-1*time.Hour)),
 		},
 		loads:   map[string]int64{"S-ZH": 0, "S-EN1": 4, "S-EN2": 1},
 		recents: map[string]int64{},

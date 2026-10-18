@@ -115,6 +115,8 @@ services:
   payment-svc:
     replicaCount: 3
     hmacKey: CHANGE_ME        # GC43 必填；部署前经 Secret Manager 覆盖
+  user-svc:
+    auditPseudoPepper: CHANGE_ME  # L26 审计伪匿名 pepper（≥32B 随机值）；空则回退 MaskEmail + WARN
   ca-svc:
     replicaCount: 2
     masterKey: CHANGE_ME      # GC43 必填（≥32B base64）；部署前经 Secret Manager 覆盖

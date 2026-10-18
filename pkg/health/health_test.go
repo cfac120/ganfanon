@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/health"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 )
@@ -39,7 +40,7 @@ func (c *MockNamedChecker) Name() string {
 }
 
 func TestHealthHandler_ReturnsOK(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/health", health.HealthHandler())
 
@@ -60,7 +61,7 @@ func TestReadyHandler_AllPass(t *testing.T) {
 	c1 := MockNamedChecker{svc: "mysql", err: ""}
 	c2 := MockNamedChecker{svc: "redis", err: ""}
 
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/ready", health.ReadyHandler(&c1, &c2))
 
@@ -72,11 +73,34 @@ func TestReadyHandler_AllPass(t *testing.T) {
 	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
 }
 
+// TestReadyHandler_ClonesCheckers 锁定 ReadyHandler 的切片克隆：调用方以 `slice...` 传入后
+// 改写原切片（追加复用底层数组 / 原地覆盖元素），不得改变此后请求的检查集合——
+// handler 每请求都读该切片，未克隆时会读到被替换后的 checker（并与写入方形成数据竞争）。
+func TestReadyHandler_ClonesCheckers(t *testing.T) {
+	first := MockNamedChecker{svc: "mysql", err: ""}
+	checkers := []health.NamedChecker{&first}
+
+	testutil.PinGinTestMode()
+	router := gin.New()
+	router.GET("/ready", health.ReadyHandler(checkers...))
+
+	// 注册后覆盖原切片元素：未克隆时 handler 每请求读到的都是被替换的 checker
+	checkers[0] = &MockNamedChecker{svc: "injected", err: "injected"}
+
+	req := httptest.NewRequest("GET", "/ready", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, 200, w.Code, "ReadyHandler 必须使用注册时的克隆切片，不受调用方改写影响")
+	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String(),
+		"注入的失败 checker 不得进入检查集合（未克隆时会得到 503 + errors）")
+}
+
 func TestReadyHandler_OneFails(t *testing.T) {
 	c1 := MockNamedChecker{svc: "mysql", err: ""}
 	c2 := MockNamedChecker{svc: "redis", err: "timeout"}
 
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/ready", health.ReadyHandler(&c1, &c2))
 
@@ -88,14 +112,14 @@ func TestReadyHandler_OneFails(t *testing.T) {
 	assert.JSONEq(t, `{"status":"not ready","errors":["redis: timeout"]}`, w.Body.String())
 }
 
-// TestReadyHandler_Timeout 用 synctest 虚拟时钟验证 2s 超时（GR107）：真实时钟下本用例要等
+// TestReadyHandler_Timeout 用 synctest 虚拟时钟验证 2s 超时：真实时钟下本用例要等
 // 2s；气泡内时钟只在所有协程持久阻塞时推进，阻塞点一到即跳到超时时刻——断言确定性、耗时归零。
 // （checkers_test.go 走 miniredis / sarama mock broker 真实网络，不适用 synctest。）
 func TestReadyHandler_Timeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := MockNamedChecker{svc: "redis", delay: 3 * time.Second}
 
-		gin.SetMode(gin.TestMode)
+		testutil.PinGinTestMode()
 		router := gin.New()
 		router.GET("/ready", health.ReadyHandler(&c))
 
@@ -146,8 +170,7 @@ type barrierChecker struct {
 func (c *barrierChecker) Check(ctx context.Context) error { return c.b.wait(ctx) }
 func (c *barrierChecker) Name() string                    { return c.name }
 
-// TestReadyHandler_Parallel 验证 C-4 修复：checker 并行执行。用 startBarrier 做确定性
-// 证明（替换旧版墙钟 <350ms 断言，消除负载敏感 flake）：
+// TestReadyHandler_Parallel 验证 checker 并行执行：用 startBarrier 做确定性证明。
 // 三个 checker 共享栅栏，全部到齐才放行；串行执行会卡在 2s 超时返回 503，只有并行才 200。
 func TestReadyHandler_Parallel(t *testing.T) {
 	b := newStartBarrier(3)
@@ -155,7 +178,7 @@ func TestReadyHandler_Parallel(t *testing.T) {
 	c2 := &barrierChecker{name: "redis", b: b}
 	c3 := &barrierChecker{name: "kafka", b: b}
 
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/ready", health.ReadyHandler(c1, c2, c3))
 
@@ -173,7 +196,7 @@ func TestReadyHandler_ParallelCollectsAllErrors(t *testing.T) {
 	c2 := MockNamedChecker{svc: "redis", err: "redis down"}
 	c3 := MockNamedChecker{svc: "kafka", err: "kafka down"}
 
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/ready", health.ReadyHandler(&c1, &c2, &c3))
 
@@ -198,7 +221,7 @@ func (c *panicChecker) Check(context.Context) error { panic("checker exploded") 
 // TestReadyHandler_CheckerPanicReturns503 回归防护：checker 在 errgroup 协程内 panic 时
 // 必须收敛为 503 错误条目，而不是让整个进程崩溃（gin.Recovery 只覆盖请求协程）。
 func TestReadyHandler_CheckerPanicReturns503(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.Use(gin.Recovery()) // 反证：请求级 recovery 兜不住 errgroup 协程内的 panic
 	router.GET("/ready", health.ReadyHandler(&panicChecker{name: "mysql"}))
@@ -210,12 +233,11 @@ func TestReadyHandler_CheckerPanicReturns503(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "mysql: panic: checker exploded")
 }
 
-// TestReadyHandler_NoCheckers 锁定边界契约（C103）：`ReadyHandler()` 不传 checker 时
+// TestReadyHandler_NoCheckers 锁定边界契约：`ReadyHandler()` 不传 checker 时
 // 直接返 200 ready（errgroup 循环不进入、errors slice 为空），与 K8s readiness 无依赖
-// 服务的预期行为对齐，H2/H3 未字面登记。将来若有人在 handler 入口新增“至少一个
-// checker”校验会破坏本断言。
+// 服务的预期行为对齐。
 func TestReadyHandler_NoCheckers(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/ready", health.ReadyHandler())
 
@@ -226,11 +248,11 @@ func TestReadyHandler_NoCheckers(t *testing.T) {
 	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
 }
 
-// TestReadyHandler_NilChecker 锁定 nil checker 入 REST 路径后的行为（C107 同 H4 补充）：
+// TestReadyHandler_NilChecker 锁定 nil checker 入 REST 路径后的行为：
 // `checker.Name()` 对 nil 接口触发 panic，checkWithRecover 必须收敛为「unknown: panic:」
 // 错误条目，进程存活。
 func TestReadyHandler_NilChecker(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	testutil.PinGinTestMode()
 	router := gin.New()
 	router.GET("/ready", health.ReadyHandler(nil))
 

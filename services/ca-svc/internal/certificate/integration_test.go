@@ -113,7 +113,7 @@ func initContainers() {
 		redisReq := testcontainers.ContainerRequest{
 			Image:        "redis:8.4-alpine",
 			ExposedPorts: []string{"6379/tcp"},
-			WaitingFor:   wait.ForLog("Ready to accept connections").
+			WaitingFor: wait.ForLog("Ready to accept connections").
 				WithStartupTimeout(30 * time.Second),
 		}
 		redisContainer, containerErr = testcontainers.GenericContainer(ctx,
@@ -436,9 +436,11 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	assert.Nil(t, stored.RevokedAt)
 
 	// Phase 2: Verify (valid)
+	// CA3 ④ / CT3 ③：签名覆盖 SHA256(document_hash)，服务端对入参 document_hash 再哈希后验签
 	message := []byte("contract-v1-content")
 	hash := sha256.Sum256(message)
-	sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, hash[:])
+	digest := sha256.Sum256(hash[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
 	require.NoError(t, err)
 
 	verifyRes, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
@@ -449,7 +451,7 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 
 	// Phase 3: Revoke
 	revokeRes, err := svc.RevokeCertificate(ctx, &ca.RevokeCertificateRequest{
-		CertId: issueRes.CertId, Reason: "integration test cleanup", OperatorId: "admin-int",
+		CertId: issueRes.CertId, Reason: "integration test cleanup",
 	})
 	require.NoError(t, err)
 	assert.True(t, revokeRes.Success)

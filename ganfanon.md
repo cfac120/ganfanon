@@ -206,7 +206,7 @@ k3s 集群: StatefulSet(MySQL/Redis/Kafka/MongoDB/RustFS/ES) + Deployment(8 微�
 |------|------|----------|----------|
 | **gateway** | JWT 验签、限流、路由转发、SSR 模板渲染（Go 模板 + HTMX partial）、Dashboard 聚合（errgroup 并行）、审计日志查询（代理 Elasticsearch）、模拟收银台页渲染。**剥离并覆盖入站请求中客户端自带的全部 `X-User-*` 头**（§13.17） | REST（唯一业务 HTTP 入口） | gRPC（Dashboard 聚合：调 order / user / product / payment / sourcing-svc，部分降级）+ REST（SSR 页面数据：`httputil.ReverseProxy` 反向代理到后端服务） |
 | **user-svc** | 用户 / 员工 CRUD、**供应商注册审核与主数据维护**（无代建账号）、登录注册（邮箱 OTP）、区域管理、RBAC、销售自动分配引擎、供应商能力标签（**权威数据源**，管理员维护）、证书管理入口（包装 ca-svc gRPC） | REST | gRPC（供其他服务查用户；调 ca-svc 签发 / 吊销证书）、Kafka（发布 `user.name.changed`【无消费方，审计账】、`user.supplier_tag.changed` 与 `user.supplier.changed` → sourcing-svc 同步副本；发布 `user.supplier_registration.submitted`（#31）与 `user.supplier_review.completed`（#32）→ notify-svc） |
-| **product-svc** | 产品 CRUD、分类管理（两级品类树）、区域定价、图片媒体（无视频）、搜索；**优惠券模块**（模板 CRUD（管理员维护，折扣率与配额即治理边界）、定时发放、行为触发发放、销售定向手动发放、下单核验与支付成功后核销） | REST | gRPC（供 order-svc 查产品与实时价格、核验 / 核销 / 回滚优惠券；调 user-svc——`GetUser` 销售定向发券归属校验 / `ListUserIDsByRole` 全量发券客户清单，均只读〔需求 PR15 / PR14③〕）、Kafka（消费 `order.completed`【行为发券】；直接发布 `coupon-events` 到期提醒 / 新券发放 → notify-svc，不入 Outbox）、Redis（`coupon:idem:*` 核销幂等结果 + `coupon:lock:*` 核销并发互斥 + `lock:cron-leader-product` 定时发放 leader + `upload:presign*` 预签名限流〔GC29a〕） |
+| **product-svc** | 产品 CRUD（SPU 花色系列 + SKU 行）、分类管理（L1 材质单层）、区域定价（全局系数表）、图片媒体（无视频）、搜索；**优惠券模块**（模板 CRUD（管理员维护，折扣率与配额即治理边界）、定时发放、行为触发发放、销售定向手动发放、下单核验与支付成功后核销） | REST | gRPC（供 order-svc 查产品与实时价格、核验 / 核销 / 回滚优惠券；调 user-svc——`GetUser` 销售定向发券归属校验 / `ListUserIDsByRole` 全量发券客户清单，均只读〔需求 PR15 / PR14③〕）、Kafka（消费 `order.completed`【行为发券】；直接发布 `coupon-events` 到期提醒 / 新券发放 → notify-svc，不入 Outbox）、Redis（`coupon:idem:*` 核销幂等结果 + `coupon:lock:*` 核销并发互斥 + `lock:cron-leader-product` 定时发放 leader + `upload:presign*` 预签名限流〔GC29a〕） |
 | **order-svc** | 下单（确认订单即创建 `PENDING`，**无草稿态**）、10 状态订单状态机、进度追踪、出运登记、Saga 编排与补偿、卡单扫描。内部 package：`order` / `fulfillment` / `event`（无 `inquiry`：询盘为 notify-svc 会话，订单侧无业务对象） | REST | gRPC（同步调 user-svc〔下单取绑定 sales_id〕、payment-svc、ca-svc、product-svc〔价格复核 + 优惠券核验 / 核销 / 回滚〕）、Kafka（消费 `sourcing-events`、`payment-events`；发布 `order-events` → sourcing-svc / product-svc（行为发券）/ notify-svc） |
 | **sourcing-svc** | 采购寻源（由 `order.confirmed` **自动生成寻源单**，无手动发布端点）、供应商匹配（基于本地供应商标签副本）、报价收集与排序、供应商选定（高级管理操作）。持有独立的竞价生命周期状态机 | REST | Kafka（消费 `order.confirmed` / `order.cancelled` / `user-events`；发布 `sourcing.review.started`、`sourcing.supplier.selected`、`sourcing.cancelled` 等 → order-svc 与 notify-svc）。**无同步 gRPC 依赖** |
 | **payment-svc** | 模拟第三方支付网关（以支付宝为模板）：`CreatePayment` / `ConfirmPay` / `QueryPayment` / `ClosePayment` / `Refund` / `GetPaymentStats`。收银台页面由 gateway SSR 渲染。**同步返回值只表示"受理"，付款结果以 Kafka `payment-events` 异步通知** | — | gRPC（供 order-svc 调用；gateway 调 `GetPaymentStats` 聚合 Dashboard）、Kafka（直接发布 `payment.succeeded` / `payment.closed` / `payment.refunded` → order-svc 消费） |
@@ -391,7 +391,7 @@ WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 ga
    创建订单 = PENDING（单请求内完成；只读校验前置于落库）
    ├── (0) user-svc GetUser 取绑定 sales_id（无绑定 → 阻断创建）
    ├── (1) product-svc 取产品快照（名称 / 规格 / L1 材质）与**按所选质量等级**的服务端实时价
-   │        （`base × 区域系数 × 质量系数`，批量 / 并行，整体 deadline 10s），与客户端提交价比对 → 不一致即阻断
+   │        （`SKU base × 区域系数 × 质量系数`，批量 / 并行，整体 deadline 10s），与客户端提交价比对 → 不一致即阻断
    ├── (2) product-svc 核验优惠券（Validate，只读不核销）
    │      ↑ (0)(1)(2) 任一失败 → 直接返回业务错误，**不落库、无垃圾订单**
    ├── (3) 事务内 INSERT orders（status=PENDING、prepared_at=NULL、sales_id、idempotency_key）
@@ -411,9 +411,9 @@ WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 ga
    （核销失败即券被并发抢用 → Saga 补偿：退定金 + 作废合同 + 自动取消订单（#30），客户凭询价车重新下单，§11.2）
 ```
 
-**价格快照的信任边界（全程唯一一道实时价校验）：** 询价车为客户端存储，客户提交的 `snapshot_price` 只用于页面展示，**服务端不采信**；**确认订单时、落库之前**以服务端实时价比对（单价 = `base_price × 区域系数 × 质量系数`，口径同 §12.2），不一致即**阻断创建**（尚未落库，无订单行）并返回最新价要求客户重新确认，通过则 `original_price` 与 `order_items` 直接以服务端实时价写入；**落库即价格冻结，合同渲染前不二次校验**。**质量等级的切换必然触发一次该比对失败**（客户端快照价是按旧质量取的）——这**不是异常**，而是"改质量 → 看新价 → 确认"的正常一步：失败响应不落库、不消耗幂等键，前端展示新旧价对比（并标注质量等级变化）后以同一 `Idempotency-Key` 重试即成功（需求 CL26）。
+**价格快照的信任边界（全程唯一一道实时价校验）：** 询价车为客户端存储，客户提交的 `snapshot_price` 只用于页面展示，**服务端不采信**；**确认订单时、落库之前**以服务端实时价比对（单价 = `skus.base_price × 区域系数 × 质量系数`，口径同 §12.2），不一致即**阻断创建**（尚未落库，无订单行）并返回最新价要求客户重新确认，通过则 `original_price` 与 `order_items` 直接以服务端实时价写入；**落库即价格冻结，合同渲染前不二次校验**。**质量等级的切换必然触发一次该比对失败**（客户端快照价是按旧质量取的）——这**不是异常**，而是"改质量 → 看新价 → 确认"的正常一步：失败响应不落库、不消耗幂等键，前端展示新旧价对比（并标注质量等级变化）后以同一 `Idempotency-Key` 重试即成功（需求 CL26）。
 
-**质量等级同时是价格因子（与寻源准入无关）：** 展示价 / 成交价的单价 = `base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=create_order result=price_mismatch`。
+**质量等级同时是价格因子（与寻源准入无关）：** 展示价 / 成交价的单价 = `skus.base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=create_order result=price_mismatch`。
 
 **销售让利（统一走优惠券）：** 销售经 product-svc 优惠券 REST 从模板选券、定向发给绑定客户，**无需审批、不能自定义折扣率与规则**；下单时只读核验，**定金支付成功后才核销**；`total_amount = Σ(original_price × qty) − coupon_amount`，`original_price` 全程不变，价格链只有"快照 + 减券"两个动作，无改价分支（币种与定金比例见 §5.4）；取消沿用 Saga 回滚（§11.2）。
 
@@ -468,7 +468,7 @@ sourcing-svc:
 
 **单供应商约束：** 一个订单只允许一个供应商承接；采购需求单按**订单**粒度生成（非按明细逐行）。
 
-**品类与匹配口径：** 品类树两级——L1 材质（固定 5 值：`bone-china` / `porcelain` / `stoneware` / `earthenware` / `glass`）+ L2 器型；`products` 为货号级粒度。供应商标签打在 L1 材质上（业务口径：能做某材质即能做全部器型），寻源单 `category` 取订单明细下单时快照的 L1 code。供应商副本由 sourcing-svc 消费 `user.supplier.changed` 与 `user.supplier_tag.changed` 全量覆盖维护（user-svc 为权威源）。
+**品类与匹配口径：** 分类仅 L1 材质单层（固定 5 值：`bone-china` / `porcelain` / `stoneware` / `earthenware` / `glass`，器型不是分类维度）；`products` 为 **SPU 粒度（材质 × 花色系列）**，器型 × 尺寸为其下 `skus` 表选购变体（下单链路以 SKU 为最小单位；套装为 `shape_code='set'` 的 SKU）。供应商标签打在 L1 材质上（业务口径：能做某材质即能做全部器型），寻源单 `category` 取订单明细下单时快照的 L1 code。供应商副本由 sourcing-svc 消费 `user.supplier.changed` 与 `user.supplier_tag.changed` 全量覆盖维护（user-svc 为权威源）。
 
 **质量要求是订单属性，不是寻源属性（唯一下单入口）：** 质量要求由客户在**确认订单时选择**（询价车 → 确认订单页，6 值枚举，**缺省 `SGS`**），**订单级单值**——简化处理：一个订单的所有明细共享同一质量要求，不做逐行质量。落库为 `orders.quality_standard`，随 `order.confirmed` 原样传给 sourcing-svc 作为寻源单的匹配门槛（方案 §3.2 / §3.3，需求 O1 / CR2 / S1 / S2）。**质量等级不改变供应商可比性**（同一竞价单内所有供应商面对同一质量要求），只作准入筛选，故**不进竞价评分公式**。**注意其业务后果：默认 SGS 意味着未达 SGS（即 NONE）的供应商在默认下单质量下不会进入匹配**——只有客户主动选择"常规品质"才会收到其报价；这是质量门槛的应有语义，不是 bug（需求 S4 ③）。
 
@@ -558,7 +558,7 @@ order-svc 消费 payment.succeeded → COMPLETED ✅ → 发布 #19 订单完成
 
 ### 3.7 优惠券流程
 
-**模板口径（只有一种券）：** 本项目优惠券**只有单价折扣券一种**——以 product-svc **二级品类**（L1 材质 + L2 器型）为适用基础，可叠加限定**花色 / 最小订单数量 / 客户 / 区域**，核销时**直接在行单价（= `base_price × 区域系数 × 质量系数`，即 `original_price`）上按折扣率打折**（`discount_rate`，如 `0.05` = 95 折）。**无满减券、无固定额立减券、无叠加规则**；折扣率与规则由模板给定，销售只能从模板选取，不能自定义。
+**模板口径（只有一种券）：** 本项目优惠券**只有单价折扣券一种**——以 product-svc **L1 材质品类**为适用基础，可叠加限定**花色 / 最小订单数量 / 客户 / 区域**，核销时**直接在行单价（= `skus.base_price × 区域系数 × 质量系数`，即 `original_price`）上按折扣率打折**（`discount_rate`，如 `0.05` = 95 折）。**无满减券、无固定额立减券、无叠加规则**；折扣率与规则由模板给定，销售只能从模板选取，不能自定义。
 
 ```
 后台配置模板（折扣率 / 品类 / 花色 / 最小数量 / 客户 / 区域 / 有效期 / 配额）
@@ -676,7 +676,7 @@ SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
 
 | 转换 | 类型 | 外部依赖 |
 |------|------|----------|
-| （创建）→ PENDING | 同步 | **非状态机转换**：由 `POST /api/v1/orders` 幂等创建直接写入。落库前 user-svc `GetUser`（取绑定 `sales_id`）+ product-svc `GetProduct`（名称 / 规格 / L1 材质快照）+ `GetProductPrice`（**按订单所选质量等级**的实时价复核）+ `ValidateCoupon`（后三者同服务三次 gRPC，均只读）；落库后 ca-svc `ContractRender` + payment-svc `CreatePayment`，成功则写 `prepared_at`（§3.2 / §5.2） |
+| （创建）→ PENDING | 同步 | **非状态机转换**：由 `POST /api/v1/orders` 幂等创建直接写入。落库前 user-svc `GetUser`（取绑定 `sales_id`）+ product-svc `GetSku`（按 `sku_id` 取名称 / 规格 / L1 材质快照与 `moq`）+ `GetProductPrice`（**按订单所选质量等级**的实时价复核）+ `ValidateCoupon`（后三者同服务三次 gRPC，均只读）；落库后 ca-svc `ContractRender` + payment-svc `CreatePayment`，成功则写 `prepared_at`（§3.2 / §5.2） |
 | PENDING → CONFIRMED | 异步 + 本地 | 消费 `payment.succeeded`（定金）+ 本地判据 `orders.contract_signed_at NOT NULL`（§5.2，无跨服务调用）+ product-svc 核销；合同未签 → 不推进（保持 PENDING 待签章，48h 卡单兜底） |
 | CONFIRMED → SOURCING | 内部 | 同事务写 outbox 发布 `order.confirmed` |
 | SOURCING → SOURCING_REVIEW | 异步 | 消费 `sourcing.review.started` |
@@ -1083,7 +1083,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 | 采购寻源 | 查看寻源进度与报价 / Top 3、**选定供应商**（有效报价 ≥ 3 家从 Top 3 内指定；< 3 家从供应商名录指定）。寻源单由 `order.confirmed` 自动生成，**无手动发布入口** | 销售（**只读**）/ 高级管理（选定）/ 管理（查看） |
 | 产品管理 | CRUD、区域定价、媒体管理 | 管理 |
 | 客户管理 | 客户列表、详情、订单历史（销售仅见本人名下）、销售绑定（仅管理） | 销售 / 管理 |
-| 供应商管理 | **注册审核（待审核列表 → 详情 → 通过 / 拒绝〔原因必填〕，无账号创建入口）**、基础信息编辑、禁用 / 启用、能力标签维护（审核通过后）：品类下拉取自 product-svc 品类树的 **L1 材质层（固定 5 值）** + 质量标准 6 值枚举下拉（§3.3） | 管理 / 高级管理 |
+| 供应商管理 | **注册审核（待审核列表 → 详情 → 通过 / 拒绝〔原因必填〕，无账号创建入口）**、基础信息编辑、禁用 / 启用、能力标签维护（审核通过后）：品类下拉取自 product-svc 材质列表（**固定 5 值，分类仅 L1 单层**）+ 质量标准 6 值枚举下拉（§3.3） | 管理 / 高级管理 |
 | 优惠券管理 | 模板创建（折扣率 / 品类 / 花色 / 最小数量 / 客户 / 区域）/ 发放 / 统计（折扣率上限与配额即治理边界） | 管理 / 高级管理 |
 | 用户管理 | 员工账号管理、角色分配 | 高级管理 |
 | 审计日志 | 关键操作日志查询（gateway 代理 Elasticsearch，参数白名单，§13.12） | 高级管理 |
@@ -1202,7 +1202,7 @@ order-svc 作为编排服务同步调用 4 个下游（user-svc〔下单取绑�
 | 场景 | 方式 |
 |------|------|
 | 订单需要产品名 / 客户名 | 下单时一次性快照（改名不回写历史订单，真实外键为 ID，需最新名称时读时解析） |
-| 订单需要实时价格 | 落库前 **gRPC 取一次**服务端实时价（批量 / 并行 + 请求整体 deadline，见 CR2 与 §一 弹性表）；**单价 = `base_price × 区域系数 × 质量系数`**（区域系数与质量系数均由 product-svc 持有，前端不持有系数表） |
+| 订单需要实时价格 | 落库前 **gRPC 取一次**服务端实时价（批量 / 并行 + 请求整体 deadline，见 CR2 与 §一 弹性表）；**单价 = `skus.base_price × 区域系数 × 质量系数`**（区域系数与质量系数均由 product-svc 持有，前端不持有系数表） |
 | 管理后台 Dashboard | gRPC 并行 + 部分降级（单服务失败显示错误卡片，不是整体 500） |
 | 供应商 Portal Dashboard | gateway SSR 时 REST 并行（按供应商 ID 过滤，单服务失败显示"—"） |
 | 跨服务列表查询 | 按主要归属方查，对方只提供 ID 列表 |

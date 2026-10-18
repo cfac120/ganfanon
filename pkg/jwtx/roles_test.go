@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// allRoles 为 U7 固定的 6 角色全集（跨服务共享词汇的单一事实源）。
+// allRoles 为固定的 6 角色全集（跨服务共享词汇的单一事实源）。
 var allRoles = []string{
 	jwtx.RoleCustomer,
 	jwtx.RoleSales,
@@ -18,7 +18,7 @@ var allRoles = []string{
 	jwtx.RoleSupplier,
 }
 
-// TestValidRole 全量覆盖 6 角色白名单，并断言白名单外一律被拒——含 U7 明确
+// TestValidRole 全量覆盖 6 角色白名单，并断言白名单外一律被拒——含明确
 // 不存在的 `order_tracker`（跟单员）与大小写 / 空白变体。
 func TestValidRole(t *testing.T) {
 	for _, role := range allRoles {
@@ -34,7 +34,7 @@ func TestValidRole(t *testing.T) {
 }
 
 // TestRoleConstants 锁 6 角色常量互不相同且为员工/客户端 4+2 划分
-// （U7：内部员工 4 个 sales / inspector / admin / senior_admin）。
+// （内部员工 4 个 sales / inspector / admin / senior_admin）。
 func TestRoleConstants(t *testing.T) {
 	require.Len(t, allRoles, 6)
 	seen := make(map[string]struct{}, len(allRoles))

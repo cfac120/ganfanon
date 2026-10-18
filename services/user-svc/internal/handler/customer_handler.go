@@ -34,7 +34,7 @@ type customerListQuery struct {
 func (h *CustomerHandler) List(c *gin.Context) {
 	var req customerListQuery
 	if err := c.ShouldBindQuery(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("分页或筛选参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid pagination or filter parameters"))
 		return
 	}
 	resp, err := h.customerSvc.ListCustomers(c.Request.Context(), store.CustomerQuery{
@@ -69,7 +69,7 @@ type bindSalesReq struct {
 func (h *CustomerHandler) BindSales(c *gin.Context) {
 	var req bindSalesReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("sales_id 必填"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("sales_id is required"))
 		return
 	}
 	if err := h.customerSvc.BindSales(c.Request.Context(), c.Param("id"), req.SalesID, middleware.CtxUserID(c), middleware.CtxUserRole(c)); err != nil {

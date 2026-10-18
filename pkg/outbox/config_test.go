@@ -10,79 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// NewWorkerConfig — 默认值
-// =============================================================================
-
-func TestNewWorkerConfig_Defaults(t *testing.T) {
-	wc, err := outbox.NewWorkerConfig()
-	require.NoError(t, err)
-
-	assert.Equal(t, 1*time.Second, wc.PollInterval)
-	assert.Equal(t, 100, wc.BatchSize)
-	assert.Equal(t, 10, wc.MaxAttempts)
-	assert.Equal(t, 1*time.Second, wc.BaseRetryDelay)
-	assert.Equal(t, 30*time.Second, wc.MaxRetryDelay)
-	assert.Equal(t, []string{"localhost:9094"}, wc.KafkaBrokers)
-	assert.Equal(t, "4.2.0", wc.KafkaVersion)
-	assert.Equal(t, "outbox", wc.TableName)
-	assert.Equal(t, "outbox_dead_letter", wc.DeadLetterTableName)
-}
-
-// =============================================================================
-// NewWorkerConfig — 部分覆盖
-// =============================================================================
-
-func TestNewWorkerConfig_PartialOverride(t *testing.T) {
-	wc, err := outbox.NewWorkerConfig(
-		outbox.WithPollInterval(5*time.Second),
-		outbox.WithBatchSize(50),
-		outbox.WithTableName("custom_outbox"),
-	)
-	require.NoError(t, err)
-
-	// 显式设置的值
-	assert.Equal(t, 5*time.Second, wc.PollInterval)
-	assert.Equal(t, 50, wc.BatchSize)
-	assert.Equal(t, "custom_outbox", wc.TableName)
-
-	// 未设置的值保留默认
-	assert.Equal(t, 10, wc.MaxAttempts)
-	assert.Equal(t, 1*time.Second, wc.BaseRetryDelay)
-	assert.Equal(t, 30*time.Second, wc.MaxRetryDelay)
-	assert.Equal(t, []string{"localhost:9094"}, wc.KafkaBrokers)
-	assert.Equal(t, "4.2.0", wc.KafkaVersion)
-	assert.Equal(t, "outbox_dead_letter", wc.DeadLetterTableName)
-}
-
-// =============================================================================
-// NewWorkerConfig — 全量覆盖
-// =============================================================================
-
-func TestNewWorkerConfig_AllOptions(t *testing.T) {
-	wc, err := outbox.NewWorkerConfig(
-		outbox.WithPollInterval(2*time.Second),
-		outbox.WithBatchSize(200),
-		outbox.WithMaxAttempts(5),
-		outbox.WithBaseRetryDelay(2*time.Second),
-		outbox.WithMaxRetryDelay(60*time.Second),
-		outbox.WithKafkaBrokers("kafka1:9092", "kafka2:9092"),
-		outbox.WithKafkaVersion("3.6.0"),
-		outbox.WithTableName("my_outbox"),
-		outbox.WithDeadLetterTableName("my_dlq"),
-	)
-	require.NoError(t, err)
-
-	assert.Equal(t, 2*time.Second, wc.PollInterval)
-	assert.Equal(t, 200, wc.BatchSize)
-	assert.Equal(t, 5, wc.MaxAttempts)
-	assert.Equal(t, 2*time.Second, wc.BaseRetryDelay)
-	assert.Equal(t, 60*time.Second, wc.MaxRetryDelay)
-	assert.Equal(t, []string{"kafka1:9092", "kafka2:9092"}, wc.KafkaBrokers)
-	assert.Equal(t, "3.6.0", wc.KafkaVersion)
-	assert.Equal(t, "my_outbox", wc.TableName)
-	assert.Equal(t, "my_dlq", wc.DeadLetterTableName)
-}
+// 字段直读类用例（默认值 / 选项覆写断言）已移至内部测试文件
+// config_internal_test.go（WorkerConfig / ConsumerRetryConfig 字段非导出，
+// 外部测试包无法访问）。本文件只保留经导出 API + 错误文案可验证的用例。
 
 // =============================================================================
 // NewWorkerConfig — 校验失败
@@ -158,6 +88,26 @@ func TestNewWorkerConfig_ValidationErrors(t *testing.T) {
 			wantErr: []string{"BaseRetryDelay must be <= MaxRetryDelay"},
 		},
 		{
+			name:    "zero MaxConsecutiveSendFailures",
+			opts:    []outbox.WorkerOption{outbox.WithMaxConsecutiveSendFailures(0)},
+			wantErr: []string{"MaxConsecutiveSendFailures"},
+		},
+		{
+			name:    "zero DLQFallbackDelay",
+			opts:    []outbox.WorkerOption{outbox.WithDLQFallbackDelay(0)},
+			wantErr: []string{"DLQFallbackDelay"},
+		},
+		{
+			name:    "zero PublishedRetention",
+			opts:    []outbox.WorkerOption{outbox.WithPublishedRetention(0)},
+			wantErr: []string{"PublishedRetention"},
+		},
+		{
+			name:    "zero CleanupBatchSize",
+			opts:    []outbox.WorkerOption{outbox.WithCleanupBatchSize(0)},
+			wantErr: []string{"CleanupBatchSize"},
+		},
+		{
 			name: "multiple invalid fields",
 			opts: []outbox.WorkerOption{
 				outbox.WithKafkaBrokers(),
@@ -200,51 +150,6 @@ func TestNewWorkerConfig_AllInvalid(t *testing.T) {
 		}
 	}
 	assert.GreaterOrEqual(t, found, 3, "multiple missing fields should be reported, got: %s", errMsg)
-}
-
-// =============================================================================
-// NewConsumerRetryConfig — 默认值
-// =============================================================================
-
-func TestNewConsumerRetryConfig_Defaults(t *testing.T) {
-	cc, err := outbox.NewConsumerRetryConfig()
-	require.NoError(t, err)
-
-	assert.Equal(t, 5, cc.MaxAttempts)
-	assert.Equal(t, 1*time.Second, cc.BaseDelay)
-	assert.Equal(t, 30*time.Second, cc.MaxDelay)
-}
-
-// =============================================================================
-// NewConsumerRetryConfig — 部分覆盖
-// =============================================================================
-
-func TestNewConsumerRetryConfig_PartialOverride(t *testing.T) {
-	cc, err := outbox.NewConsumerRetryConfig(
-		outbox.WithRetryMaxAttempts(3),
-	)
-	require.NoError(t, err)
-
-	assert.Equal(t, 3, cc.MaxAttempts)
-	assert.Equal(t, 1*time.Second, cc.BaseDelay)
-	assert.Equal(t, 30*time.Second, cc.MaxDelay)
-}
-
-// =============================================================================
-// NewConsumerRetryConfig — 全量覆盖
-// =============================================================================
-
-func TestNewConsumerRetryConfig_AllOptions(t *testing.T) {
-	cc, err := outbox.NewConsumerRetryConfig(
-		outbox.WithRetryMaxAttempts(10),
-		outbox.WithBaseDelay(2*time.Second),
-		outbox.WithMaxDelay(60*time.Second),
-	)
-	require.NoError(t, err)
-
-	assert.Equal(t, 10, cc.MaxAttempts)
-	assert.Equal(t, 2*time.Second, cc.BaseDelay)
-	assert.Equal(t, 60*time.Second, cc.MaxDelay)
 }
 
 // =============================================================================

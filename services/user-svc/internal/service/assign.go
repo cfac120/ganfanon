@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/locale"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -82,16 +83,16 @@ func (a *Assigner) Assign(ctx context.Context, email, language, salesNo string) 
 func (a *Assigner) resolveSalesID(ctx context.Context, email, salesNo string) (string, error) {
 	u, err := a.store.GetUserByEmployeeNo(ctx, salesNo)
 	if errors.Is(err, model.ErrUserNotFound) {
-		return "", apperr.ErrInvalidParam.WithMessage("销售工号不存在")
+		return "", apperr.ErrInvalidParam.WithMessage("sales employee number does not exist")
 	}
 	if err != nil {
 		return "", fmt.Errorf("assign: get user by employee no: %w", err)
 	}
 	if u.Status != model.UserStatusActive {
-		return "", apperr.ErrInvalidParam.WithMessage("销售账号非启用状态")
+		return "", apperr.ErrInvalidParam.WithMessage("sales account is not active")
 	}
 	if u.Role != model.RoleSales {
-		return "", apperr.ErrInvalidParam.WithMessage("该工号不是销售角色")
+		return "", apperr.ErrInvalidParam.WithMessage("that employee number does not hold a sales role")
 	}
 
 	a.auditAssigned(ctx, email, u.ID)
@@ -146,7 +147,7 @@ func (a *Assigner) autoAssign(ctx context.Context, email, language string) (stri
 func filterByLanguage(users []*model.User, language string) []*model.User {
 	matched := filterExactLanguage(users, language)
 	if len(matched) == 0 {
-		matched = filterExactLanguage(users, model.LanguageEnglish)
+		matched = filterExactLanguage(users, locale.LanguageEnglish)
 	}
 	return matched
 }
@@ -171,9 +172,11 @@ func calculateSalesScore(load, recent int) float64 {
 }
 
 // auditAssigned 内联写 sales_assigned 审计（U11 随 service 内联口径）。
-// 注册路径此时用户尚未落库（分配先于注册事务），user_id 字段承载客户邮箱；
-// resource 指向被分配的销售。不含密码/hash/token 等敏感字段。
+// 注册路径此时用户尚未落库且早于 U4 的 UUID 预生成（分配在注册事务 ③、UUID 在 ④），
+// user_id 承载 Pseudonymize 伪匿名标识（L26）——确定性哈希保住与该客户的关联能力，
+// 原始邮箱不进审计（GC46 / L21）；resource 指向被分配的销售。不含密码/hash/token 等敏感字段。
 func (a *Assigner) auditAssigned(ctx context.Context, email, salesID string) {
-	logger.AuditWithFields(logger.LFromContext(ctx), email, auditActionSalesAssigned,
+	pseudo := logger.Pseudonymize(email)
+	logger.AuditWithFields(logger.LFromContext(ctx), pseudo, auditActionSalesAssigned,
 		"user:"+salesID, "success", zap.String("sales_id", salesID))
 }

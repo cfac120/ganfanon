@@ -1,11 +1,10 @@
-// Package locale 地域词汇的跨服务单一事实源：ISO 3166-1 国家码全集、
-// 项目自定义 9 区域、ISO 639-1 项目语言子集。注册三件套（U2）、OTP 模板
-// 语言、product-svc region_prices（PR4/PR13）、notify-svc 通知本地化共用——
-// 任何服务不得再维护私有副本（词汇漂移应编译期暴露，不应靠 review 人肉对齐）。
+// Package locale 提供地域词汇的跨服务单一事实源：ISO 3166-1 国家码全集、
+// 项目自定义 9 区域、ISO 639-1 语言子集。供注册、OTP 模板语言、区域定价、
+// 通知本地化等共用，任何服务不得再维护私有副本。
 package locale
 
-// countryCodes ISO 3166-1 alpha-2 国家码白名单（全量 249 个官方代码）。
-// 注册（U2）与员工创建（U18）的 country 入参校验共用；前端 CL1 静态渲染同列表。
+// countryCodes ISO 3166-1 alpha-2 国家码白名单（全量 249 个官方代码），
+// 供 country 入参校验与前端静态渲染共用。
 var countryCodes = map[string]struct{}{
 	"AD": {}, "AE": {}, "AF": {}, "AG": {}, "AI": {}, "AL": {}, "AM": {}, "AO": {}, "AQ": {}, "AR": {}, "AS": {}, "AT": {}, "AU": {}, "AW": {}, "AX": {}, "AZ": {},
 	"BA": {}, "BB": {}, "BD": {}, "BE": {}, "BF": {}, "BG": {}, "BH": {}, "BI": {}, "BJ": {}, "BL": {}, "BM": {}, "BN": {}, "BO": {}, "BQ": {}, "BR": {}, "BS": {}, "BT": {}, "BV": {}, "BW": {}, "BY": {}, "BZ": {},

@@ -58,8 +58,14 @@ type AuthService struct {
 	tokenStore store.TokenStore // refresh 条目 / 反查键 / 吊销时间戳（Redis，U24）
 	rdb        *redis.Client    // 自然日输错计数（与 tokenStore 同源 Redis，见 dailyFailLimit）
 	secret     string           // J0：仅构造时从 viper.GetString("jwt.secret") 注入一次，禁止字面量
-	loc        *time.Location   // 业务时区（"次日零点"解锁口径），缺省 time.Local
-	withTx     TxFunc
+	// payloadCipher 是 J13 密文封装的复用装配体：在构造期派生一次 HKDF + AES-GCM，
+	// 之后每次 rotation / 60s 窗口复用只做 nonce + Seal/Open（见 jwtx.PayloadCipher
+	// 注释的实测数据）。派生失败（如空 secret）时为 nil，调用点回落到包级
+	// Encrypt/DecryptRefreshPayload——两者错误语义完全一致，仅差派生开销，
+	// 故不把「空 secret」升级为构造期 panic（那是 M4 中间件的职责，见其装配期 fail-fast）。
+	payloadCipher *jwtx.PayloadCipher
+	loc           *time.Location // 业务时区（"次日零点"解锁口径），缺省 time.Local
+	withTx        TxFunc
 }
 
 // NewAuthService 组装 AuthService。tokenStore 传 store.NewRedisTokenStore 的返回值
@@ -76,6 +82,11 @@ func NewAuthService(store store.Store, tokenStore store.TokenStore, rdb *redis.C
 		secret:     secret,
 		loc:        time.Local,
 		withTx:     withTx,
+	}
+	// J13 密文封装复用装配体：secret 在服务生命周期内固定，故派生只做一次。
+	// 失败不 panic（见 payloadCipher 字段注释），留 nil 由调用点回落到包级函数。
+	if c, err := jwtx.NewPayloadCipher(secret); err == nil {
+		svc.payloadCipher = c
 	}
 	if len(loc) > 0 && loc[0] != nil {
 		svc.loc = loc[0]
@@ -135,30 +146,30 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*Login
 	email = model.NormalizeEmail(email) // 与注册/存储同口径，否则大小写差异会绕过限频键与唯一匹配
 	if s.failLocked(ctx, loginFailKey(email)) {
 		s.auditLoginFailure(ctx, email)
-		return nil, apperr.ErrRateLimitExceeded.WithMessage("密码错误次数已达今日上限，请明日再试")
+		return nil, apperr.ErrRateLimitExceeded.WithMessage("too many incorrect password attempts today, please try again tomorrow")
 	}
 	u, err := s.store.GetUserByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
 			s.recordFail(ctx, loginFailKey(email))
 			s.auditLoginFailure(ctx, email)
-			return nil, apperr.ErrUnauthorized.WithMessage("邮箱或密码错误")
+			return nil, apperr.ErrUnauthorized.WithMessage("incorrect email or password")
 		}
 		return nil, fmt.Errorf("auth: get user by email: %w", err)
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
 		s.recordFail(ctx, loginFailKey(email))
 		s.auditLoginFailure(ctx, email)
-		return nil, apperr.ErrUnauthorized.WithMessage("邮箱或密码错误")
+		return nil, apperr.ErrUnauthorized.WithMessage("incorrect email or password")
 	}
 	// 状态闸门在凭证验证之后：未验密码前不泄漏账号状态（同样为防枚举）
 	if u.Status == model.UserStatusDisabled {
 		s.auditLoginFailure(ctx, email)
-		return nil, apperr.ErrForbidden.WithMessage("账号已禁用")
+		return nil, apperr.ErrForbidden.WithMessage("account is disabled, please contact your administrator")
 	}
 	if u.Status == model.UserStatusPendingReview {
 		s.auditLoginFailure(ctx, email)
-		return nil, apperr.ErrForbidden.WithMessage("供应商账户审核中，请等待管理员审核通过后登录")
+		return nil, apperr.ErrForbidden.WithMessage("supplier account is under review, please wait for admin approval before signing in")
 	}
 
 	role := u.Role // 单角色模型：users.role 列随用户行直接带出，免二次查询
@@ -173,7 +184,7 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*Login
 	if err != nil {
 		logger.LFromContext(ctx).Error("auth: issue refresh token failed",
 			zap.String("user_id", u.ID), zap.Error(err))
-		return nil, apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return nil, apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 
 	// 成功登录清零当日计数（若不清零，昨日/早前失败会累积误锁正常用户）
@@ -188,7 +199,11 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*Login
 
 func (s *AuthService) auditLoginFailure(ctx context.Context, email string) {
 	// 失败审计 WARN 级：不区分邮箱不存在/密码错误/状态拒绝，防审计日志反查账号
-	logger.AuditFailure(logger.LFromContext(ctx), email, auditActionLogin, "user:"+email, "failure")
+	// user_id/resource 传 Pseudonymize 伪匿名标识（L26）：无内部 UUID 可用（邮箱可能
+	// 不存在），确定性哈希保住按账号聚合失败次数（U5 锁定统计）与跨时间关联；
+	// 原始邮箱不进审计（GC46 / L21）。
+	pseudo := logger.Pseudonymize(email)
+	logger.AuditFailure(logger.LFromContext(ctx), pseudo, auditActionLogin, "user:"+pseudo, "failure")
 }
 
 // Refresh 刷新 token（U6 rotation，U24 落地）。不透明 refresh token 只作定位键（J3/J4）：
@@ -207,35 +222,35 @@ func (s *AuthService) auditLoginFailure(ctx context.Context, email string) {
 // （fail-closed，绝不在 Redis 故障期间签发新 token）。
 func (s *AuthService) Refresh(ctx context.Context, oldRefreshToken string) (string, string, error) {
 	if oldRefreshToken == "" {
-		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+		return "", "", apperr.ErrUnauthorized.WithMessage("invalid refresh token")
 	}
 	oldHash := jwtx.HashRefreshToken(oldRefreshToken)
 	userID, ok, err := s.tokenStore.LookupUser(ctx, oldHash)
 	if err != nil {
 		logger.LFromContext(ctx).Error("auth: refresh lookup failed", zap.Error(err))
-		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 	if !ok {
 		// J3：不存在即拒绝（被 RevokeAll 删除 / 从未签发 / 乱串均落此分支）
-		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+		return "", "", apperr.ErrUnauthorized.WithMessage("invalid refresh token")
 	}
 	u, err := s.store.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+			return "", "", apperr.ErrUnauthorized.WithMessage("invalid refresh token")
 		}
 		return "", "", fmt.Errorf("auth: refresh get user: %w", err)
 	}
 	if u.Status != model.UserStatusActive {
 		// 禁用 / 待审核：会话不再可用（401 = 未认证语义，FE8；客户端据此清本地 token）
-		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+		return "", "", apperr.ErrUnauthorized.WithMessage("invalid refresh token")
 	}
 
 	newToken, newCipher, err := s.newRefreshMaterial()
 	if err != nil {
 		logger.LFromContext(ctx).Error("auth: generate refresh token failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 	newHash := jwtx.HashRefreshToken(newToken)
 	now := time.Now()
@@ -243,20 +258,20 @@ func (s *AuthService) Refresh(ctx context.Context, oldRefreshToken string) (stri
 	if err != nil {
 		logger.LFromContext(ctx).Error("auth: rotate refresh token failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 
 	switch res.Outcome {
 	case store.RotateRotated:
 		return s.finishRefresh(ctx, u, newToken)
 	case store.RotateMissing:
-		return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+		return "", "", apperr.ErrUnauthorized.WithMessage("invalid refresh token")
 	case store.RotateUsed:
 		// 复用分支：继续下方窗口判定
 	default:
 		logger.LFromContext(ctx).Error("auth: unexpected rotate outcome",
 			zap.String("user_id", userID), zap.String("outcome", string(res.Outcome)))
-		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 
 	if !res.HasUsedAt {
@@ -295,11 +310,32 @@ func (s *AuthService) newRefreshMaterial() (token, payloadCipher string, err err
 	if err != nil {
 		return "", "", fmt.Errorf("auth: generate refresh token: %w", err)
 	}
-	payloadCipher, err = jwtx.EncryptRefreshPayload(s.secret, token)
+	payloadCipher, err = s.sealRefreshPayload(token)
 	if err != nil {
 		return "", "", fmt.Errorf("auth: seal refresh payload: %w", err)
 	}
 	return token, payloadCipher, nil
+}
+
+// sealRefreshPayload 封装 J13 密文。优先走装配期派生好的 payloadCipher；其不可用
+// （构造期派生失败，如空 secret）时回落到包级函数——两者错误语义相同，仅差
+// HKDF + AEAD 的派生开销。
+func (s *AuthService) sealRefreshPayload(token string) (string, error) {
+	if s.payloadCipher != nil {
+		return s.payloadCipher.Encrypt(token)
+	}
+	return jwtx.EncryptRefreshPayload(s.secret, token)
+}
+
+// decryptRefreshPayload 解开 J13 密文（J9「60s 窗口内返回同一条 token」的前提）。
+// 优先走装配期派生好的 payloadCipher；其不可用（构造期派生失败，如空 secret）时
+// 回落到包级函数——两者错误语义相同，仅差HKDF + AEAD 的派生开销。
+// 明文属凭据材料：**禁止入日志**（GC46），调用方只能原样回传客户端。
+func (s *AuthService) decryptRefreshPayload(ciphertext string) (string, error) {
+	if s.payloadCipher != nil {
+		return s.payloadCipher.Decrypt(ciphertext)
+	}
+	return jwtx.DecryptRefreshPayload(s.secret, ciphertext)
 }
 
 // finishRefresh 为既有活跃条目签发新的 access token 并落成功审计（refresh 值原样回传）。
@@ -332,7 +368,7 @@ func (s *AuthService) activeTokenInChain(ctx context.Context, userID, start stri
 		}
 		switch entry.Status {
 		case store.RefreshStatusActive:
-			token, err := jwtx.DecryptRefreshPayload(s.secret, entry.Payload)
+			token, err := s.decryptRefreshPayload(entry.Payload)
 			if err != nil {
 				logger.LFromContext(ctx).Warn("auth: decrypt active refresh payload failed",
 					zap.String("user_id", userID), zap.Error(err))
@@ -356,7 +392,7 @@ func (s *AuthService) degradedRefresh(ctx context.Context, u *model.User, userID
 	if err := s.tokenStore.Reissue(ctx, userID, oldHash, jwtx.HashRefreshToken(newToken), newCipher, now); err != nil {
 		logger.LFromContext(ctx).Error("auth: reissue refresh token failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 	logger.Audit(logger.LFromContext(ctx), userID, auditActionRefresh, "user:"+userID, "reuse_detected")
 	return s.finishRefresh(ctx, u, newToken)
@@ -371,10 +407,10 @@ func (s *AuthService) handleTokenLeak(ctx context.Context, userID string, res st
 	if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
 		logger.LFromContext(ctx).Error("auth: revoke all after token reuse failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return "", "", apperr.ErrServiceUnavailable.WithMessage("token 服务不可用")
+		return "", "", apperr.ErrServiceUnavailable.WithMessage("token service is unavailable")
 	}
 	logger.Audit(logger.LFromContext(ctx), userID, auditActionRefresh, "user:"+userID, "reuse_detected")
-	return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 无效")
+	return "", "", apperr.ErrUnauthorized.WithMessage("invalid refresh token")
 }
 
 // ChangePassword 改密（U6）：验旧密码 → 先吊销全部 refresh token（fail-closed）→
@@ -384,14 +420,14 @@ func (s *AuthService) handleTokenLeak(ctx context.Context, userID string, res st
 func (s *AuthService) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) error {
 	// 新密码强度/长度先于一切凭证校验：弱/超长输入直接 400，不落失败计数（不是旧密码错误）
 	if !model.ValidPassword(newPassword) {
-		return apperr.ErrInvalidParam.WithMessage("密码强度不足：至少 8 位且含字母与数字")
+		return apperr.ErrInvalidParam.WithMessage("password too weak: at least 8 characters containing letters and digits")
 	}
 	if len(newPassword) > 72 { // bcrypt 截断上限，与注册/员工创建同款显式拒绝（不得静默截断）
-		return apperr.ErrInvalidParam.WithMessage("密码过长（最多 72 字节）")
+		return apperr.ErrInvalidParam.WithMessage("password is too long (72 bytes max)")
 	}
 	if s.failLocked(ctx, pwdFailKey(userID)) {
 		s.auditPasswordFailure(ctx, userID)
-		return apperr.ErrRateLimitExceeded.WithMessage("密码错误次数已达今日上限，请明日再试")
+		return apperr.ErrRateLimitExceeded.WithMessage("too many incorrect password attempts today, please try again tomorrow")
 	}
 	u, err := s.store.GetUserByID(ctx, userID)
 	if err != nil {
@@ -399,26 +435,26 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID, oldPassword, n
 			// 与旧密码错误同口径（凭证视角），不泄漏账号存在性
 			s.recordFail(ctx, pwdFailKey(userID))
 			s.auditPasswordFailure(ctx, userID)
-			return apperr.ErrUnauthorized.WithMessage("旧密码错误")
+			return apperr.ErrUnauthorized.WithMessage("incorrect old password")
 		}
 		return fmt.Errorf("auth: get user by id: %w", err)
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(oldPassword)) != nil {
 		s.recordFail(ctx, pwdFailKey(userID))
 		s.auditPasswordFailure(ctx, userID)
-		return apperr.ErrUnauthorized.WithMessage("旧密码错误")
+		return apperr.ErrUnauthorized.WithMessage("incorrect old password")
 	}
 
 	if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
 		logger.LFromContext(ctx).Error("auth: revoke all before password change failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("会话吊销失败，请稍后重试")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to revoke session, please try again later")
 	}
 
 	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
 		// 防御性兜底：长度已前置拦截，此处仅能是入参异常——客户端错误不得归 5xx
-		return apperr.ErrInvalidParam.WithMessage("密码过长（最多 72 字节）")
+		return apperr.ErrInvalidParam.WithMessage("password is too long (72 bytes max)")
 	}
 	if err := s.withTx(ctx, func(tx *sql.Tx) error {
 		return s.store.UpdatePasswordTx(ctx, tx, userID, string(newHash))
@@ -427,7 +463,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID, oldPassword, n
 		// 但全部会话已失效，重试改密可恢复（注释声明，无需人工介入）
 		logger.LFromContext(ctx).Error("auth: persist new password failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("密码更新失败，请稍后重试")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to update password, please try again later")
 	}
 
 	// 成功改密清零当日输错计数
@@ -446,7 +482,7 @@ func (s *AuthService) Logout(ctx context.Context, userID string) error {
 	if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
 		logger.LFromContext(ctx).Error("auth: logout revoke failed",
 			zap.String("user_id", userID), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("登出失败，请稍后重试")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to log out, please try again later")
 	}
 	logger.Audit(logger.LFromContext(ctx), userID, auditActionLogout, "user:"+userID, "success")
 	return nil

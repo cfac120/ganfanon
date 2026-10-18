@@ -82,6 +82,8 @@ services:
     ssrCookieKey: CHANGE_ME   # GC55 必填（≥32B base64）；部署前经 Secret Manager 覆盖
   order-svc:
     replicaCount: 2
+  user-svc:
+    auditPseudoPepper: CHANGE_ME  # L26 审计伪匿名 pepper（≥32B 随机值）；空则回退 MaskEmail + WARN
   ca-svc:
     masterKey: CHANGE_ME      # GC43 必填（≥32B base64）；部署前经 Secret Manager 覆盖
   payment-svc:

@@ -26,7 +26,7 @@ type sentinelDecl struct {
 //
 // Go 无法在运行时枚举包级变量，而外部测试包 apperr_test 又访问不到 registeredErrors，
 // 手抄清单的断言因此测不到「新哨兵是否漏登记」——漏登记时 HTTPStatus(code) 会静默落进
-// E4 的兜底段（400 / 500），而所有既有测试仍通过。这里用 AST 从源码取权威清单来堵住这个缺口。
+// 兜底段（400 / 500），而所有既有测试仍通过。这里用 AST 从源码取权威清单来堵住这个缺口。
 func parseSentinelDecls(t *testing.T) []sentinelDecl {
 	t.Helper()
 

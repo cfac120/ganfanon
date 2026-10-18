@@ -59,12 +59,12 @@ func (s *SupplierService) requireSupplier(ctx context.Context, supplierID string
 	u, err := s.store.GetUserByID(ctx, supplierID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return nil, apperr.ErrNotFound.WithMessage("供应商不存在")
+			return nil, apperr.ErrNotFound.WithMessage("supplier does not exist")
 		}
 		return nil, fmt.Errorf("supplier: get supplier: %w", err)
 	}
 	if u.Role != model.RoleSupplier {
-		return nil, apperr.ErrNotFound.WithMessage("供应商不存在")
+		return nil, apperr.ErrNotFound.WithMessage("supplier does not exist")
 	}
 	return u, nil
 }
@@ -78,10 +78,10 @@ func (s *SupplierService) UpsertTag(ctx context.Context, supplierID, category st
 
 	var ok bool
 	if category, ok = validCategory(category); !ok {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效品类，须为固定 5 种材质之一")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid category, must be one of the 5 fixed materials")
 	}
 	if !model.ValidQualityStandard(qualityStandard) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的质量等级")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid quality standard")
 	}
 	if _, err := s.requireSupplier(ctx, supplierID); err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func (s *SupplierService) UpsertTag(ctx context.Context, supplierID, category st
 	}); err != nil {
 		l.Error("supplier: upsert tag failed",
 			zap.String("supplier_id", supplierID), zap.String("category", category), zap.Error(err))
-		return nil, apperr.ErrServiceUnavailable.WithMessage("标签更新失败,请稍后再试")
+		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to update tags, please try again later")
 	}
 
 	action := auditActionTagUpdate
@@ -131,7 +131,7 @@ func (s *SupplierService) DeleteTag(ctx context.Context, supplierID, category, o
 
 	var ok bool
 	if category, ok = validCategory(category); !ok {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效品类，须为固定 5 种材质之一")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid category, must be one of the 5 fixed materials")
 	}
 	if _, err := s.requireSupplier(ctx, supplierID); err != nil {
 		return nil, err
@@ -150,7 +150,7 @@ func (s *SupplierService) DeleteTag(ctx context.Context, supplierID, category, o
 	}); err != nil {
 		l.Error("supplier: delete tag failed",
 			zap.String("supplier_id", supplierID), zap.String("category", category), zap.Error(err))
-		return nil, apperr.ErrServiceUnavailable.WithMessage("标签删除失败,请稍后再试")
+		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to delete tag, please try again later")
 	}
 
 	logger.AuditWithFields(l, operatorID, auditActionTagDelete, "supplier:"+supplierID, "success",
@@ -220,7 +220,7 @@ func (s *SupplierService) GetSupplier(ctx context.Context, supplierID string) (*
 	row, err := s.store.GetSupplierByID(ctx, supplierID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return nil, apperr.ErrNotFound.WithMessage("供应商不存在")
+			return nil, apperr.ErrNotFound.WithMessage("supplier does not exist")
 		}
 		return nil, fmt.Errorf("supplier: get supplier: %w", err)
 	}
@@ -262,10 +262,10 @@ func (s *SupplierService) Review(ctx context.Context, supplierID, action, reason
 	l := logger.LFromContext(ctx)
 
 	if action != reviewActionApprove && action != reviewActionReject {
-		return apperr.ErrInvalidParam.WithMessage("无效的审核动作")
+		return apperr.ErrInvalidParam.WithMessage("invalid review action")
 	}
 	if action == reviewActionReject && strings.TrimSpace(reason) == "" {
-		return apperr.ErrInvalidParam.WithMessage("拒绝必须填写原因")
+		return apperr.ErrInvalidParam.WithMessage("a reason is required when rejecting")
 	}
 
 	u, err := s.requireSupplier(ctx, supplierID)
@@ -273,7 +273,7 @@ func (s *SupplierService) Review(ctx context.Context, supplierID, action, reason
 		return err
 	}
 	if u.Status != model.UserStatusPendingReview {
-		return apperr.ErrFailedPrecondition.WithMessage("仅待审核供应商可审核")
+		return apperr.ErrFailedPrecondition.WithMessage("only suppliers pending review can be reviewed")
 	}
 
 	status, result := model.UserStatusActive, reviewResultApproved
@@ -292,11 +292,11 @@ func (s *SupplierService) Review(ctx context.Context, supplierID, action, reason
 		return appendSupplierReviewCompleted(ctx, tx, supplierID, result, u.ID)
 	}); err != nil {
 		if errors.Is(err, errSupplierNotPending) {
-			return apperr.ErrFailedPrecondition.WithMessage("仅待审核供应商可审核")
+			return apperr.ErrFailedPrecondition.WithMessage("only suppliers pending review can be reviewed")
 		}
 		l.Error("supplier: review failed",
 			zap.String("supplier_id", supplierID), zap.String("action", action), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("审核失败,请稍后再试")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to review supplier, please try again later")
 	}
 
 	auditAction, field := auditActionSupplierApproved, operatorID

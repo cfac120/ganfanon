@@ -1,7 +1,8 @@
 // payment.proto — payment-svc gRPC 服务定义
 //
 // payment-svc 是模拟支付服务（90%成功/10%失败），纯 gRPC。
-// 仅供 order-svc 调用，客户端不直接访问。支持幂等键去重、退款、超时后查询。
+// 入站仅接受 order-svc 与 gateway 两个调用方（§二 2.5 白名单；业务编排在 order-svc，
+// gateway 仅调 GetPaymentStats），客户端不直接访问。
 
 syntax = "proto3";
 
@@ -11,6 +12,7 @@ option go_package = "github.com/cfac120/ganfanon/proto/gen/go/payment/v1;payment
 
 import "common/v1/common.proto";
 import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
 
 // PaymentType — 支付类型
 enum PaymentType {
@@ -27,102 +29,226 @@ enum PaymentMethod {
   PAYMENT_METHOD_T_T = 3;    // 电汇 T/T（外贸常用）
 }
 
-// TransactionStatus — 交易状态
-// REFUNDED 不在 Stats 统计中——退款是独立交易，不是原支付的状态变更
+// TransactionStatus — 支付单状态（5 态，PAY16；值号与 transactions.status 五态一一对应）
+//   INIT（已受理待付款，未过 expire_at，非终态）
+//   SUCCESS（付款成功、已落 trade_no；可经 Refund → REFUNDED，非绝对终态）
+//   FAILED（模拟扣款失败，非终态；出边仅 → SUCCESS，可对同一 payment_no 重试扣款）
+//   CLOSED（过期或主动关单，终态）
+//   REFUNDED（已退款，终态；合法来源态仅 SUCCESS）
+// IN_PROGRESS 为非持久派生值，不落库（PAY11 ⑤ / PAY16）
 enum TransactionStatus {
   TRANSACTION_STATUS_UNSPECIFIED = 0;
-  TRANSACTION_STATUS_SUCCESS = 1;
-  TRANSACTION_STATUS_FAILED = 2;
-  TRANSACTION_STATUS_REFUNDED = 3;
+  TRANSACTION_STATUS_INIT = 1;
+  TRANSACTION_STATUS_SUCCESS = 2;
+  TRANSACTION_STATUS_FAILED = 3;
+  TRANSACTION_STATUS_CLOSED = 4;
+  TRANSACTION_STATUS_REFUNDED = 5;
+  // 非持久：仅由 QueryPayment 在 pay:idem:{biz_no}:CONFIRM 占位为 PENDING（有 ConfirmPay 在飞）时返回（PAY11 ⑤），
+  // 不落 transactions.status、不参与 PAY5 的终态判定（终态仅 SUCCESS / CLOSED / REFUNDED）
+  TRANSACTION_STATUS_IN_PROGRESS = 6;
 }
 
-// PayRequest — 支付请求（非幂等写，不重试，超时 5s）
-message PayRequest {
-  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 幂等键（Redis pay:idem:{key} TTL 24h）
-  string order_id = 2 [(buf.validate.field).string.min_len = 1];
-  common.v1.Money amount = 3 [(buf.validate.field).required = true];
-  PaymentType payment_type = 4 [(buf.validate.field).enum.defined_only = true];
-  PaymentMethod payment_method = 5 [(buf.validate.field).enum.defined_only = true];
+// CreatePaymentRequest — 创建支付单（模拟支付宝 alipay.trade.page.pay，PAY2）
+// 非幂等写、永不盲重试；默认超时 3s，本条属客户操作路径，由 order-svc 以 TimeoutInterceptor(5s) 构造
+// （§一 弹性表 G1）——不得经 ctx 运行期覆盖（G2 的 min 语义会把更长的运行期 deadline 缩回 3s）
+// 权威幂等判据 = transactions.biz_no UNIQUE（PAY1 / PAY5 ②）；Redis 仅加速：
+// pay:idem:{biz_no}:CREATE 先 SETNX … PENDING EX 60 占位，仅终态 SUCCESS / CLOSED / REFUNDED 写缓存 TTL 24h，
+// FAILED 为非终态不写缓存（PAY5 ① ④ / GC17 附表 A）——禁止「只写 Redis 且在处理之后才写」
+message CreatePaymentRequest {
+  string biz_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 64}];  // 幂等键 = {order_id}-{payment_type}-{seq}（order-svc 生成，PAY1 / PAY17）
+  string order_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 36}];
+  common.v1.Money amount = 3 [(buf.validate.field).required = true];  // 金额 + currency_code（单币种 USD，PAY18 / GC26）
+  PaymentType payment_type = 4 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];   // 不接受 UNSPECIFIED（PAY3，DB NOT NULL 无默认）
+  PaymentMethod payment_method = 5 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];  // 展示字段（PAY4，DB NOT NULL 无默认；CR4 由 order-svc 填固定默认 ALIPAY）
+
+  // 不传（0）= 服务端按 30 分钟归一（PAY2 默认 30）；注解不下界，避免把合法缺省误拒为 InvalidArgument
+  uint32 timeout_minutes = 6;
+
+  // 支付单序号（= `biz_no` 尾段，由 order-svc 递增并写入 `biz_no`，PAY17 / O1 台账）。
+  // 独立入参而不从 `biz_no` 解析：PAY1 要求 `transactions.seq` 独立成列且**禁止靠字符串解析
+  // `biz_no`**，payment-svc 需据此落 seq 列并做 PAY17 的准入校验（seq = 同 (order_id,
+  // payment_type) 最大 seq + 1，不连续 → InvalidArgument）。
+  // 只下 gte: 1、**不加 lte: 5**：PAY17 的「累计上限 5 张」要求返回 FailedPrecondition +
+  // `payment_reopen_exhausted_total`，注解会把它抢成 InvalidArgument，故上限判定留服务层。
+  uint32 seq = 7 [(buf.validate.field).uint32.gte = 1];
 }
 
-// PayResponse — 支付响应
-message PayResponse {
-  string transaction_id = 1;
-  TransactionStatus status = 2;
-  string message = 3;  // 模拟支付结果描述（如 "Payment simulated successfully"）
+// CreatePaymentResponse — 创建支付单响应（PAY2 出参 {payment_no, pay_token, expire_at,
+// status=INIT, reopen_rejected}）；同步返回只表示「支付单已受理」，不代表已付款
+message CreatePaymentResponse {
+  // 原 `message` 字段已退役（§3.9 P3 双留）：错误与说明语义一律走 grpc/status（P3「不含
+  // Error 消息」），对外文案的契约登记处是 E10（REST / apperr 层）；重开被拒改由下方
+  // 结构化的 reopen_rejected 承载（PAY17），不靠自由文本判定
+  reserved 5;
+  reserved "message";
+
+  string payment_no = 1;  // 对外支付单号（收银台展示与 REST 路径 /api/v1/payments/{payment_no}，PAY1 / OR19）
+  string pay_token = 2;   // HMAC-SHA256(payment_no|amount|expire_at)，不落库、禁入日志（PAY2 / GC46）
+  google.protobuf.Timestamp expire_at = 3;  // 取库内回读值（PAY2）；UTC 绝对时间、毫秒精度（GC56）；惰性关单与验签判据（PAY1 / PAY11 ③）
+  TransactionStatus status = 4;            // 受理即 INIT（PAY2 / PAY16 非终态）
+
+  // PAY17 重开准入被拒的结构化标识：既有单为 INIT（未过期）或 SUCCESS 时**不新建**、
+  // 返回该原单（上方四字段为原单取值）并置本字段 true，order-svc 据此纠正本地台账
+  // （O1 的 seq / payment_no），不得靠解析文本判定；false = 本次新建受理。
+  bool reopen_rejected = 6;
 }
 
-// RefundRequest — 退款请求（非幂等写，不重试）
-// 幂等键由调用方（order-svc）按 {order_id}-{payment_type}-REFUND 格式生成（PAY8），
-// payment-svc 以该键做幂等去重（Redis pay:idem:{key} TTL 24h）
+// ConfirmPayRequest — 支付确认（模拟用户在第三方收银台点击付款，PAY6）
+// 非幂等写、永不盲重试；默认超时 3s，属客户操作路径由 order-svc 以 TimeoutInterceptor(5s) 构造（§一 弹性表 G1）
+message ConfirmPayRequest {
+  string payment_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 32}];
+  string pay_token = 2 [(buf.validate.field).string.min_len = 1];  // 必须校验：重算 HMAC 并比对未过期（PAY6，防绕过收银台直调）
+}
+
+// ConfirmPayResponse — 支付确认响应（PAY6）
+message ConfirmPayResponse {
+  // 原 `message` 字段已退役（§3.9 P3 双留）：错误语义走 grpc/status，对外文案登记处为 E10
+  reserved 4;
+  reserved "message";
+
+  string payment_no = 1;
+  TransactionStatus status = 2;  // 成功 SUCCESS；失败 FAILED（非终态，可对同一 payment_no 重试扣款，PAY6 / PAY16）
+  string trade_no = 3;           // 付款成功时生成的模拟第三方交易号（PAY1 / PAY6）
+}
+
+// ClosePaymentRequest — 关单（模拟 alipay.trade.close，PAY12）
+message ClosePaymentRequest {
+  string payment_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 32}];
+}
+
+// ClosePaymentResponse — 关单响应（PAY12：CAS 仅匹配 INIT，affected=0 走回读分支）
+message ClosePaymentResponse {
+  // 原 `message` 字段已退役（§3.9 P3 双留）：错误语义走 grpc/status，对外文案登记处为 E10
+  reserved 2;
+  reserved "message";
+
+  // 本字段取值**仅** CLOSED（CAS 命中，或回读到 CLOSED 视为幂等成功）/ FAILED / REFUNDED
+  // （回读分支返回当前状态；PAY16：对 FAILED 单关单为 no-op，取消编排照常继续）。
+  // **回读到 SUCCESS 时不返回正常响应**：按 PAY12 返回 FailedPrecondition（禁止覆盖 SUCCESS），
+  // 调用方（OR7）据此转 Refund——不得等 status=SUCCESS 的正常响应，否则已付款单会被置
+  // orders.status='CANCELLED' 而钱未退。
+  TransactionStatus status = 1;
+}
+
+// RefundRequest — 退款请求（模拟 alipay.trade.refund，PAY7）
+// 幂等判据 = refunds.refund_no UNIQUE（PAY8）——禁止用 {order_id}-{payment_type}-REFUND 拼接键；
+// 取消类退款一律取确定性 refund_no = {biz_no}-REFUND-CANCEL（PAY7，两条取消路径共用，防绕过 UNIQUE 双重退款）
+// Redis pay:idem:{biz_no}:REFUND 仅加速：SETNX … PENDING EX 60 占位，终态 TTL 24h（PAY5 ④ / GC17 附表 A）；
+// refunds 表无 status 列——行存在即退款已落库（终态，PAY1）
 message RefundRequest {
-  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 见上方格式约定
-  string original_transaction_id = 2 [(buf.validate.field).string.min_len = 1];  // 原交易 ID
-  string order_id = 3 [(buf.validate.field).string.min_len = 1];
-  common.v1.Money amount = 4 [(buf.validate.field).required = true];
+  // refund_no 与 biz_no 的派生关系是 PAY7 的**可执行契约**（不只写在注释里）：两条取消路径
+  // 共用确定性 refund_no，若允许二者不匹配，PAY7 的第二道防线（按 biz_no 查 refunds）即失效
+  // → 双重退款；同时该约束把「refund_no = biz_no + ≥8 字符后缀」的长度耦合前移到入口，
+  // 避免两字段各 ≤64 却组合超出 refunds.refund_no VARCHAR(64) 而穿透到 DB（500 而非 400）。
+  option (buf.validate.message).cel = {
+    id: "refund.refund_no_derived_from_biz_no"
+    message: "refund_no 必须为 {biz_no}-REFUND-{seq}，取消类为 {biz_no}-REFUND-CANCEL（PAY7）"
+    expression: "this.refund_no.startsWith(this.biz_no + '-REFUND-')"
+  };
+
+  string refund_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 64}];  // = {biz_no}-REFUND-{seq}；取消类 {biz_no}-REFUND-CANCEL（PAY7）
+  string biz_no = 2 [(buf.validate.field).string = {min_len: 1, max_len: 64}];      // 第二道防线：退款前按 biz_no 查 refunds，命中即跳过（PAY7）
+
+  // 取值 = refund_no；仅审计与对账留存、**非幂等判据**（PAY1，权威判据为 refunds.refund_no UNIQUE）。
+  // DB 列可空（PAY1 `idempotency_key VARCHAR(64) NULL`），故只上 max_len、不下 min_len——
+  // 缺省时服务端按「取值 = refund_no」回填审计，不因缺省被拒（与 timeout_minutes 的缺省口径同理）。
+  string idempotency_key = 3 [(buf.validate.field).string.max_len = 64];
+  string reason = 4 [(buf.validate.field).string.max_len = 512];
+
+  // 可选（optional 显式 presence）：未设置 = 按原支付单 SUCCESS 金额全额退（PAY9 MVP 不支持部分退款）。
+  // **传入值不作退款金额来源**：权威来源一律为被调方原单的 SUCCESS 金额（PAY7），调用方不得
+  // 自定义退款金额；传入值与原单金额不一致 → InvalidArgument（PAY7 登记口径），不得据其执行部分退款。
+  optional common.v1.Money amount = 5;
 }
 
-// RefundResponse — 退款响应
+// RefundResponse — 退款响应（同步返回，PAY7 / PAY19 ①：不模拟异步退款与退款查单）
 message RefundResponse {
-  string refund_transaction_id = 1;
-  TransactionStatus status = 2;
+  string refund_no = 1;            // = 请求入参 refund_no（取消类为 {biz_no}-REFUND-CANCEL，PAY7）
+  TransactionStatus status = 2;    // 成功 = 原支付置 REFUNDED（PAY8）；源态非 SUCCESS → FailedPrecondition，不写 refunds、不改原状态（PAY16）
 }
 
-// QueryPaymentRequest — 超时后幂等查询支付结果
+// QueryPaymentRequest — 超时后幂等查询支付结果 / 收银台轮询 / 惰性关单（PAY11）
+// 只读，可重试 2 次、超时 3s（§一 弹性表 payment-svc 行）
+// 查询键二选一（PAY11：恰传其一；同传以 payment_no 为准；都不传 → InvalidArgument）
 message QueryPaymentRequest {
-  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];  // 用原幂等键查询（区分“超时但已成功”与“超时且未成功”）
+  option (buf.validate.message).cel = {
+    id: "querypayment.query_key_required"
+    message: "biz_no 与 payment_no 至少传一个（PAY11 入参契约）"
+    expression: "has(this.biz_no) || has(this.payment_no)"
+  };
+
+  // 按 biz_no 查：order-svc 查单兜底推进的数据源（OR4）+ pay:idem:{biz_no}:CONFIRM 在飞判定（PAY11 ⑤）
+  optional string biz_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 64}];
+  // 按 payment_no 查：前端收银台 / 订单页轮询拿终态（PAY11 ②）+ 惰性关单 NOW() > expire_at 且仍 INIT → CLOSED（PAY11 ③）
+  optional string payment_no = 2 [(buf.validate.field).string = {min_len: 1, max_len: 32}];
 }
 
-// QueryPaymentResponse — 支付查询响应
+// QueryPaymentResponse — 支付查询响应（PAY11；**字段清单以 OR19 为准**）
+// OR19 / §9.3 的收银台取数端点 GET /api/v1/payments/{payment_no} 以本响应为**唯一数据来源**
+// （gateway 无 DB 却要渲染金额与倒计时），而 O1 台账无 pay_token / expire_at / amount 列，
+// 故除状态外必须回金额 / 过期时刻 / pay_token / order_id，不得要求调用方自行派生
 message QueryPaymentResponse {
-  string transaction_id = 1;
-  TransactionStatus status = 2;
-}
+  string payment_no = 1;  // 外部支付单号（与查询键一致，便于调用方与本地台账 order_payments 对账，O1）
+  TransactionStatus status = 2;  // INIT / SUCCESS / FAILED / CLOSED / REFUNDED；处理中占位命中 → IN_PROGRESS（非持久派生值，PAY11 ⑤ / PAY16）
 
-// QueryRefundRequest — 超时后幂等查询退款结果
-message QueryRefundRequest {
-  string idempotency_key = 1 [(buf.validate.field).string.min_len = 1];
-}
-
-// QueryRefundResponse — 退款查询响应
-message QueryRefundResponse {
-  string refund_transaction_id = 1;  // 退款交易 ID（与原支付 transaction_id 区分）
-  TransactionStatus status = 2;
+  // 原支付单金额与币种（OR19）；无「空金额」语义，一律回填原单落库值（GC26 / PAY18）
+  common.v1.Money amount = 3;
+  // 支付单过期时刻（OR19 的收银台倒计时数据源）：取库内回读值，UTC 绝对时间、毫秒精度（PAY2 / GC56）
+  google.protobuf.Timestamp expire_at = 4;
+  // 收银台确认付款所需令牌（OR19：由服务端下发、客户端不得自行构造；
+  // POST /api/v1/cashier/{payment_no}/confirm 原样回传供 PAY6 验签）。**pay_token 不落库**（PAY2），
+  // 故查询路径按 PAY2 的「库内回读值」口径以 PAYMENT_HMAC_KEY 重算 HMAC-SHA256 后下发；
+  // 属 GC46 禁入日志字段，且承载它的 REST 端点响应头须 Cache-Control: no-store（PAY11 ③ / §9.3）
+  string pay_token = 5;
+  // 所属订单 ID（OR19：收银台超时后重开支付单 POST /api/v1/orders/{id}/payments 所需，CL34）
+  string order_id = 6;
 }
 
 // GetPaymentStatsRequest — Dashboard 统计请求
 // time_range 可选，空 = 全量统计
 message GetPaymentStatsRequest {
   common.v1.TimeRange time_range = 1;
+  // top_n 预留，MVP 各维度均为标量暂不生效（common.v1.StatsOptions，0 = 不限；PAY15）
+  common.v1.StatsOptions options = 2;
 }
 
-// GetPaymentStatsResponse — Dashboard 统计响应
+// GetPaymentStatsResponse — Dashboard 统计响应（PAY15：支付金额 / 成功率 / 退款金额 / 数量）
 //
 // 语义说明：
-//   total_transactions / total_amount / success_count / failed_count 仅统计 Pay() 调用
-//   total_amount 为成功支付的 Gross 金额（非 Net）
-//   refunded_count / refunded_amount 为独立的退款维度（从 Refund() 统计）
-//   TransactionStatus.REFUNDED 不在 Stats 统计中
+//   total_transactions / total_amount / success_count / failed_count 仅统计 CreatePayment 受理的支付单，
+//   原支付 status='REFUNDED' 的行不计入其内；total_amount 为成功支付 Gross 金额（非 Net）
+//   refunded_count / refunded_amount 为独立退款维度，按 refunds 表行存在计数
+//   （该表无 status 列、行存在即终态，PAY1 / PAY7）
+//   success_rate 由**服务端算好下发**（= success_count / total_transactions，total_transactions=0 时为 0），
+//   与 sourcing 的比率类指标同款 double 口径（GC26「比率类字段不受本条约束、可用 double」），调用方不再自行派生
+//   请求侧 options.top_n 预留不生效（MVP 各维度均为标量，PAY15）
+//   **两个 Money 字段的零值口径（PAY15 登记）：无数据时一律返回 amount="0" + currency_code="USD"，
+//   不得返回 nil**——common.v1.Money 的 amount 有 min_len: 1、currency_code 为 in: ["USD"]，空 Money
+//   不是合法值；统一回 "0" 可免 gateway 与前端三端各写一遍 nil 兜底
 message GetPaymentStatsResponse {
   int64 total_transactions = 1;      // 支付交易总数
-  common.v1.Money total_amount = 2;  // 成功支付总金额（Gross）
+  common.v1.Money total_amount = 2;  // 成功支付总金额（Gross）；无数据时 amount="0" + USD
   int64 success_count = 3;           // 成功支付笔数
   int64 failed_count = 4;            // 失败支付笔数
   int64 refunded_count = 5;          // 退款笔数
-  common.v1.Money refunded_amount = 6; // 退款总金额
+  common.v1.Money refunded_amount = 6; // 退款总金额；无数据时 amount="0" + USD
+  double success_rate = 7;           // 成功率 0.0~1.0（服务端算好下发；分母为 0 时取 0，GC26 比率类可用 double）
 }
 
-// PaymentService — 模拟支付服务
+// PaymentService — 模拟支付服务（被调方白名单 [order-svc, gateway]，§二 2.5 / PAY10）
 service PaymentService {
-  // 支付（非幂等写，不重试，超时 5s）
-  rpc Pay(PayRequest) returns (PayResponse);
-  // 退款（非幂等写，不重试）
+  // 创建支付单（非幂等写，永不盲重试；默认超时 3s，客户操作路径由 order-svc 以 TimeoutInterceptor(5s) 构造，§一 弹性表 G1）
+  rpc CreatePayment(CreatePaymentRequest) returns (CreatePaymentResponse);
+  // 退款（非幂等写，永不盲重试；超时 3s；同步返回结果，不设退款查单，PAY19 ①）
   rpc Refund(RefundRequest) returns (RefundResponse);
-  // 查询支付结果（只读，可重试 2 次）
+  // 支付确认（非幂等写，永不盲重试；同 CreatePayment 的 5s 口径；pay_token 必须校验，PAY6）
+  rpc ConfirmPay(ConfirmPayRequest) returns (ConfirmPayResponse);
+  // 关单（CAS，非幂等写；超时 3s；在飞判定 pay:idem:{biz_no}:CONFIRM 为 PENDING 时 Aborted，PAY12）
+  rpc ClosePayment(ClosePaymentRequest) returns (ClosePaymentResponse);
+  // 查询支付结果（只读，可重试 2 次，超时 3s；超时后幂等查询的唯一裁决通道，§一 弹性表）
   rpc QueryPayment(QueryPaymentRequest) returns (QueryPaymentResponse);
-  // 查询退款结果（只读，可重试 2 次）
-  rpc QueryRefund(QueryRefundRequest) returns (QueryRefundResponse);
-  // Dashboard 聚合统计（只读）
+  // Dashboard 聚合统计（只读；调用方 gateway 可重试 2 次 / 超时 3s / 各服务独立实例，§一 弹性表 Get*Stats 行、GW6 / GW8；
+  // 终端用户身份走 metadata 透传、须验签并 RequireRole，不得入消息字段，GC50）
   rpc GetPaymentStats(GetPaymentStatsRequest) returns (GetPaymentStatsResponse);
 }
 

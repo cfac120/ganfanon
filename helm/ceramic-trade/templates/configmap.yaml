@@ -18,8 +18,9 @@ data:
   MYSQL_PORT: "{{ .Values.global.mysql.port }}"      # 默认 3306
   # Redis 连接 — GC43 附表规范名单值 REDIS_ADDR（禁 REDIS_HOST / REDIS_PORT 别名）；密码在 Secret
   REDIS_ADDR: "{{ tpl .Values.global.redis.host . }}:{{ .Values.global.redis.port }}"
-  # Kafka broker 列表（生产多 broker 写逗号分隔：kafka-0:9092,kafka-1:9092）
-  KAFKA_BROKERS: {{ tpl .Values.global.kafka.brokers . | quote }}
+  # Kafka（KAFKA_BROKERS / KAFKA_TOPIC_*）不在本共享 configmap：本 configmap 经 envFrom
+  # 注入全部 8 服务，而 ca-svc / gateway 不接 Kafka（CT9 / GC43）——含 Kafka 键即构成
+  # 「注入而不消费」（C11）。Kafka 键由 deployments.yaml 按 services.<name>.kafka 逐服务注入。
   # MongoDB — 仅 notify-svc 使用；连接串 MONGO_URI 含凭证，放在 Secret（GC43 附表 213 唯一入口）
   # S3/RustFS 端点 — 媒体上传（产品图/评价图/质检报告/合同）
   S3_ENDPOINT: {{ tpl .Values.global.rustfs.endpoint . | quote }} # host:port 格式（SDK 出站）
@@ -70,10 +71,8 @@ data:
   {{- range $role, $rps := .Values.global.config.ratelimitRoleRps }}
   RATELIMIT_ROLE_RPS_{{ $role | upper }}: "{{ $rps }}"
   {{- end }}
-  # Kafka topic 名（GC19；须与 scripts/init-kafka-topics.sh 同步，INF4）
-  {{- range $topic, $name := .Values.global.config.kafkaTopics }}
-  KAFKA_TOPIC_{{ $topic | upper }}: "{{ $name }}"
-  {{- end }}
+  # Kafka topic 名（KAFKA_TOPIC_*）随 KAFKA_BROKERS 一并由 deployments.yaml 逐服务注入
+  #（GC19 / CT9；topic 名取值仍须与 scripts/init-kafka-topics.sh 同步，INF4）
   # notify-svc / product-svc
   WS_MAX_CONNECTIONS: "{{ .Values.global.config.wsMaxConnections }}"
   DEFAULT_REGION_ID: "{{ .Values.global.config.defaultRegionId }}"

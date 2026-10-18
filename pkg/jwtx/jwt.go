@@ -1,9 +1,12 @@
-// Package jwtx 提供 JWT access token 的生成、验证与认证中间件（J1 / J2 / J6 / J12），
-// 以及 refresh token 的算法原语——不透明串生成 / SHA-256 哈希 / AES-GCM 密文封装
-// （J3 / J4 / J13，见 refresh.go）。
+// Package jwtx 提供 JWT access token 的生成与验证、
+// refresh token 的算法原语——不透明串生成 / SHA-256 哈希 / AES-GCM 密文封装
+// （见 refresh.go），以及 6 角色常量（见 roles.go）。
 //
-// refresh token **不是 JWT**：rotation 状态机、复用判定与 `RevokeAll` 编排属 user-svc
-// U24（GC36 与 §3.5「API 归属」），本包不导出 rotation 编排 API。
+// **身份中间件不在本包**：JWTAuth / JWTAuthWithRevocation 实现落在 pkg/middleware，
+// 本包只提供它们背后的验签面。
+//
+// refresh token **不是 JWT**：rotation 状态机、复用判定与 `RevokeAll` 编排属 user-svc，
+// 本包不导出 rotation 编排 API。
 package jwtx
 
 import (
@@ -18,25 +21,24 @@ import (
 const (
 	tokenTypeAccess = "access"
 
-	// tokenIssuer / tokenAudience 为 J12 固定的签发方与受众标识，验签侧逐项校验
+	// tokenIssuer / tokenAudience 为固定的签发方与受众标识，验签侧逐项校验
 	// （不校验则同一对称密钥签出的任何 JWT 都会被认作有效访问凭证）。
 	tokenIssuer   = "ceramic-trade"
 	tokenAudience = "ceramic-trade-web"
 
-	// kid 头值（J12 双密钥轮换）：当前密钥 k1 / 前驱密钥 k0。签发只用当前密钥，
+	// kid 头值（双密钥轮换）：当前密钥 k1 / 前驱密钥 k0。签发只用当前密钥，
 	// 正常链路只产 k1；k0 供显式标注「该 token 由前驱密钥签发」时使用。
 	kidCurrent = "k1"
 	kidPrev    = "k0"
 
-	// accessTokenTTL = 15min（J1 / J12）。refresh token 的 7d 寿命（J3）由
-	// user-svc U24 的 Redis TTL 承载，不属本包。
+	// accessTokenTTL = 15min。refresh token 的 7d 寿命由
+	// user-svc 的 Redis TTL 承载，不属本包。
 	accessTokenTTL = 15 * time.Minute
 )
 
-// CustomClaims 扩展 [jwt.RegisteredClaims]，携带 J12 要求的角色、区域与 token 类型。
-// 用户标识落在注册声明 `sub`（J12，不设第二载体）；claims 全集为 J12 固定的 8 项，
-// **不签发 `jti` / `nbf`**（SP3 同口径）。
-// 调用方通过 [ValidateAccessToken] 获取解析后的 claims。
+// CustomClaims 扩展 [jwt.RegisteredClaims]，携带角色、区域与 token 类型。
+// 用户标识落在注册声明 `sub`（不设第二载体）；claims 全集固定为 8 项，
+// **不签发 `jti` / `nbf`**。调用方通过 [ValidateAccessToken] 获取解析后的 claims。
 type CustomClaims struct {
 	jwt.RegisteredClaims
 	Role      string `json:"role"`
@@ -51,10 +53,10 @@ var (
 	// ErrEmptySubject 在签发时 userID 为空时返回——空 user_id 的"登录态"会让
 	// self 组端点拿到匿名身份，签发侧一律拒绝（调用方映射 500/400，不得签出）。
 	ErrEmptySubject = errors.New("token subject (user_id) must not be empty")
-	// ErrInvalidRole 在签发时 role 不在 6 角色白名单内时返回（J12 role claim 词汇
+	// ErrInvalidRole 在签发时 role 不在 6 角色白名单内时返回（role claim 词汇
 	// 以 [ValidRole] 为唯一校验，禁止散落自定义角色串）。
 	ErrInvalidRole = errors.New("token role is not a valid role")
-	// ErrInvalidRegion 在签发时 regionID 不在 1–9 区域范围内时返回（J12 的 `region_id`
+	// ErrInvalidRegion 在签发时 regionID 不在 1–9 区域范围内时返回（`region_id`
 	// 为用户所属区域；值域唯一判据 = pkg/locale.ValidRegionID）。
 	ErrInvalidRegion = errors.New("token region_id is not a valid region")
 	// ErrTokenExpired 在 token 已过期时返回，等价于 [jwt.ErrTokenExpired]。
@@ -64,17 +66,17 @@ var (
 	// ErrTokenMalformed 在 token 格式不正确时返回，等价于 [jwt.ErrTokenMalformed]。
 	ErrTokenMalformed = jwt.ErrTokenMalformed
 	// ErrTokenTypeMismatch 在 `token_type` 非 access 时返回（refresh token 已不是 JWT，
-	// J3；此检查防持有共享密钥的一方签出 token_type 非 access 的 token 混入访问态）。
+	// 此检查防持有共享密钥的一方签出 token_type 非 access 的 token 混入访问态）。
 	ErrTokenTypeMismatch = errors.New("token type mismatch")
 )
 
-// GenerateAccessToken 生成有效期 15 分钟的 HS256 access token（J1 / J12）。
-// claims 集为 J12 固定的 8 项：`sub`(userID) / `role` / `region_id` / `token_type` /
-// `iat` / `exp` / `iss` / `aud`（**不签发 `jti` / `nbf`**）；regionID 为 J12 要求的
-// 用户所属区域（浏览态计价的区域来源，PR4 / PR9）。
+// GenerateAccessToken 生成有效期 15 分钟的 HS256 access token。
+// claims 集固定为 8 项：`sub`(userID) / `role` / `region_id` / `token_type` /
+// `iat` / `exp` / `iss` / `aud`（**不签发 `jti` / `nbf`**）；regionID 为用户所属区域
+// （浏览态计价的区域来源）。
 // secret 为空返回 [ErrEmptySecret]，userID 为空返回 [ErrEmptySubject]，role 非白名单
 // 返回 [ErrInvalidRole]，regionID 不在 1–9 返回 [ErrInvalidRegion]（均为服务端/装配错误，
-// J1 口径：调用方不得归 4xx 用户输入）。
+// 调用方不得归 4xx 用户输入）。
 func GenerateAccessToken(userID, role string, regionID int8, secret string) (string, error) {
 	if secret == "" {
 		return "", ErrEmptySecret
@@ -102,7 +104,7 @@ func GenerateAccessToken(userID, role string, regionID int8, secret string) (str
 		TokenType: tokenTypeAccess,
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, &claims)
-	// J12：kid 标注本 token 由哪一把密钥签发（签发只用当前密钥）。
+	// kid 标注本 token 由哪一把密钥签发（签发只用当前密钥）。
 	token.Header["kid"] = kidCurrent
 	s, err := token.SignedString([]byte(secret))
 	if err != nil {
@@ -114,23 +116,45 @@ func GenerateAccessToken(userID, role string, regionID int8, secret string) (str
 // ValidateAccessToken 验证 access token 字符串，成功时返回解析后的 claims。
 // `token_type` 非 access 时返回 [ErrTokenTypeMismatch]；secret 为空返回 [ErrEmptySecret]。
 //
-// prevSecret 为轮换期的前驱密钥（J12 双密钥轮换，可省略）：验签先当前后 prev。
-// 本入口按单次调用构建 keyfunc；每请求高频场景（M4 中间件）走 [parseAccessToken]
+// prevSecret 为轮换期的前驱密钥（双密钥轮换，可省略）：验签先当前后 prev。
+// 本入口按单次调用构建 keyfunc；每请求高频场景（中间件）走 [NewTokenValidator]
 // 复用构造期预建的 keyfunc。
+//
+// 验签口径与 [NewTokenValidator] **完全同源**：两者共用 [keyfuncFor]（空密钥哨兵 +
+// prev 提取 + keyfunc 构造）与 [parseAccessToken]（逐项验签校验 + token_type 判定），
+// 不存在第二份判定实现。
 func ValidateAccessToken(tokenString, secret string, prevSecret ...string) (*CustomClaims, error) {
-	claims, err := validateToken(tokenString, secret, prevSecret...)
+	keyfunc, err := keyfuncFor(secret, prevSecret)
 	if err != nil {
 		return nil, err
 	}
-	if claims.TokenType != tokenTypeAccess {
-		return nil, ErrTokenTypeMismatch
-	}
-	return claims, nil
+	return parseAccessToken(tokenString, keyfunc)
 }
 
-// parseAccessToken 用预构建的 keyfunc 完成 J12 验签 + token_type 判定——
-// M4 中间件的每请求热路径：keyfunc 在中间件构造时经 [newKeyfunc] 预建一次，
-// 避免每请求重建闭包与密钥字节切片（GR100）。
+// TokenValidator 为 [NewTokenValidator] 预构建的 access token 校验函数——验签面的
+// 热路径入口，供中间件在构造期取一次、每请求复用。
+type TokenValidator func(tokenString string) (*CustomClaims, error)
+
+// NewTokenValidator 按 secret / prevSecret 预建 access token 校验函数（双密钥轮换：
+// 验签先当前后 prev），keyfunc 在构造期经 [newKeyfunc] 预建一次、每请求复用，避免逐请求
+// 重建闭包与密钥字节切片。
+//
+// secret 为空返回 [ErrEmptySecret]：调用方（中间件）须按装配错误 fail-fast
+// ——[]byte("") 是合法 HMAC 密钥，静默装配会让空密钥自签的伪造 token 通过全部验签。
+//
+// 与 [ValidateAccessToken] 共用 [keyfuncFor] 与 [parseAccessToken]，验签口径零差异。
+func NewTokenValidator(secret string, prevSecret ...string) (TokenValidator, error) {
+	keyfunc, err := keyfuncFor(secret, prevSecret)
+	if err != nil {
+		return nil, err
+	}
+	return func(tokenString string) (*CustomClaims, error) {
+		return parseAccessToken(tokenString, keyfunc)
+	}, nil
+}
+
+// parseAccessToken 用预构建的 keyfunc 完成验签 + token_type 判定——
+// 热路径（[NewTokenValidator] 返回的校验函数）经此执行。
 func parseAccessToken(tokenString string, keyfunc jwt.Keyfunc) (*CustomClaims, error) {
 	claims, err := validateTokenWithKeyfunc(tokenString, keyfunc)
 	if err != nil {
@@ -142,22 +166,27 @@ func parseAccessToken(tokenString string, keyfunc jwt.Keyfunc) (*CustomClaims, e
 	return claims, nil
 }
 
-// validateToken 解析参数（空密钥哨兵 / prev 提取）后转 validateTokenWithKeyfunc。
-func validateToken(tokenString, secret string, prevSecret ...string) (*CustomClaims, error) {
+// keyfuncFor 是两条验签入口（[ValidateAccessToken] / [NewTokenValidator]）共用的
+// 参数装配点：空密钥哨兵 + prev 提取 + keyfunc 构造。收敛在此是为了让验签口径
+// 只有一份实现——两处各写一遍时，任一侧漏改就会让「预建校验器」与
+// 「对外导出的 ValidateAccessToken」对同一 token 给出不同结论。
+//
+// secret 为空即拒：[]byte("") 是合法 HMAC 密钥，静默放行会让空密钥自签的伪造 token
+// 通过全部验签。
+func keyfuncFor(secret string, prevSecret []string) (jwt.Keyfunc, error) {
 	if secret == "" {
-		// 验签侧同拒空密钥：否则以空密钥 HMAC 签名、token_type=access 的伪造 token 可通过。
 		return nil, ErrEmptySecret
 	}
 	var prev string
 	if len(prevSecret) > 0 {
 		prev = prevSecret[0]
 	}
-	return validateTokenWithKeyfunc(tokenString, newKeyfunc(secret, prev))
+	return newKeyfunc(secret, prev), nil
 }
 
 // validateTokenWithKeyfunc 用预构建 keyfunc 解析并验证 JWT token 字符串，返回 claims。
-// 逐项校验范围（J12）：算法固定 HS256、iss / aud / exp / iat 必需（`iat` 缺失或晚于
-// 当前时刻一律拒绝——GC37 的吊销比较以 iat 为唯一时间基）、`region_id` 值域 1–9、
+// 逐项校验范围：算法固定 HS256、iss / aud / exp / iat 必需（`iat` 缺失或晚于
+// 当前时刻一律拒绝——吊销比较以 iat 为唯一时间基）、`region_id` 值域 1–9、
 // token_type 由外层判定。
 // 错误分类约定：一切"客户端可构造的无效输入"（格式错/签名错/算法不符/iss、aud、exp
 // 不符/claims 类型不符）均归入 ErrTokenMalformed / ErrTokenExpired /
@@ -190,11 +219,11 @@ func validateTokenWithKeyfunc(tokenString string, keyfunc jwt.Keyfunc) (*CustomC
 	if !ok {
 		return nil, fmt.Errorf("unexpected claims type in token: %w", ErrTokenMalformed)
 	}
-	// J12 逐项校验的必需性（库只管「存在则校验」）：iat 缺失必须拒绝——GC37 的吊销
+	// 逐项校验的必需性（库只管「存在则校验」）：iat 缺失必须拒绝——吊销
 	// 比较以 iat 为唯一时间基，放行缺 iat 的 token 会让吊销检查静默跳过（fail-open）。
-	// region_id 值域同在此判定（越界值会让 PR4 / PR9 浏览态计价拿到非法区域）。
+	// region_id 值域同在此判定（越界值会让浏览态计价拿到非法区域）。
 	// sub / role 与签发侧同口径：空 sub（含缺失，RegisteredClaims 的 omitempty 使二者
-	// 同为 JSON 缺字段）会让 M4 吊销检查查 `user:revoked_at:` 空键、self 组归属校验拿到
+	// 同为 JSON 缺字段）会让吊销检查查 `user:revoked_at:` 空键、self 组归属校验拿到
 	// 匿名身份；role 非 6 角色白名单破坏角色词汇（[ValidRole]）。
 	// 以上均为客户端可构造输入，归 ErrTokenMalformed（调用方映射 401）。
 	if claims.IssuedAt == nil {
@@ -212,11 +241,11 @@ func validateTokenWithKeyfunc(tokenString string, keyfunc jwt.Keyfunc) (*CustomC
 	return claims, nil
 }
 
-// newKeyfunc 预构建 J12 的验签 keyfunc（算法白名单 + 双密钥 kid 路由）：只接受 HS256
+// newKeyfunc 预构建验签 keyfunc（算法白名单 + 双密钥 kid 路由）：只接受 HS256
 // （拒 alg=none / RS256 / ES256 与同族的 HS384 / HS512），标 k0 的只认前驱密钥，
 // 否则先当前后前驱（[jwt.VerificationKeySet] 由库按序尝试、首个命中即过）。
-// secret/prev 在服务进程生命周期内固定：调用方（M4 中间件）在构造期预建一次、
-// 每请求复用——密钥字节切片与候选集合不再逐请求重建（GR100）。secret 为空时
+// secret/prev 在服务进程生命周期内固定：调用方（中间件）在构造期预建一次、
+// 每请求复用——密钥字节切片与候选集合不再逐请求重建。secret 为空时
 // 调用方已按 [ErrEmptySecret] 提前拒绝，本函数不再判空。
 func newKeyfunc(secret, prev string) jwt.Keyfunc {
 	if prev == "" {

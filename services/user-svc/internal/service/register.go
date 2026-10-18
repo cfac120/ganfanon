@@ -101,40 +101,40 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 		req.Role = model.RoleCustomer // 缺省 customer（binding 层同口径）
 	}
 	if req.Role != model.RoleCustomer && req.Role != model.RoleSupplier {
-		return nil, apperr.ErrInvalidParam.WithMessage("role 仅支持 customer 或 supplier")
+		return nil, apperr.ErrInvalidParam.WithMessage("role must be customer or supplier")
 	}
 	// 先按 int 值域校验再收窄 int8（int8() 位截断会绕过：int8(264)=8 命中区域 8）
 	if !model.ValidRegionIDInt(req.RegionID) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的 region_id")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid region_id")
 	}
 	if !model.ValidCountry(req.Country) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的国家码")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid country code")
 	}
 	if !model.ValidLanguage(req.Language) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的语言")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid language")
 	}
 	// 密码强度与姓名在注册入口服务层强制（与员工创建 U18 同款，
 	// 不单独悬在 handler binding 上）
 	if !validPassword(req.Password) {
-		return nil, apperr.ErrInvalidParam.WithMessage("密码强度不足：至少 8 位且含字母与数字")
+		return nil, apperr.ErrInvalidParam.WithMessage("password too weak: at least 8 characters containing letters and digits")
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || utf8.RuneCountInString(req.Name) > maxNameLen {
-		return nil, apperr.ErrInvalidParam.WithMessage("姓名不能为空且不超过 128 字符")
+		return nil, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
 	}
 
 	// ② 邮箱唯一预检查（快速失败：不消耗 OTP、不调 ca-svc）
 	if _, err := s.store.GetUserByEmail(ctx, req.Email); err == nil {
-		s.auditRegisterFailure(ctx, req.Email, "email_already_exists")
-		return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
+		s.auditRegisterFailure(ctx, "", req.Email, "email_already_exists")
+		return nil, apperr.ErrFailedPrecondition.WithMessage("email already exists")
 	} else if !errors.Is(err, model.ErrUserNotFound) {
-		s.auditRegisterFailure(ctx, req.Email, "internal_error")
+		s.auditRegisterFailure(ctx, "", req.Email, "internal_error")
 		return nil, fmt.Errorf("register: check email: %w", err)
 	}
 
 	// ② 核验 OTP（非消耗读，成功才 DEL；AppError 透传 400，基础设施错误 5xx）
 	if err := s.otp.VerifyOTP(ctx, req.Email, req.Code); err != nil {
-		s.auditRegisterFailure(ctx, req.Email, "otp_verify_failed")
+		s.auditRegisterFailure(ctx, "", req.Email, "otp_verify_failed")
 		if _, ok := errors.AsType[*apperr.AppError](err); ok {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 		var err error
 		sales, fallback, err = s.assigner.Assign(ctx, req.Email, req.Language, req.SalesNO)
 		if err != nil {
-			s.auditRegisterFailure(ctx, req.Email, "sales_assign_failed")
+			s.auditRegisterFailure(ctx, "", req.Email, "sales_assign_failed")
 			return nil, fmt.Errorf("register: assign sales: %w", err)
 		}
 	}
@@ -157,18 +157,26 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 	// 此时尚无证书，不会产生需补偿的孤儿证书。
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
-		return nil, apperr.ErrInvalidParam.WithMessage("密码过长（最多 72 字节）")
+		return nil, apperr.ErrInvalidParam.WithMessage("password is too long (72 bytes max)")
 	}
 
 	// ④ CA 先行签发（事务外，两角色均即时签发；失败无残留无需补偿）
 	userID := uuid.NewString()
-	certID, err := s.ca.Issue(ctx, userID, req.Email, req.PublicKeyPem)
+	certID, certStatus, err := s.ca.Issue(ctx, userID, req.Email, req.PublicKeyPem)
 	if err != nil {
-		s.auditRegisterFailure(ctx, req.Email, "issue_certificate_failed")
-		return nil, apperr.FromGRPCErrorNoFallback(err).WithMessage("证书签发失败")
+		s.auditRegisterFailure(ctx, userID, req.Email, "issue_certificate_failed")
+		// E11：gRPC 出站一律用 FromGRPCErrorWithFallback；fellBack=true（未登记 code 兜底
+		// ErrInternal）必须留 WARN 痕迹，否则未登记 code 静默 500 无痕（E9）。
+		// AuditFailure 无附加字段位（L15），原始 error 走配对业务日志，二者以 trace_id 关联。
+		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
+		if fellBack {
+			logger.LFromContext(ctx).Warn("register: issue certificate fell back to ErrInternal",
+				zap.Error(err), zap.String("trace_hint", "see preceding audit"))
+		}
+		return nil, appErr.WithMessage("failed to issue certificate")
 	}
 
-	u := buildRegisterUser(req, userID, certID, string(newHash), time.Now(), sales)
+	u := buildRegisterUser(req, userID, certID, certStatus, string(newHash), time.Now(), sales)
 
 	// compensate 步骤⑤ 失败后的证书补偿吊销（复用 compensateRevoke 统一补偿出口，
 	// certadmin 补发路径同款）；成功补偿的失败审计由本闭包按业务原因补记。
@@ -177,8 +185,8 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 	revokeCtx := context.WithoutCancel(ctx)
 	compensate := func(reason string) {
 		if compensateRevoke(revokeCtx, s.ca, certID, revokeReasonUserWriteFailed, userID,
-			auditActionRegister, "user:"+req.Email, zap.String("email", req.Email)) == nil {
-			logger.AuditFailure(l, userID, auditActionRegister, "user:"+req.Email, reason)
+			auditActionRegister, "user:"+userID, zap.String("email", req.Email)) == nil {
+			logger.AuditFailure(l, userID, auditActionRegister, "user:"+userID, reason)
 		}
 	}
 
@@ -188,7 +196,7 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 		adminIDs, err = s.store.GetUserIDsByRoles(ctx, []string{model.RoleAdmin, model.RoleSeniorAdmin}, true)
 		if err != nil {
 			compensate("resolve_target_failed")
-			return nil, apperr.ErrServiceUnavailable.WithMessage("创建用户失败,请稍后再试")
+			return nil, apperr.ErrServiceUnavailable.WithMessage("failed to create user, please try again later")
 		}
 	}
 
@@ -206,9 +214,9 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 			zap.String("email", req.Email), zap.Error(err))
 		compensate("create_user_failed")
 		if errors.Is(err, model.ErrEmailDuplicate) {
-			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("email already exists")
 		}
-		return nil, apperr.ErrServiceUnavailable.WithMessage("创建用户失败,请稍后再试")
+		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to create user, please try again later")
 	}
 
 	logger.AuditWithFields(l, userID, auditActionRegister, "user:"+userID, "success",
@@ -222,8 +230,15 @@ func (s *RegisterService) Register(ctx context.Context, req RegisterReq) (*Regis
 	}, nil
 }
 
-func (s *RegisterService) auditRegisterFailure(ctx context.Context, email, result string) {
-	logger.AuditFailure(logger.LFromContext(ctx), email, auditActionRegister, "user:"+email, result)
+// auditRegisterFailure 注册失败审计。user_id 语义（L26）：userID 非空（U4 预生成
+// 之后才发生的失败，如证书签发失败）传内部 UUID；为空（UUID 预生成前的校验 / OTP /
+// 销售分配失败）传 Pseudonymize 伪匿名标识——原始邮箱不进审计（GC46 / L21）。
+func (s *RegisterService) auditRegisterFailure(ctx context.Context, userID, email, result string) {
+	id := userID
+	if id == "" {
+		id = logger.Pseudonymize(email)
+	}
+	logger.AuditFailure(logger.LFromContext(ctx), id, auditActionRegister, "user:"+id, result)
 }
 
 func statusByRole(role string) string {
@@ -233,11 +248,12 @@ func statusByRole(role string) string {
 	return model.UserStatusActive
 }
 
-// buildRegisterUser 组装 users 行：cert 三字段/sales_id/role 随行直写；
+// buildRegisterUser 组装 users 行：cert 三字段/sales_id/role 随行直写
+//（certStatus 取 IssueCertificate 响应 status，签发即 active，CA2 / U4——
+// 不硬编码「签发即 active」）；
 // SalesID 无候选时留 nil → 列 NULL（前台提示人工后补）；
 // CreatedAt 留零值由数据库 DEFAULT 填充（InsertRow 零值跳过）。
-func buildRegisterUser(req RegisterReq, userID, certID, passwordHash string, certIssuedAt time.Time, sales string) *model.User {
-	certStatus := certStatusActive
+func buildRegisterUser(req RegisterReq, userID, certID, certStatus, passwordHash string, certIssuedAt time.Time, sales string) *model.User {
 	u := &model.User{
 		ID:           userID,
 		Email:        req.Email,

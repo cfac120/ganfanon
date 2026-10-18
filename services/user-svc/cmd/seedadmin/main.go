@@ -36,7 +36,8 @@ var bootstrapAdminEnvs = []string{
 func main() {
 	cleanup := logger.MustNewFromEnv()
 	defer cleanup()
-	if err := runSeedAdmin(); err != nil {
+	ctx := context.Background()
+	if err := runSeedAdmin(ctx); err != nil {
 		logger.L().Fatal(fmt.Sprintf("seedadmin: %s", err.Error()))
 	}
 }
@@ -44,7 +45,7 @@ func main() {
 // runSeedAdmin 最小化装配——仅 config + MySQL + store + staffSvc，不初始化
 // Redis/Kafka worker/CA client/OTel/HTTP/gRPC server（引导只需 MySQL）；
 // 幂等——已存在 senior_admin 时 SeedAdmin 记 INFO 直接返回 nil。
-func runSeedAdmin() error {
+func runSeedAdmin(ctx context.Context) error {
 	log := logger.L()
 
 	if err := config.Load(".env"); err != nil {
@@ -61,7 +62,7 @@ func runSeedAdmin() error {
 		dbName = "user_db"
 	}
 	dsn := db.MySQLDSN(cfg.DB.User, cfg.DB.Password, cfg.DB.Host, cfg.DB.Port, dbName)
-	database, err := db.NewMySQL(dsn)
+	database, err := db.NewMySQL(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("db.NewMySQL: %w", err)
 	}

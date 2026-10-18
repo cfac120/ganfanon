@@ -1,24 +1,24 @@
 // Package logger provides a zap-based structured logger with rotation, trace context,
 // and audit helpers for CeramicTrade microservices.
 //
-// 契约要点（requirements.md §3.1 / GC43 / GC46）：
-//   - 输出落点（L2 / L7）：development = stderr console（彩色）+ JSON 文件（本地 compose 采集链路）；
+// 契约要点：
+//   - 输出落点：development = stderr console（彩色）+ JSON 文件（本地 compose 采集链路）；
 //     production = JSON 单流 stdout（K8s 容器日志：kubelet → Filebeat，按 msg 分流到 ES）。
 //   - 文件分流（仅 development 落点）：业务日志落 <svc>_log.json（默认保留 30 天），
 //     审计日志落 <svc>_audit.json（默认保留 365 天），两个 lumberjack 独立轮转互不干扰；
-//     production 落点为单流 stdout，业务/审计仍分两个 core 输出，由 Filebeat 按 msg 路由（GC46）。
-//   - 默认值：mode=production、level=info（GC43 登记默认；LOG_MODE / LOG_LEVEL 显式注入时覆盖）。
+//     production 落点为单流 stdout，业务/审计仍分两个 core 输出，由 Filebeat 按 msg 路由。
+//   - 默认值：mode=production、level=info（LOG_MODE / LOG_LEVEL 显式注入时覆盖）。
 //   - 环境变量：SERVICE_NAME（必填）、LOG_MODE / LOG_LEVEL / LOG_DIR /
 //     LOG_MAX_SIZE_MB / LOG_MAX_BACKUPS / LOG_MAX_AGE_DAYS /
 //     LOG_AUDIT_MAX_SIZE_MB / LOG_AUDIT_MAX_BACKUPS / LOG_AUDIT_MAX_AGE_DAYS；
 //     **空串一律视为未设置**（走默认值）。
-//   - 脱敏（GC46 / L21）：Audit / AuditFailure / AuditWithFields 的字符串字段统一做邮箱脱敏
+//   - 脱敏：Audit / AuditFailure / AuditWithFields 的字符串字段统一做邮箱脱敏
 //     （a***@b.com）；应用日志需脱敏时直接复用 MaskEmail。
 //     口令 / OTP code / access·refresh token / pay_token / 私钥与证书 PEM / S3·SMTP 凭据
 //     属「禁止入日志字段」，一律不得作为日志字段传入；redactCore 在 core 树内层做
 //     key deny-list 兜底，命中即替换为 [REDACTED]，防止调用方误传。
-//   - 审计不受 LOG_LEVEL 过滤（§3.1 收尾口径）：审计按 msg 走独立 core、固定 Info 门槛，
-//     LOG_LEVEL=error 时 Audit / AuditFailure 仍照常落盘，保证 GC46 的 365 天审计链不断档。
+//   - 审计不受 LOG_LEVEL 过滤：审计按 msg 走独立 core、固定 Info 门槛，
+//     LOG_LEVEL=error 时 Audit / AuditFailure 仍照常落盘，保证 365 天审计链不断档。
 package logger
 
 import (
@@ -41,9 +41,29 @@ import (
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
-// logger is the package-level singleton, initialized by New, MustNew, or NewFromEnv.
+// instance 是一份已初始化的全局 logger 及其文件写入器。
+// closers 随实例一起保存：重复 New 时能关闭上一实例的写入器（不泄漏句柄），
+// cleanup 时能解绑全局，避免 L() 返回指向已关闭写入器的 logger。
+// closed 是关闭标记：已 Close 的 lumberjack 在下一次 Write 时会**重新 open 新句柄**
+// （该句柄无持有者能再关 → 停机排空期泄漏 fd），故由 closedCore 在 core 层丢弃写入。
+type instance struct {
+	l       *zap.Logger
+	closers []io.Closer
+	closed  atomic.Bool
+}
+
+// global 是包级单例，initialized by New, MustNew, or NewFromEnv。
 // 用 atomic.Pointer 承载：初始化 / 测试注入与并发读取（L、LFromContext）之间无数据竞争。
-var logger atomic.Pointer[zap.Logger]
+var global atomic.Pointer[instance]
+
+// currentLogger 返回当前全局 logger；未初始化 / 已 Reset / 已 cleanup 时为 nil。
+func currentLogger() *zap.Logger {
+	inst := global.Load()
+	if inst == nil {
+		return nil
+	}
+	return inst.l
+}
 
 // logOptions holds all configurable parameters for the logger.
 type logOptions struct {
@@ -53,12 +73,13 @@ type logOptions struct {
 	// logDirSet 区分「显式配置了日志目录」与零值默认：production 落点为 stdout，
 	// 显式配置 LOG_DIR / WithLogDir 却用 production 属配置冲突，fail-fast 而非静默忽略。
 	logDirSet bool
-	level     zapcore.Level
-	// 默认级别一律 info（GC43），与 mode 无关；WithLevel 显式设置时覆盖。
+	// level 是业务日志的最低级别：默认一律 info，与 mode 无关；WithLevel 显式设置时覆盖。
+	// 审计 core 另有固定 Info 门槛（见 buildDevCore / buildProdCore），不受本字段影响。
+	level      zapcore.Level
 	maxSizeMB  int
 	maxBackups int
 	maxAgeDays int
-	// 审计侧独立保留窗口（GC46：365 天审计链）——不与业务侧共用 lumberjack，
+	// 审计侧独立保留窗口（365 天审计链）——不与业务侧共用 lumberjack，
 	// 避免业务日志 30 天轮转把审计备份一起清掉。
 	auditMaxSizeMB  int
 	auditMaxBackups int
@@ -72,7 +93,7 @@ type WithOption func(options *logOptions) error
 // The caller must defer or call the cleanup function before process exit.
 func New(options ...WithOption) (func(), error) {
 	defaultopt := logOptions{
-		// GC43 环境变量全表的登记默认：LOG_MODE=production、LOG_LEVEL=info。
+		// 环境变量全表的登记默认：LOG_MODE=production、LOG_LEVEL=info。
 		mode:       "production",
 		service:    "test_svc",
 		logDir:     "./logs",
@@ -80,7 +101,7 @@ func New(options ...WithOption) (func(), error) {
 		maxSizeMB:  100,
 		maxBackups: 10,
 		maxAgeDays: 30,
-		// 文件落点默认（仅 development 生效）：审计保留 365 天（GC46），备份数放大到 100。
+		// 文件落点默认（仅 development 生效）：审计保留 365 天，备份数放大到 100。
 		auditMaxSizeMB:  100,
 		auditMaxBackups: 100,
 		auditMaxAgeDays: 365,
@@ -93,7 +114,7 @@ func New(options ...WithOption) (func(), error) {
 		}
 	}
 
-	// 落点选择（L2 / L7）：production = JSON 单流 stdout（K8s 容器日志）；
+	// 落点选择：production = JSON 单流 stdout（K8s 容器日志）；
 	// development = console(stderr) + 业务/审计两个 JSON 文件（本地 compose 采集链路）。
 	// 显式配置日志目录却用 production 属配置冲突：fail-fast，避免「以为在写文件、实际丢弃」。
 	if defaultopt.mode == "production" && defaultopt.logDirSet {
@@ -128,23 +149,61 @@ func New(options ...WithOption) (func(), error) {
 		core = buildProdCore(&defaultopt, os.Stdout)
 	}
 
-	l := zap.New(core, zap.Fields(zap.String("service", defaultopt.service)))
-	logger.Store(l)
+	// inst 先于 core 构造：closedCore 需要持有 &inst.closed 才能在关闭后丢弃写入。
+	inst := &instance{closers: closers}
+	core = closedCore{Core: core, closed: &inst.closed}
+	inst.l = zap.New(core, zap.Fields(zap.String("service", defaultopt.service)))
+	// 覆盖全局前先关闭上一实例的写入器：重复 New（测试重入 / 配置热重载）不得累积句柄。
+	// 先置 closed 再 Close：让仍持有旧 *zap.Logger 的并发写者被 core 层丢弃，
+	// 而不是把日志写进已关闭的 lumberjack（那会重新 open 新句柄且无人能再关）。
+	if old := global.Swap(inst); old != nil {
+		old.closed.Store(true)
+		closeAll(old.closers)
+	}
 
 	// sync.Once prevents a double-Sync panic if the cleanup function is
 	// called more than once (e.g., deferred in multiple places).
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			syncQuietly(l)
-			// 关闭文件句柄（仅 development 落点有）：重复 New 不再累积写入器。
-			for _, c := range closers {
-				if err := c.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "logger close writer failed: %v\n", err)
-				}
-			}
+			syncQuietly(inst.l)
+			// 关闭文件句柄（仅 development 落点有）并解绑全局：cleanup 后置 global 为 nil，
+			// L() 随即回退为 no-op（不会返回指向已关闭写入器的 logger——lumberjack 会在下次
+			// Write 时重新 open 新句柄，优雅停机排空期反而泄漏 fd）。仍持有旧 *zap.Logger 的
+			// 并发写者由 closedCore 在 core 层丢弃写入：closed 先于 Close 置位。
+			inst.closed.Store(true)
+			closeAll(inst.closers)
+			global.CompareAndSwap(inst, nil)
 		})
 	}, nil
+}
+
+// closedCore 在实例被关闭（cleanup 或被下一次 New 取代）后丢弃全部写入：
+// 已 Close 的 lumberjack 会重新 open 新句柄，且该句柄无任何持有者能再关闭。
+// 置于 Tee 最外层，业务 / 审计 core 均被覆盖；With 保留包装以免后续字段注入绕过。
+type closedCore struct {
+	zapcore.Core
+	closed *atomic.Bool
+}
+
+func (c closedCore) With(fields []zapcore.Field) zapcore.Core {
+	return closedCore{Core: c.Core.With(fields), closed: c.closed}
+}
+
+func (c closedCore) Check(ent zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.closed.Load() {
+		return ce
+	}
+	return c.Core.Check(ent, ce)
+}
+
+// closeAll 关闭写入器并把失败记到 stderr（进程收尾阶段已无处置手段，静默更差）。
+func closeAll(closers []io.Closer) {
+	for _, c := range closers {
+		if err := c.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "logger close writer failed: %v\n", err)
+		}
+	}
 }
 
 // 日志文件名后缀：业务与审计各一份，两个 lumberjack 独立轮转，互不干扰保留窗口。
@@ -205,13 +264,29 @@ func NewFromEnv() (func(), error) {
 	return New(options...)
 }
 
-// L returns the global zap.Logger. Must be called after initialization.
+// fallbackLogger 是 L() 在「全局 logger 未初始化 / 已 Reset / 已 cleanup」时的兜底实例：
+// 进程级共享的 zap.Nop()（sync.OnceValue 惰性构造一次，返回恒为非 nil 的同一实例）。
+//
+// 为什么回退而非 panic：pkg/logger 被 gateway 与各 service 的共享组件（middleware /
+// health / grpcx / outbox …）在请求热路径与后台协程里广泛直连调用，任何一处都可能早于
+// 调用方 bootstrap 取用 logger。让 L() 在「未就绪」时降级为 no-op，比在几十处调用点各撒
+// 一层 recover 兜底更彻底——既消除了「可恢复的装配问题被升级成 panic / 崩进程」，也让所有
+// 共享组件（含此前直连的 grpcx）天然安全、口径统一，无需各自维持 safeLog / logSafe /
+// warnSafely 兜底。
+//
+// fail-fast 仍保留在装配边界：New / MustNew / NewFromEnv 在 main() 首行失败即 panic
+// （见 MustNewFromEnv），未配置 SERVICE_NAME 等装配错误照常暴露；本回退只兜「访问器被
+// 早于初始化调用」这一条，不吞任何配置错误。
+var fallbackLogger = sync.OnceValue(zap.NewNop)
+
+// L returns the global zap.Logger. 未初始化 / 已 Reset / 已 cleanup 时回退为进程级
+// no-op logger（恒非 nil、不 panic）：日志被静默丢弃但不影响控制流，装配正确性由
+// main() 的 MustNew* 保证（见 fallbackLogger 注释）。
 func L() *zap.Logger {
-	l := logger.Load()
-	if l == nil {
-		panic("pkg/logger: not initialized (call New/MustNew/NewFromEnv first)")
+	if l := currentLogger(); l != nil {
+		return l
 	}
-	return l
+	return fallbackLogger()
 }
 
 // S returns the global zap.SugaredLogger for printf-style logging.
@@ -220,19 +295,21 @@ func S() *zap.SugaredLogger {
 }
 
 // LFromContext returns a logger with trace_id and span_id from ctx, or the base logger if unavailable.
+// 判据与 pkg/otelx / pkg/apperr 同源：span context 只要携带 trace_id 即提取。
 func LFromContext(ctx context.Context) *zap.Logger {
 	base := L()
 
 	spanCtx := trace.SpanContextFromContext(ctx)
-	if !spanCtx.IsValid() {
+	if !spanCtx.HasTraceID() {
 		// Gracefully degrade: return the base logger so callers never get nil.
 		return base
 	}
 
-	return base.With(
-		zap.String("trace_id", spanCtx.TraceID().String()),
-		zap.String("span_id", spanCtx.SpanID().String()),
-	)
+	fields := []zap.Field{zap.String("trace_id", spanCtx.TraceID().String())}
+	if spanCtx.HasSpanID() {
+		fields = append(fields, zap.String("span_id", spanCtx.SpanID().String()))
+	}
+	return base.With(fields...)
 }
 
 // SFromContext returns a sugared logger with trace context from ctx.
@@ -273,7 +350,7 @@ func WithLogDir(dir string) WithOption {
 var serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 // WithServiceName sets the service name field in every log entry.
-// 同时作为日志文件名前缀，因此必须拦截 ../ / 控制字符等非法字符（GR100 路径穿越）。
+// 同时作为日志文件名前缀，因此必须拦截 ../ / 控制字符等非法字符（路径穿越）。
 func WithServiceName(svc string) WithOption {
 	return func(options *logOptions) error {
 		if svc == "" {
@@ -288,7 +365,7 @@ func WithServiceName(svc string) WithOption {
 }
 
 // WithLevel sets the minimum log level. Overrides the mode-based default.
-// 仅接受 L5 登记的四档：debug / info / warn / error（大小写不敏感）。
+// 仅接受四档：debug / info / warn / error（大小写不敏感）。
 func WithLevel(level string) WithOption {
 	return func(options *logOptions) error {
 		level, err := strToLevel(level)
@@ -325,7 +402,7 @@ func WithRotation(maxSizeMB, maxBackups, maxAgeDays int) WithOption {
 }
 
 // WithAuditRotation configures rotation for the audit log (<svc>_audit.json，仅 development 落点).
-// 审计链保留下限 365 天（GC46），不允许设得更短；上限 3650 天（~10 年）避免误配导致磁盘爆。
+// 审计链保留下限 365 天，不允许设得更短；上限 3650 天（~10 年）避免误配导致磁盘爆。
 // maxBackups 上限 1000：100MB × 1000 = 100GB 已是单服务审计合理上限。
 func WithAuditRotation(maxSizeMB, maxBackups, maxAgeDays int) WithOption {
 	return func(options *logOptions) error {
@@ -361,7 +438,7 @@ func newJSONEncoder() zapcore.Encoder {
 // core 树结构（由内到外）：
 //
 //	ioCore (encoder + writer + level)
-//	  └─ redactCore (GC46 key deny-list 兜底)
+//	  └─ redactCore (key deny-list 兜底)
 //	       └─ auditFilterCore (msg 分流：keepAudit true/false)
 //
 // 两个 auditFilterCore 各挂各的 lumberjack（业务 vs 审计），Tee 后给到 logger。
@@ -378,7 +455,7 @@ func buildDevCore(option *logOptions, businessWriter, auditWriter *lumberjack.Lo
 	}
 	auditFileCore := auditFilterCore{
 		// 审计固定 Info 门槛：LOG_LEVEL 调高（如 error）时 Audit(Info) / AuditFailure(Warn)
-		// 仍照常落盘，审计链不得因日志级别调整而断档（§3.1 收尾口径）。
+		// 仍照常落盘，审计链不得因日志级别调整而断档。
 		Core: redactCore{
 			Core: zapcore.NewCore(jsonEncoder, zapcore.AddSync(auditWriter), zapcore.InfoLevel),
 		},
@@ -386,7 +463,7 @@ func buildDevCore(option *logOptions, businessWriter, auditWriter *lumberjack.Lo
 	}
 
 	consoleEncoderCfg := zap.NewDevelopmentEncoderConfig()
-	// L2：dev console 为彩色
+	// dev console 为彩色
 	consoleEncoderCfg.EncodeLevel = zapcore.CapitalColorLevelEncoder
 	consoleEncoder := zapcore.NewConsoleEncoder(consoleEncoderCfg)
 	// console 不做 msg 分流（dev 时业务与审计都要看到），但仍过 deny-list 兜底。
@@ -399,7 +476,7 @@ func buildDevCore(option *logOptions, businessWriter, auditWriter *lumberjack.Lo
 
 // buildProdCore 组装 production 落点：JSON 单流 stdout（K8s 容器日志）。
 // 业务/审计仍分两个 core（审计固定 Info 门槛，不受 LOG_LEVEL 影响），互斥分流后写同一个
-// stdout，由 Filebeat 按 msg 路由到 logs-app-* / logs-audit-*（GC46）。
+// stdout，由 Filebeat 按 msg 路由到 logs-app-* / logs-audit-*。
 // 无文件写入器、无目录探测、无 lumberjack：轮转与保留交给 kubelet 与 ES ILM。
 func buildProdCore(option *logOptions, w io.Writer) zapcore.Core {
 	jsonEncoder := newJSONEncoder()
@@ -420,7 +497,7 @@ func buildProdCore(option *logOptions, w io.Writer) zapcore.Core {
 	return zapcore.NewTee(businessCore, auditCore)
 }
 
-// auditFilterCore 按 msg 是否审计消息（GC46 分流判据，与 Filebeat 路由同源）过滤日志：
+// auditFilterCore 按 msg 是否审计消息（分流判据，与 Filebeat 路由同源）过滤日志：
 // keepAudit=true 只放行审计、false 只放行业务日志；两者互斥，配合 NewTee 实现分流不重复。
 type auditFilterCore struct {
 	zapcore.Core
@@ -451,7 +528,7 @@ func epochMillisEncoder(t time.Time, enc zapcore.PrimitiveArrayEncoder) {
 	enc.AppendInt64(t.UnixMilli())
 }
 
-// levelMap 为 L5 登记的四档级别（dpanic / panic / fatal 不在契约内，不接受）。
+// levelMap 为四档级别（dpanic / panic / fatal 不在契约内，不接受）。
 var levelMap = map[string]zapcore.Level{
 	"debug": zapcore.DebugLevel,
 	"info":  zapcore.InfoLevel,
@@ -547,7 +624,12 @@ func probeLogFiles(logDir, service string) error {
 	for _, suffix := range []string{businessLogSuffix, auditLogSuffix} {
 		path := filepath.Join(logDir, service+suffix)
 		if _, err := os.Stat(path); err != nil {
-			continue // 文件尚未产生，目录可写已足够（lumberjack 首次写入时会创建）
+			if os.IsNotExist(err) {
+				continue // 文件尚未产生，目录可写已足够（lumberjack 首次写入时会创建）
+			}
+			// 非「不存在」的 Stat 错误（fd 耗尽 / IO 错误等）不得吞掉：该探针的职责就是
+			// 把运行期才暴露的写入失败提前到初始化期，继续走下去等于把失败推迟到首条日志。
+			return fmt.Errorf("stat %s: %w", path, err)
 		}
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
@@ -587,16 +669,23 @@ func syncQuietly(l *zap.Logger) {
 
 // SetTestLogger replaces the global logger with the given one. Intended for
 // tests only (e.g. injecting a zaptest observer core for audit assertions);
-// pair with Reset in test cleanup. nil 传入直接 panic，避免后续 L() 以
-// "not initialized" 报错时排障方向跑偏（Reset 是清空的唯一合法路径）。
+// pair with Reset in test cleanup. nil 传入直接 panic：清空全局的唯一合法路径是
+// Reset()，避免调用方误把「注入 nil」当成清空、或对着一个不可用 logger 做断言。
 func SetTestLogger(l *zap.Logger) {
 	if l == nil {
 		panic("pkg/logger: SetTestLogger(nil) not allowed; use Reset() to clear")
 	}
-	logger.Store(l)
+	global.Store(&instance{l: l})
 }
 
 // Reset clears the global logger. Intended for tests only.
 func Reset() {
-	logger.Store(nil)
+	global.Store(nil)
+}
+
+// Current returns the current global logger（未初始化 / 已 Reset / 已 cleanup 时为 nil）。
+// 仅供测试保存-恢复全局 logger 使用（配合 SetTestLogger / Reset，pkg/testutil
+// 的 cleanup 恢复路径）；业务代码不应依赖：读取全局 logger 一律走 L() / S()。
+func Current() *zap.Logger {
+	return currentLogger()
 }

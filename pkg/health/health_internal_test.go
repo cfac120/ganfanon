@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -17,25 +18,20 @@ type internalPanicChecker struct{}
 func (internalPanicChecker) Name() string                { return "mysql" }
 func (internalPanicChecker) Check(context.Context) error { panic("checker exploded") }
 
-// TestWarnSafely_LoggerUninitializedIsContained 回归 C102 / C105：取 logger 时 panic
-// （pkg/logger 未初始化）必须被二次 recover 收敛，不得逸出拖垮检查协程。此前该分支
-// 只有注释说明、无任何用例覆盖（GR106）。
-func TestWarnSafely_LoggerUninitializedIsContained(t *testing.T) {
-	orig := warnLogger
-	t.Cleanup(func() { warnLogger = orig })
-	warnLogger = func(context.Context) *zap.Logger { panic("pkg/logger: not initialized") }
-
-	assert.NotPanics(t, func() { warnSafely(context.Background(), "health: checker panicked") })
-}
-
-// TestCheckWithRecover_PanicEmitsWarn 回归「WARN 是 checker panic 的唯一留痕」（GR106）：
-// 此前 panic 收敛路径只断言 503 / NOT_SERVING，日志是否真的落盘、字段是否带依赖名均无覆盖。
-// 经 warnLogger 注入 observer core，避免依赖全局 logger 的落盘位置。
+// TestCheckWithRecover_PanicEmitsWarn 验证「WARN 是 checker panic 的唯一留痕」：
+// 断言 panic 收敛时日志确实落盘、字段带依赖名。经 logger.SetTestLogger 注入 observer core
+// （替代此前 warnLogger 包级 seam），cleanup 恢复前值。
 func TestCheckWithRecover_PanicEmitsWarn(t *testing.T) {
 	core, logs := observer.New(zapcore.WarnLevel)
-	orig := warnLogger
-	t.Cleanup(func() { warnLogger = orig })
-	warnLogger = func(context.Context) *zap.Logger { return zap.New(core) }
+	prev := logger.Current()
+	logger.SetTestLogger(zap.New(core))
+	t.Cleanup(func() {
+		if prev == nil {
+			logger.Reset()
+			return
+		}
+		logger.SetTestLogger(prev)
+	})
 
 	name, err := checkWithRecover(context.Background(), internalPanicChecker{})
 	require.Error(t, err)

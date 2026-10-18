@@ -16,5 +16,7 @@ func respondError(c *gin.Context, err error) {
 	if errors.As(err, &ae) && ae != nil {
 		appErr = *ae
 	}
-	c.JSON(appErr.HTTPStatus, apperr.NewErrorResponse(appErr, apperr.TraceIDFromCtx(c.Request.Context())))
+	// E5：构造器收指针并对 nil 兜底；此处仍先按 ErrInternal 归一，是双保险（构造器兜底
+	// 覆盖 ae 为 nil 的情况，本地兜底覆盖「err 非 AppError」的情况——两者语义不同）。
+	c.JSON(appErr.HTTPStatus, apperr.NewErrorResponse(&appErr, apperr.TraceIDFromCtx(c.Request.Context())))
 }

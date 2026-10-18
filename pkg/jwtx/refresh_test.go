@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGenerateRefreshToken 锁 J3：不透明随机串（32B → base64url）、非 JWT、可大量不重复。
+// TestGenerateRefreshToken 锁不透明随机串（32B → base64url）、非 JWT、可大量不重复。
 func TestGenerateRefreshToken(t *testing.T) {
 	seen := make(map[string]struct{}, 64)
 	for range 64 {
@@ -22,7 +22,7 @@ func TestGenerateRefreshToken(t *testing.T) {
 	}
 }
 
-// TestHashRefreshToken 锁 J4：SHA-256 hex、同串同哈希、异串异哈希。
+// TestHashRefreshToken 锁 SHA-256 hex、同串同哈希、异串异哈希。
 func TestHashRefreshToken(t *testing.T) {
 	tok, err := jwtx.GenerateRefreshToken()
 	require.NoError(t, err)
@@ -34,8 +34,8 @@ func TestHashRefreshToken(t *testing.T) {
 	assert.NotContains(t, h, tok, "哈希不得可由明文推出")
 }
 
-// TestEncryptDecryptRefreshPayload 锁 J13：AES-256-GCM 往返、随机 nonce、错密钥 / 篡改 /
-// 空密钥一律拒绝（密文属凭据材料，禁止入日志由调用方遵守 GC46）。
+// TestEncryptDecryptRefreshPayload 锁 AES-256-GCM 往返、随机 nonce、错密钥 / 篡改 /
+// 空密钥一律拒绝（密文属凭据材料，禁止入日志由调用方遵守）。
 func TestEncryptDecryptRefreshPayload(t *testing.T) {
 	tok, err := jwtx.GenerateRefreshToken()
 	require.NoError(t, err)

@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
-	"buf.build/go/protovalidate"
 	"github.com/cfac120/ganfanon/pkg/config"
 	"github.com/cfac120/ganfanon/pkg/db"
+	"github.com/cfac120/ganfanon/pkg/grpcx"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/pkg/otelx"
 	"github.com/cfac120/ganfanon/pkg/outbox"
@@ -32,21 +33,23 @@ func main() {
 	userLogger := logger.L()
 
 	//2. config（BaseConfig 公共项 + svcConfig 服务专项，见 cmd/config.go）
-	if err := config.Load(".env"); err != nil {
-		userLogger.Fatal(fmt.Sprintf("user-svc: config.Load: %s", err.Error()))
-	}
+	//   MustLoad：加载失败 panic（启动期无降级手段，堆栈直出根因，避免三行样板）
+	config.MustLoad(".env")
 	cfg, err := config.UnmarshalBaseConfig()
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: UnmarshalBaseConfig: %s", err.Error()))
 	}
-	svcCfg := loadSvcConfig(cfg)
+	svcCfg, err := loadSvcConfig(cfg)
+	if err != nil {
+		userLogger.Fatal(fmt.Sprintf("user-svc: loadSvcConfig: %s", err.Error()))
+	}
 
 	//3. observability（otelx 统一 bootstrap；seed-admin 为独立 binary，见 cmd/seedadmin）
+	//   OT1：InitTracer 失败自行 WARN + 降级 noop，不返回错误、不阻断启动。
+	//   服务名取注入值 SERVICE_NAME（GC43-A：日志 / 指标 / 追踪的 service.name 标签
+	//   同一来源；logger 侧已 fail-fast 保证必填），不硬编码字面量。
 	ctx := context.Background()
-	traceProvider, tracerShutdown, err := otelx.InitTracer(ctx, "user-svc")
-	if err != nil {
-		userLogger.Fatal(fmt.Sprintf("user-svc: otelx.InitTracer: %s", err.Error()))
-	}
+	traceProvider, tracerShutdown := otelx.InitTracer(ctx, os.Getenv("SERVICE_NAME"))
 	defer tracerShutdown()
 
 	//4.
@@ -58,7 +61,7 @@ func main() {
 
 	//5. DB 名经 DB_NAME env 逐服务注入（pkg/config 约定，deployments.yaml 下发）
 	dsn := db.MySQLDSN(cfg.DB.User, cfg.DB.Password, cfg.DB.Host, cfg.DB.Port, svcCfg.DBName)
-	database, err := db.NewMySQL(dsn)
+	database, err := db.NewMySQL(ctx, dsn)
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: db.NewMySQL: %s", err.Error()))
 	}
@@ -110,6 +113,7 @@ func main() {
 	//9. REST router + gRPC server（同端口 h2c 复用）
 	router := handler.NewRouter(handler.Deps{
 		TracerProvider: traceProvider,
+		ServiceName:    os.Getenv("SERVICE_NAME"),
 		DB:             database,
 		RDB:            rdb,
 		JWTSecret:      cfg.JWT.Secret,
@@ -124,9 +128,9 @@ func main() {
 		SupplierSvc:    supplierSvc,
 		StaffSvc:       staffSvc,
 	})
-	validator, err := protovalidate.New()
+	validator, err := grpcx.NewValidator()
 	if err != nil {
-		userLogger.Fatal(fmt.Sprintf("user-svc: protovalidate.New: %s", err.Error()))
+		userLogger.Fatal(fmt.Sprintf("user-svc: grpcx.NewValidator: %s", err.Error()))
 	}
 	// grpc cleanup 独立命名：避免覆盖 L37 的 logger cleanup（defer 求值虽各自
 	// 捕获正确函数值，同名遮蔽易误读）
@@ -137,25 +141,39 @@ func main() {
 	httpServer.Protocols = new(http.Protocols)
 	httpServer.Protocols.SetUnencryptedHTTP2(true)
 
-	//10. metrics 独立端口（otelx 托管 goroutine + 关停）
-	metricsStop := otelx.StartMetricsServer(svcCfg.MetricsAddr)
+	//10. metrics 独立端口（otelx 托管；同步 bind，绑定失败 fail-fast）。
+	//    ST9：metrics 最后停——defer 注册于下方 outbox workerShutdown 之前，
+	//    LIFO 保证 worker 排空先于 metrics 下线（关停窗口保留可观测性）。
+	metricsStop, err := otelx.StartMetricsServer(svcCfg.MetricsAddr)
+	if err != nil {
+		userLogger.Fatal(fmt.Sprintf("user-svc: otelx.StartMetricsServer: %s", err.Error()))
+	}
+	defer metricsStop()
 
 	//11. outbox worker（Kafka 事件异步投递）
+	//    OB3：轮询间隔与批量取 OUTBOX_POLL_INTERVAL / OUTBOX_BATCH_SIZE 注入值，
+	//    不得以 pkg/outbox 默认值代替。
+	//    GC19：topic 取 KAFKA_TOPIC_USER 注入值，不得硬编码字面量。
+	if svcCfg.KafkaTopicUser == "" {
+		userLogger.Fatal("user-svc: KAFKA_TOPIC_USER is required (GC19: topic 名必须注入)")
+	}
 	workerCfg, err := outbox.NewWorkerConfig(
 		outbox.WithKafkaBrokers(strings.Split(cfg.Kafka.Brokers, ",")...),
 		outbox.WithTableName("outbox"),
+		outbox.WithPollInterval(svcCfg.OutboxPollInterval),
+		outbox.WithBatchSize(svcCfg.OutboxBatchSize),
 	)
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: outbox.NewWorkerConfig: %s", err.Error()))
 	}
-	serializer := outbox.NewDefaultSerializer("user-events", service.EventTypeMap)
+	serializer := outbox.NewDefaultSerializer(svcCfg.KafkaTopicUser, service.EventTypeMap)
 	serializer.SetTraceInjector(outbox.InjectTraceHeader)
 	worker, err := outbox.NewWorker(database, serializer, *workerCfg)
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: outbox.NewWorker: %s", err.Error()))
 	}
 	workerShutdown := worker.Start(ctx)
-	defer workerShutdown(30 * time.Second)
+	defer workerShutdown(svcCfg.ShutdownGrace)
 
 	//12. 监听 + graceful shutdown
 	listener, err := net.Listen("tcp", svcCfg.HTTPAddr)
@@ -191,14 +209,14 @@ func main() {
 		userLogger.Warn("user-svc: graceful stop timeout (15s), forcing stop")
 		_ = httpServer.Close()
 		// GracefulStop 无超时参数，超时后必须硬 Stop 兜底，否则下方 <-gracefulDone 永久阻塞；
-		// workerShutdown 内部 sync.Once，与退出时的 defer 重复调用无害（先触发的 0 超时生效）
+		// workerShutdown 内部 sync.Once，与退出时的 defer 重复调用无害（先触发的先生效）。
+		// 预算取 SHUTDOWN_GRACE（GC53 ②）：worker 侧只跳过新投递，仍等当前批次结束。
 		grpcServer.Stop()
-		workerShutdown(0)
+		workerShutdown(svcCfg.ShutdownGrace)
 		<-gracefulDone
 	}
 	userLogger.Info("user-svc: http/grpc server stopped")
 
-	//13. metrics 最后停（关停窗口保留可观测性）
-	metricsStop()
+	//13. metrics 由第 10 步的 defer 最后停（ST9：worker 排空 → metrics 下线）
 	userLogger.Info("user-svc: shutdown complete")
 }

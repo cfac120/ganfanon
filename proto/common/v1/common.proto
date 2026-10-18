@@ -2,7 +2,7 @@
 //
 // 本文件定义所有 gRPC 服务共用的通用消息类型。各服务 proto 通过
 // import "common/v1/common.proto" 引用，避免在每个服务中重复定义
-// 分页、金额、地址等基础类型。
+// 分页、金额、时间范围等基础类型。
 //
 // 设计原则：
 //   1. 仅定义真正跨服务复用的消息——服务专属类型在各服务 proto 中定义
@@ -10,6 +10,8 @@
 //   3. 金额使用 string 类型保证精度（配合 Go 侧 shopspring/decimal）
 //   4. 不定义 Error 消息——gRPC 错误通过 grpc/status 标准机制传递
 //   5. 不定义 SortOrder/SortField——各服务排序需求不同，在各自 proto 中定义
+//   6. 不定义 Address——订单 / 合同地址一律为单行字符串快照
+//      （CR2 `delivery_address VARCHAR(255)`，随下单落 orders 列），不做结构化拆分
 
 syntax = "proto3";
 
@@ -24,25 +26,36 @@ import "buf/validate/validate.proto";
 // Pagination — 分页请求/响应标准字段
 // ---------------------------------------------------------------------------
 //
-// 所有 List* RPC 的请求和响应均使用此消息。REST API 通过 query params 传入
-// (page, page_size)，gRPC 在 request message 中嵌入 Pagination。
+// **分页** List RPC 的请求与响应共用此消息（嵌入面见 §3.9 P3）；REST API 通过
+// query params 传入 (page, page_size)，gRPC 在 request message 中嵌入 Pagination。
+// 部分 List RPC 有意不分页，判定口径见 U10 / PR14 ③（其 id 列表的限界由该服务
+// proto 自持）；勿按「所有 List* RPC」给它们强加 Pagination——与已登记口径
+// 冲突，且属全服务级 breaking change。
 //
-// 约束：
-//   - page 为 1-based，默认 1（<=0 视为 1，由各服务 Go 代码钳制）
-//   - page_size 默认 20，最大 100（超限返回 InvalidArgument / HTTP 400）
-//   - total 仅在 List 响应中由服务端填充，请求消息中保持零值
-//   - 对外 API 统一 page/page_size 语义，SQL 层内部用 LIMIT OFFSET
+// 约束（GC23）：
+//   - page 1-based；0 / 未设置 → 由服务层归一为 1（db.Paginate，D5）
+//   - page < 0 → InvalidArgument（HTTP 400），服务层 D5 同口径
+//   - page 上界 1,000,000（D5 为该数值的权威源，防 (page-1)*page_size 溢出成负 OFFSET）
+//   - page_size 默认 20（<=0 由服务层归一为 20），最大 100，超限 InvalidArgument
+//     （负值注解放行，由 D5 / GC23 归一为 20——本包对 page_size 只下上界）
+//   - total 仅由服务端在 List 响应中按 COUNT 填充；请求侧的取值一律忽略
+//   - SQL 层统一 LIMIT ? OFFSET ?
 //
-// 注：proto 层不对 page/page_size 加 buf.validate 注解——proto3 标量无 presence，
-// protovalidate 对零值也执行规则，若加 gte 约束会把“未设置（0）走默认值钳制”
-// 的合法语义误拒为 InvalidArgument；边界校验由各服务 Go 代码完成（上限返 400）。
+// 注解口径：proto3 标量无 presence，protovalidate 对零值同样执行规则，故一律
+// 只下「零值可过」的界（gte: 0 / lte），不加 gte: 1——否则会把「未设置（0）
+// 走默认值」的合法语义误拒为 InvalidArgument。唯一例外是 page_size 的负值：
+// 注解不拦（无 gte），归服务层按 GC23 / D5 归一为 20。
+//
+// 生效前提：本包注解须经 G13 装配点（grpcx.NewServerUnaryInterceptors /
+// NewServerStreamInterceptors）挂接后才执行，各服务接线现状以 §3.9 P3 为准；
+// 未接线时上述边界由 pkg/db D5 兜底（同一组数值、同一 400 口径），故不构成穿透。
 //
 message Pagination {
-  // 页码，1-based，默认 1（<=0 视为 1）
-  int32 page = 1;
+  // 页码，1-based；0 / 未设置 → 1；负值 → InvalidArgument
+  int32 page = 1 [(buf.validate.field).int32 = {gte: 0, lte: 1000000}];
 
-  // 每页条数，默认 20，最大 100
-  int32 page_size = 2;
+  // 每页条数，默认 20（<=0 归一为 20），最大 100
+  int32 page_size = 2 [(buf.validate.field).int32 = {lte: 100}];
 
   // 总记录数（仅响应中填充，请求消息保持 0）
   int64 total = 3;
@@ -57,51 +70,34 @@ message Pagination {
 // string ↔ decimal 转换。
 //
 // 选择 string 而非 int64 "分" 的理由：
-//   不同币种的小数位数不同（日元无小数、科威特第纳尔 3 位小数），
-//   string + decimal 在 proto 层统一处理，避免各服务各自做单位换算。
+//   与 GC26 的 DECIMAL(12,2) 口径直接对齐，wire 上不存在任何「分」中间形态，
+//   各服务无需自行做单位换算（乘除 100 一律禁止，GC26 / FW23）。
+//   注：小数位按 GC26 固定 ≤2、不随币种变化；多币种小数位差异（如 3 位小数
+//   币种）属 MVP 后的演进项，届时须同步放宽本包 pattern 与 DB 列精度。
 //
-// REST API 对外使用 int64 分（符合前端 FW23 约束），
-// 转换由 gateway 或各服务 REST handler 层负责。
+// REST 与 gRPC 一律以十进制字符串传递（GC26 / FW23 已择定：禁止 number、
+// 禁止 int64「分」、禁止乘除 100），不存在任何「分」的中间形态。
+// 字符串须为十进制规范形：整数部分无多余前导零（"007.50" 被拒），小数位 ≤2；
+// 金额比较一律按数值语义（decimal 归一后），不按字符串相等。
+// 整数位 ≤10 + 小数位 ≤2 对应 DECIMAL(12,2)；调用方须先按 GC26 四舍五入到分。
 //
 message Money {
+  // 旧字段名 currency 已退役（GC26 唯一命名 currency_code、禁止 currency 别名；
+  // §3.9 P3 退役字段留痕）——**留名不留号**：字段号 2 由 currency_code 合法占用、
+  // 不可同时 reserved；此 reserved 使后续再引入 currency 别名在 buf build 即报错。
+  reserved "currency";
+
   // 十进制金额字符串，如 "199.99"、"0.05"、"1000"
-  string amount = 1 [(buf.validate.field).string = {min_len: 1, pattern: "^[0-9]+([.][0-9]+)?$"}];
+  // pattern 必须全串锚定（^…$）：protovalidate 的 string.pattern 以 CEL matches
+  // 实现、为**包含匹配**语义，漏锚会放行 "abc0.05xyz" 这类前后带杂字符的值（GC26）。
+  string amount = 1 [(buf.validate.field).string = {min_len: 1, max_len: 13, pattern: "^(0|[1-9][0-9]{0,9})([.][0-9]{1,2})?$"}];
 
-  // ISO 4217 三位货币码，如 "USD"、"EUR"、"CNY"
-  string currency = 2 [(buf.validate.field).string = {len: 3, pattern: "^[A-Z]{3}$"}];
-}
-
-// ---------------------------------------------------------------------------
-// Address — 国际地址通用表示
-// ---------------------------------------------------------------------------
-//
-// 用于合同渲染和物流信息。所有字段 optional——不同场景使用不同字段子集：
-//   - 合同地址：country、region、city、street、recipient_name
-//   - 物流地址：全部字段
-//
-// proto3 中未设置的标量字段默认值为空字符串，语义上等价于"未填写"。
-//
-message Address {
-  // ISO 3166-1 alpha-2 国家码，如 "US"、"CN"、"DE"
-  string country = 1;
-
-  // 州/省/地区
-  string region = 2;
-
-  // 城市
-  string city = 3;
-
-  // 街道地址（含门牌号）
-  string street = 4;
-
-  // 邮政编码
-  string postal_code = 5;
-
-  // 收件人姓名
-  string recipient_name = 6;
-
-  // 联系电话
-  string phone = 7;
+  // 货币码：本项目只涉及 USD（GC26 / PAY18 MVP 单币种、不做汇率转换），故在共享
+  // 消息内以 in 白名单单点拦死非 USD——否则非白名单币种可落库 CHAR(3) 后被跨币种
+  // Σ 金额直接相加而静默失真。上多币种时改此白名单即为**全服务级**变更（本包被
+  // 6 个服务包 import），须同步 GC26 / PAY18 与 DB 列口径。
+  // 命名口径：GC26 唯一命名 currency_code，禁止 currency 别名
+  string currency_code = 2 [(buf.validate.field).string = {in: ["USD"]}];
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +107,17 @@ message Address {
 // 各服务 Get*StatsRequest 均包含可选的 TimeRange 字段。
 // 空的 start_time 表示从最早记录开始，空的 end_time 表示到当前时刻，
 // 两者均空 = 全量统计（向后兼容默认行为）。
+// start_time > end_time **不由本包拦截**：按 U14 由服务层按空区间处理（返回全零
+// 聚合 + WARN）——该义务属各 Get*Stats 实现方、不因本包注释而免除；实现与接线
+// 进度以 §3.9 P3 为准，本文件不复制进度快照。
+//
+// 本包不加 CEL 校验的两条真实理由：① Timestamp 具**显式存在性**，「该侧不限」以
+// nil 表达（**非 epoch 0**），注解不涉及存在性；② epoch 0（1970-01-01T00:00:00Z）是
+// **合法**边界值（如「从最早记录起」），不得拦截。
+//
+// 时区口径：Timestamp 是绝对时间，wire 层不带时区；若统计按「自然日」聚合，
+// 日界一律按 Asia/Shanghai 在服务层换算（SQL 侧 CONVERT_TZ，GC28 ④），
+// proto 层不表达时区。
 //
 message TimeRange {
   // 起始时间（含），nil 表示不设下限
@@ -118,4 +125,16 @@ message TimeRange {
 
   // 结束时间（含），nil 表示不设上限
   google.protobuf.Timestamp end_time = 2;
+}
+
+// ---------------------------------------------------------------------------
+// StatsOptions — Dashboard 统计请求公共可选项
+// ---------------------------------------------------------------------------
+//
+// Get*Stats 系列（U14 / PR9 / PAY15 / OR10 / S20）共用；top_n 以本包为**唯一
+// 定义源**，各服务 proto 不得另行复制该字段（复制即形成同值双写的漂移源）。
+//
+message StatsOptions {
+  // 每个统计维度返回的最大条数；0 = 不限（MVP 默认）；负值 → InvalidArgument
+  int32 top_n = 1 [(buf.validate.field).int32 = {gte: 0}];
 }

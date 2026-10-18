@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/pkg/middleware"
+	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -53,7 +53,7 @@ type otpSendReq struct {
 func (h *AuthHandler) OTPSend(c *gin.Context) {
 	var req otpSendReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("邮箱格式无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid email format"))
 		return
 	}
 	if _, err := h.otpSvc.SendOTP(c.Request.Context(), req.Email); err != nil {
@@ -64,12 +64,15 @@ func (h *AuthHandler) OTPSend(c *gin.Context) {
 }
 
 type registerReq struct {
-	Email        string `json:"email" binding:"required,email"`
-	Password     string `json:"password" binding:"required"`
-	Name         string `json:"name" binding:"required"`
-	Country      string `json:"country" binding:"required"`
-	// min/max 在 binding 层拦截越界值（int8 截断绕过的第一道防线，service 层复查兜底）
-	RegionID     int    `json:"region_id" binding:"required,min=1,max=9"`
+	Email    string `json:"email" binding:"required,email"`
+	Password string `json:"password" binding:"required"`
+	Name     string `json:"name" binding:"required"`
+	Country  string `json:"country" binding:"required"`
+	// 只做 required（存在性）校验，**不在 binding 层写 min/max 值域**：区域值域的唯一
+	// 判据是 pkg/locale.ValidRegionIDInt（服务层 register.go 已复查），此处再抄一份
+	// `min=1,max=9` 只会形成无同步机制的第二事实源——locale 区域表一旦调整，
+	// binding 层会静默放行越界值。
+	RegionID     int    `json:"region_id" binding:"required"`
 	Language     string `json:"language" binding:"required"`
 	PublicKeyPem string `json:"public_key_pem" binding:"required"`
 	// role 白名单 customer/supplier（公开端点提权防线），缺省 customer；
@@ -83,18 +86,18 @@ type registerReq struct {
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req registerReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("注册参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid registration parameters"))
 		return
 	}
 	// 密码强度/姓名服务端复查：与 service 层同规则（单一事实源 model.ValidPassword/MaxNameLen），
 	// 提前拦截弱输入（GC6），service 层仍做最终防线。
 	if !model.ValidPassword(req.Password) {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("密码强度不足：至少 8 位且含字母+数字"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: at least 8 characters containing letters and digits"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("姓名必填且不超过 128 字符"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}
 	if req.Role == "" {
@@ -128,7 +131,7 @@ type loginReq struct {
 func (h *AuthHandler) Login(c *gin.Context) {
 	var req loginReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("邮箱或密码缺失"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("email or password is required"))
 		return
 	}
 	tokens, err := h.authSvc.Login(c.Request.Context(), req.Email, req.Password)
@@ -147,7 +150,7 @@ type refreshReq struct {
 func (h *AuthHandler) Refresh(c *gin.Context) {
 	var req refreshReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("refresh_token 缺失"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("refresh token is required"))
 		return
 	}
 	accessToken, refreshToken, err := h.authSvc.Refresh(c.Request.Context(), req.RefreshToken)
@@ -173,7 +176,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	}
 	var req changePasswordReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("密码参数缺失"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("password is required"))
 		return
 	}
 	if err := h.authSvc.ChangePassword(c.Request.Context(), userID, req.OldPassword, req.NewPassword); err != nil {

@@ -1,7 +1,7 @@
 // order.proto — order-svc gRPC 服务定义
 //
-// order-svc 的核心是编排角色（调 payment/contract/coupon/product），
-// gRPC 入站仅暴露 GetOrderStats 供 Dashboard 聚合调用。
+// order-svc 的核心是编排角色（调 payment-svc / ca-svc 合同模块 / product-svc 价格与优惠券模块 / user-svc），
+// gRPC 入站仅暴露 GetOrderStats 供 Dashboard 聚合调用（§4.7 被调方注 / §二 2.5 白名单 [gateway]）。
 
 syntax = "proto3";
 
@@ -12,14 +12,13 @@ option go_package = "github.com/cfac120/ganfanon/proto/gen/go/order/v1;order";
 import "common/v1/common.proto";
 import "buf/validate/validate.proto";
 
-// OrderExternalStatus — Dashboard 聚合用外部可见状态
-// 不暴露内部 11 状态细分（SOURCING/SOURCING_REVIEW 等，v4.0：QC_CHECK 并入 IN_PRODUCTION）给其他服务
-// 内部映射：
-//   DRAFT → 不纳入统计
+// OrderExternalStatus — Dashboard 聚合用外部可见状态（6 态，OR10 已登记）
+// 内部 10 态（OR1 单一事实来源）→ 外部 6 态映射，内部细分态不外泄：
 //   PENDING → PENDING
-//   CONFIRMED/SOURCING/SOURCING_REVIEW/SUPPLIER_SELECTED → CONFIRMED
-//   IN_PRODUCTION/QC_PASSED → IN_PRODUCTION
+//   CONFIRMED / SOURCING / SOURCING_REVIEW / SUPPLIER_SELECTED → CONFIRMED
+//   IN_PRODUCTION / QC_PASSED → IN_PRODUCTION（OR1：质检无独立状态，QC_PASSED 归入 IN_PRODUCTION）
 //   SHIPPED → SHIPPED; COMPLETED → COMPLETED; CANCELLED → CANCELLED
+// 无草稿态（OR1：PENDING 为入口状态）——该口径与 OR11 列表 status / CL43 详情 10 态时间线并存，两者状态名不同属预期
 enum OrderExternalStatus {
   ORDER_EXTERNAL_STATUS_UNSPECIFIED = 0;
   ORDER_EXTERNAL_STATUS_PENDING = 1;
@@ -30,57 +29,77 @@ enum OrderExternalStatus {
   ORDER_EXTERNAL_STATUS_CANCELLED = 6;
 }
 
-// RegionStats — 按区域统计
-message RegionStats {
-  string region = 1;
-  int64 order_count = 2;
-  common.v1.Money total_amount = 3;
+// OrderExternalStatusCount — 外部状态计数（status_distribution 的元素，取代无约束的 string map key）
+message OrderExternalStatusCount {
+  OrderExternalStatus status = 1;
+  int64 count = 2;
 }
 
-// SalesStats — 按销售统计
-// sales_name 为 Kafka U12 同步的本地冗余字段，无需跨服务查询
+// RegionStats — 按区域统计（GROUP BY orders.region_id）
+message RegionStats {
+  // 计价区域 1–9（对齐 orders.region_id TINYINT UNSIGNED、PR13 值域；区域名映射由展示侧按
+  // pkg/locale LO1 处理，proto 不传名称）。
+  // **本注解为文档性约束**：响应侧不经 protovalidate（G13 装配点未开响应校验），故脏数据
+  // region_id（历史行 / 手工修数据）不会被本注解拦下——服务层应按 U14 同款口径 **WARN 跳过该行、
+  // 不致整个 GetOrderStats 响应失败**；若未来开启响应校验，一条脏数据即会毁掉整个 Dashboard。
+  uint32 region_id = 1 [(buf.validate.field).uint32 = {gte: 1, lte: 9}];
+  int64 order_count = 2;
+  common.v1.Money total_amount = 3;  // 行原价口径 Σ original_price × qty（不含券分摊，OR10）
+}
+
+// SalesStats — 按销售统计（GROUP BY orders.sales_id）
+// sales_name = 下单一次性快照（CR3 写入，取自 CR2 ① 两次 GetUser），改名不回写（EV3）——
+// 故可能与 user-svc 当前姓名不一致，不跨服务查询（零跨服务调用，OR10）
 message SalesStats {
   string sales_id = 1;
   string sales_name = 2;
   int64 order_count = 3;
-  common.v1.Money total_amount = 4;
+  common.v1.Money total_amount = 4;  // 行原价口径 Σ original_price × qty（不含券分摊，OR10）
 }
 
-// SupplierStats — 按供应商统计
+// SupplierStats — 按供应商统计（GROUP BY orders.supplier_id）
+// 不含供应商名称：orders 无 supplier_name 冗余列（O1）、order-svc 无供应商副本
+// （user.supplier.changed 仅 sourcing-svc 消费，§2.2），统计路径零跨服务调用（OR10）
 message SupplierStats {
   string supplier_id = 1;
-  string supplier_name = 2;
+  reserved 2;              // 原 string supplier_name（order-svc 无本地数据源，按 P3 双留字段号与字段名）
+  reserved "supplier_name";
   int64 order_count = 3;
-  common.v1.Money total_amount = 4;
+  common.v1.Money total_amount = 4;  // 行原价口径 Σ original_price × qty（不含券分摊，OR10）
 }
 
-// CategoryStats — 按品类统计
+// CategoryStats — 按品类统计（JOIN order_items GROUP BY category）
 // category 取自 order_items.category 快照（下单时落库，不调 product-svc）
 message CategoryStats {
   string category = 1;
-  int64 quantity_sold = 2;
-  common.v1.Money total_amount = 3;
+  reserved 2;              // 原 int64 quantity_sold（销量口径需求未授权，按 P3 双留字段号与字段名）
+  reserved "quantity_sold";
+  common.v1.Money total_amount = 3;  // 行原价口径 Σ order_items.original_price × qty（不含券分摊，OR10）
 }
 
 // GetOrderStatsRequest — Dashboard 统计请求
 // time_range 可选，按订单创建时间筛选，空 = 全量
 message GetOrderStatsRequest {
   common.v1.TimeRange time_range = 1;
-  // 限制 by_region/by_sales/by_supplier/by_category 各维度返回条数
-  // 0 = 不限（MVP）；生产建议设 50~100，防止全量 GROUP BY 返回过大响应
-  int32 top_n = 2 [(buf.validate.field).int32.gte = 0];
+  // 各维度返回条数上限（common.v1.StatsOptions.top_n，0 = 不限；OR10）
+  common.v1.StatsOptions options = 2;
 }
 
 // GetOrderStatsResponse — Dashboard 统计响应
 //
-// 5 维 GROUP BY，全在本地库，零跨服务调用。
-// 注意：by_sales / by_supplier / by_category 为 repeated 字段，
-// MVP 阶段数据量有限可接受；业务增长后应增加 top_n 参数限制返回条数。
+// 5 维GROUP BY，全在本地库，零跨服务调用（订单数 + 状态分布 + 4 个维度）。
+// 各维度返回条数由请求侧 options.top_n 限制（0 = 不限，OR10）；各维度基数天然有界
+// （区域 9 / 品类为 L1 材质 / 销售与供应商为账号数），不构成无界返回。
+//
+// **5 个 Money 字段（total_revenue 与各维度 total_amount）的零值口径（OR10 登记）：无数据时
+// 一律返回 amount="0" + currency_code="USD"，不得返回 nil**——空 Money 不满足 common.v1.Money
+// 的注解（amount 有 min_len: 1、currency_code 为 in: ["USD"]）；统一回 "0" 可免 gateway SSR
+// 与前端三端各写一遍 nil 兜底（与 PAY15 同款口径）。
 message GetOrderStatsResponse {
   int64 total_orders = 1;                          // 订单总数
-  map<string, int64> status_distribution = 2;      // 按外部状态分布（key 小写: "pending"/"confirmed"/...）
-  common.v1.Money total_revenue = 3;               // 总收入
-  repeated RegionStats by_region = 4;              // 按区域（GROUP BY orders.region）
+  repeated OrderExternalStatusCount status_distribution = 2;  // 按外部状态分布（OR1 十态 → 外部六态，内部细分态不外泄；OR10）
+  common.v1.Money total_revenue = 3;               // 总收入 = Σ orders.total_amount（已扣 coupon_amount，PR20；与各维度行原价口径不要求相等，OR10）
+  repeated RegionStats by_region = 4;              // 按区域（GROUP BY orders.region_id）
   repeated SalesStats by_sales = 5;                // 按销售（GROUP BY orders.sales_id）
   repeated SupplierStats by_supplier = 6;          // 按供应商（GROUP BY orders.supplier_id）
   repeated CategoryStats by_category = 7;          // 按品类（JOIN order_items GROUP BY category）
@@ -89,5 +108,15 @@ message GetOrderStatsResponse {
 // OrderService — 订单服务
 service OrderService {
   // Dashboard 聚合统计（只读）
+  // 调用方 gateway：可重试 2 次 / 超时 3s / 各服务独立实例（§一 弹性表 `Get*Stats` 行、GW6 / GW8）
+  // 鉴权（GW6 / GC50 透传口径）——**两道独立闸门，不得以②代替①**：
+  //   ① 角色门禁：gateway 经 metadata `authorization` 透传终端用户 JWT，服务端一律以 pkg/jwtx
+  //      验签并 RequireRole(sales, inspector, admin, senior_admin)——**验签失败或角色不符
+  //      （含 customer / supplier）→ PermissionDenied**（GW6 / GC54；§9.6 的 /api/v1/dashboard
+  //      亦限内部员工角色）；
+  //   ② 统计范围过滤（OR10）：role=sales → 仅本人 sales_id 的订单（AD9）；inspector / admin /
+  //      senior_admin → 全量；JWT 未透传（内部调用）→ 返回全量 + WARN；已透传但验签失败 →
+  //      PermissionDenied（不降级、不返回全量）。
+  // 身份只走 metadata 透传，不得入消息字段（GC50）。
   rpc GetOrderStats(GetOrderStatsRequest) returns (GetOrderStatsResponse);
 }

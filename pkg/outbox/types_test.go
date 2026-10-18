@@ -224,11 +224,12 @@ func TestDefaultSerializer_Serialize_InjectTrace(t *testing.T) {
 	assert.True(t, foundTraceparent, "traceparent header should be injected")
 }
 
-func TestDefaultSerializer_Serialize_NoInjectorIsNoop(t *testing.T) {
-	// 未设置 traceInjector 时，trace header 不注入但序列化正常完成
+func TestDefaultSerializer_Serialize_TraceInjectedByDefault(t *testing.T) {
+	// 无条件口径：未经任何 SetTraceInjector / DisableTraceInjection，
+	// 构造出的 serializer 即自动注入 W3C trace header
 	s := outbox.NewDefaultSerializer("order-events", eventTypeMap)
 
-	traceCtx := json.RawMessage(`{"traceparent":"00-abc-def-01"}`)
+	traceCtx := json.RawMessage(`{"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}`)
 	record := outbox.OutboxRecord{
 		ID:           "uuid-8",
 		AggregateID:  "agg-8",
@@ -240,12 +241,60 @@ func TestDefaultSerializer_Serialize_NoInjectorIsNoop(t *testing.T) {
 	msg, err := s.Serialize(&record)
 	require.NoError(t, err)
 
-	// event_type header 存在
+	// event_type header 存在且映射为 dot.case
 	assert.Equal(t, "event_type", string(msg.Headers[0].Key))
+	assert.Equal(t, "order.confirmed", string(msg.Headers[0].Value))
 
-	// traceparent header 不应出现（noop injector 不注入）
+	var foundTraceparent bool
+	for _, h := range msg.Headers {
+		if string(h.Key) == "traceparent" {
+			foundTraceparent = true
+			assert.Contains(t, string(h.Value), "4bf92f3577b34da6a3ce929d0e0e4736")
+		}
+	}
+	assert.True(t, foundTraceparent, "traceparent should be injected by default (OB4)")
+}
+
+func TestDefaultSerializer_Serialize_DisableTraceInjection(t *testing.T) {
+	s := outbox.NewDefaultSerializer("order-events", eventTypeMap)
+	s.DisableTraceInjection()
+
+	traceCtx := json.RawMessage(`{"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}`)
+	record := outbox.OutboxRecord{
+		ID:           "uuid-9",
+		AggregateID:  "agg-9",
+		EventType:    "OrderConfirmed",
+		Payload:      json.RawMessage(`{"key":"val"}`),
+		TraceContext: traceCtx,
+	}
+
+	msg, err := s.Serialize(&record)
+	require.NoError(t, err)
 	for _, h := range msg.Headers {
 		assert.NotEqual(t, "traceparent", string(h.Key),
-			"without SetTraceInjector, traceparent should not be injected")
+			"after DisableTraceInjection, traceparent should not be injected")
 	}
+}
+
+func TestDefaultSerializer_SetTraceInjectorNilRestoresDefault(t *testing.T) {
+	s := outbox.NewDefaultSerializer("order-events", eventTypeMap)
+	s.DisableTraceInjection()
+	s.SetTraceInjector(nil) // 传 nil 恢复默认注入器
+
+	record := outbox.OutboxRecord{
+		ID:           "uuid-10",
+		AggregateID:  "agg-10",
+		EventType:    "OrderConfirmed",
+		Payload:      json.RawMessage(`{"key":"val"}`),
+		TraceContext: json.RawMessage(`{"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}`),
+	}
+	msg, err := s.Serialize(&record)
+	require.NoError(t, err)
+	var found bool
+	for _, h := range msg.Headers {
+		if string(h.Key) == "traceparent" {
+			found = true
+		}
+	}
+	assert.True(t, found, "SetTraceInjector(nil) should restore default injector")
 }

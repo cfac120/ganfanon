@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/pkg/middleware"
+	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/gin-gonic/gin"
@@ -56,7 +56,7 @@ type tagUpsertReq struct {
 func (h *SupplierHandler) TagUpsert(c *gin.Context) {
 	var req tagUpsertReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("标签参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid tag parameters"))
 		return
 	}
 	tags, err := h.supplierSvc.UpsertTag(c.Request.Context(), c.Param("id"), req.Category, *req.QualityStandard, middleware.CtxUserID(c))
@@ -91,7 +91,7 @@ type supplierListQuery struct {
 func (h *SupplierHandler) List(c *gin.Context) {
 	var req supplierListQuery
 	if err := c.ShouldBindQuery(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("分页或筛选参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid pagination or filter parameters"))
 		return
 	}
 	resp, err := h.supplierSvc.ListSuppliers(c.Request.Context(), store.SupplierQuery{
@@ -127,16 +127,16 @@ type reviewReq struct {
 func (h *SupplierHandler) Review(c *gin.Context) {
 	action := c.Param("action")
 	if action != "approve" && action != "reject" {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("action 仅支持 approve|reject"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("action must be one of: approve, reject"))
 		return
 	}
 	var req reviewReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("审核参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid review parameters"))
 		return
 	}
 	if action == "reject" && req.Reason == "" {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("拒绝审核必须附原因"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("a reason is required when rejecting"))
 		return
 	}
 	if err := h.supplierSvc.Review(c.Request.Context(), c.Param("id"), action, req.Reason, middleware.CtxUserID(c)); err != nil {

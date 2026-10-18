@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/handler"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -26,7 +27,7 @@ func TestCustomerHandler_List_SearchFilterPaginate(t *testing.T) {
 			return &service.CustomerListResponse{Items: []service.CustomerItem{}, Total: 0, Page: 1, PageSize: 25}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/customers?page=1&page_size=25&q=王")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers?page=1&page_size=25&q=王")
 	c.Set("user_id", "admin1")
 	c.Set("role", "admin")
 
@@ -48,7 +49,7 @@ func TestCustomerHandler_List_SalesScoped(t *testing.T) {
 			return &service.CustomerListResponse{Items: []service.CustomerItem{}, Total: 0, Page: 1, PageSize: 20}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/customers")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers")
 	c.Set("user_id", "sales1")
 	c.Set("role", "sales")
 
@@ -57,15 +58,23 @@ func TestCustomerHandler_List_SalesScoped(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
-func TestCustomerHandler_List_PageSizeOverflow(t *testing.T) {
-	h := newCustomerHandler(&mockCustomerSvc{})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/customers?page_size=101")
+// TestCustomerHandler_List_PageSizeUpperBoundDelegatedToService 锁分页上界的
+// 归属：binding 只拦负值，page_size>100 由 service 层 db.Paginate 判（映射 400），
+// handler 须把越界值原样透传。
+func TestCustomerHandler_List_PageSizeUpperBoundDelegatedToService(t *testing.T) {
+	var got store.CustomerQuery
+	h := newCustomerHandler(&mockCustomerSvc{
+		listFn: func(ctx context.Context, q store.CustomerQuery, operatorID, operatorRole string) (*service.CustomerListResponse, error) {
+			got = q
+			return &service.CustomerListResponse{}, nil
+		},
+	})
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers?page_size=101")
 
 	h.List(c)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	code, _ := errBody(t, w)
-	assert.Equal(t, apperr.ErrInvalidParam.Code, code)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 101, got.PageSize, "上界不由 binding 拦，须原样透传给 service")
 }
 
 func TestCustomerHandler_Detail_BasicOnly(t *testing.T) {
@@ -75,7 +84,7 @@ func TestCustomerHandler_Detail_BasicOnly(t *testing.T) {
 			return &service.CustomerItem{ID: "c1", Email: "a@b.com", Name: "张三", Status: "active", Country: "CN", RegionID: 1}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/customers/c1")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers/c1")
 	c.Params = gin.Params{{Key: "id", Value: "c1"}}
 	c.Set("user_id", "admin1")
 	c.Set("role", "admin")
@@ -102,7 +111,7 @@ func TestCustomerHandler_Detail_NotFound(t *testing.T) {
 			return nil, apperr.ErrNotFound.WithMessage("客户不存在")
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/customers/ghost")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers/ghost")
 	c.Params = gin.Params{{Key: "id", Value: "ghost"}}
 	c.Set("user_id", "admin1")
 	c.Set("role", "admin")
@@ -118,7 +127,7 @@ func TestCustomerHandler_Detail_SalesForbidden(t *testing.T) {
 			return nil, apperr.ErrForbidden.WithMessage("非本人名下客户")
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/customers/c1")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers/c1")
 	c.Params = gin.Params{{Key: "id", Value: "c1"}}
 	c.Set("user_id", "sales1")
 	c.Set("role", "sales")
@@ -138,7 +147,7 @@ func TestCustomerHandler_BindSales_Success(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"sales9"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"sales9"}`)
 	c.Params = gin.Params{{Key: "id", Value: "c1"}}
 	c.Set("user_id", "admin1")
 	c.Set("role", "admin")
@@ -156,7 +165,7 @@ func TestCustomerHandler_BindSales_SalesForbidden(t *testing.T) {
 			return apperr.ErrForbidden.WithMessage("销售无权换绑")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"sales9"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"sales9"}`)
 	c.Params = gin.Params{{Key: "id", Value: "c1"}}
 	c.Set("user_id", "sales1")
 	c.Set("role", "sales")
@@ -172,7 +181,7 @@ func TestCustomerHandler_BindSales_InvalidTarget(t *testing.T) {
 			return apperr.ErrInvalidParam.WithMessage("目标销售非启用状态")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"ghost"}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"ghost"}`)
 	c.Params = gin.Params{{Key: "id", Value: "c1"}}
 	c.Set("user_id", "admin1")
 	c.Set("role", "admin")
@@ -184,7 +193,7 @@ func TestCustomerHandler_BindSales_InvalidTarget(t *testing.T) {
 
 func TestCustomerHandler_BindSales_MissingSalesID(t *testing.T) {
 	h := newCustomerHandler(&mockCustomerSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{}`)
 	c.Params = gin.Params{{Key: "id", Value: "c1"}}
 	c.Set("user_id", "admin1")
 	c.Set("role", "admin")

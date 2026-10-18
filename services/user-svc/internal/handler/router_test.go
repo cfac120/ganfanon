@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/alicebob/miniredis/v2"
@@ -33,6 +34,14 @@ type fakeChecker struct {
 func (f fakeChecker) Name() string                    { return f.name }
 func (f fakeChecker) Check(ctx context.Context) error { return f.err }
 
+// noopRevocation 为零值吊销来源（从不吊销）：M4 的 JWTAuthWithRevocation 要求非 nil
+// store（nil 会在装配期 fail-fast——GC37 校验侧不得被静默降级绕过）。
+type noopRevocation struct{}
+
+func (noopRevocation) RevokedAt(context.Context, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
 // testJWTSecret 与各 Deps.JWTSecret 同值：测试身份经 M4 中间件自行验签（不信任 X-User-* 头）。
 const testJWTSecret = "test_secret"
 
@@ -46,7 +55,7 @@ func mustToken(t *testing.T, userID, role string) string {
 
 // newTestRouter 构造零依赖 router（仅探针路由，不触发 MySQL/Redis checker）。
 func newTestRouter() http.Handler {
-	return handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, TracerProvider: trace.NewTracerProvider()})
+	return handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, Revocation: noopRevocation{}, TracerProvider: trace.NewTracerProvider()})
 }
 
 func TestHealth(t *testing.T) {
@@ -73,6 +82,7 @@ func TestReady_RouterWiringFailingMySQL(t *testing.T) {
 
 	engine := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		DB:             db,
 		RDB:            rdb,
@@ -120,7 +130,7 @@ func TestReady_FailingChecker(t *testing.T) {
 // TestGRPCDispatch_NoGRPCServer HTTP/2 + application/grpc 请求进入 gRPC 分流，
 // grpcServer 未装配（nil）→ 503 占位响应（非 Gin 404）。
 func TestGRPCDispatch_NoGRPCServer(t *testing.T) {
-	h := handler.NewServer(handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, TracerProvider: trace.NewTracerProvider()}), nil)
+	h := handler.NewServer(handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, Revocation: noopRevocation{}, TracerProvider: trace.NewTracerProvider()}), nil)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.ProtoMajor = 2
@@ -133,7 +143,7 @@ func TestGRPCDispatch_NoGRPCServer(t *testing.T) {
 
 // TestGRPCDispatch_HTTP1ToGin HTTP/1.1 请求不走分流，进入 Gin 引擎。
 func TestGRPCDispatch_HTTP1ToGin(t *testing.T) {
-	h := handler.NewServer(handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, TracerProvider: trace.NewTracerProvider()}), nil)
+	h := handler.NewServer(handler.NewRouter(handler.Deps{JWTSecret: testJWTSecret, Revocation: noopRevocation{}, TracerProvider: trace.NewTracerProvider()}), nil)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 
@@ -148,6 +158,7 @@ func TestGRPCDispatch_HTTP1ToGin(t *testing.T) {
 func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		AuthSvc: &mockAuthSvc{
 			loginFn: func(ctx context.Context, email, password string) (*service.LoginTokens, error) {
@@ -205,6 +216,7 @@ func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 func TestRoutes_RequireRoleMatrix_Cert(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		CertAdminSvc: &mockCertAdminSvc{
 			listFn: func(ctx context.Context, q store.CertQuery) (*service.CertListResponse, error) {
@@ -250,6 +262,7 @@ func TestRoutes_RequireRoleMatrix_Cert(t *testing.T) {
 func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		CustomerSvc: &mockCustomerSvc{
 			updateUserNameFn: func(ctx context.Context, userID, newName string) (string, error) {
@@ -292,6 +305,7 @@ func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		CustomerSvc: &mockCustomerSvc{
 			listFn: func(ctx context.Context, q store.CustomerQuery, operatorID, operatorRole string) (*service.CustomerListResponse, error) {
@@ -348,6 +362,7 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		StaffSvc: &mockStaffSvc{
 			listFn: func(ctx context.Context, q store.StaffQuery) (*service.StaffListResponse, error) {
@@ -401,6 +416,7 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		SupplierSvc: &mockSupplierSvc{
 			listTagsFn: func(ctx context.Context, supplierID string) ([]model.SupplierTag, error) {

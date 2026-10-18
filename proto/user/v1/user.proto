@@ -1,7 +1,16 @@
 // user.proto — user-svc gRPC 服务定义
 //
-// user-svc gRPC 供 notify-svc 查询用户（含 sales_id，建立客户-销售路由映射）
-// 和 Gateway Dashboard 聚合统计。
+// 调用方白名单（§二 2.5）：notify-svc / order-svc / gateway / product-svc
+//   - GetUser：notify-svc（N5 建连取 sales_id）/ order-svc（CR2 ① name+sales_id 快照、
+//     ② region_id 作 GetProductPrice 入参；OR15 inspector 校验）/ product-svc（PR15 绑定关系校验）
+//   - ListUserIDsByRole：notify-svc（N21 解析 target_roles）/ product-svc（PR14 ①②③ 发券客户清单）
+//   - ListUsersByIDs：notify-svc（N19 邮件收件人 / N32 inbox 渲染）
+//   - GetUserStats：gateway（Dashboard 聚合）
+// 白名单经 grpcx.ServiceAuthInterceptor 校验 x-caller-service，属**声明式标识、非密码学认证**（GC50）。
+// **user-svc 自身不在白名单内**：#31 / #32（触发场景为供应商自助注册与审核，U20）的 `target_user_ids`
+//   由发布方在事务外经本地 store 解析（语义等价 `ListUserIDsByRole`），自调本服务一律
+//   `PermissionDenied`（白名单与自调口径的登记处：**N41 / U10 ⑤ / §2.5**）。
+// 弹性口径见各 rpc 注释（§一 gRPC 弹性策略汇总表）；可重试一律需调用前标记 grpcx.WithRetryable(ctx)。
 
 syntax = "proto3";
 
@@ -12,24 +21,35 @@ option go_package = "github.com/cfac120/ganfanon/proto/gen/go/user/v1;user";
 import "buf/validate/validate.proto";
 import "common/v1/common.proto";
 
-// User — 用户信息（gRPC 内部通信最小字段集）
-// 完整用户信息（含密码哈希、refresh token 等敏感字段）通过 REST 返回给客户端，
-// gRPC 层遵循最小权限原则，不暴露敏感数据。
+// User — 用户信息（gRPC 通信的**排他最小字段集**：§2.1 无调用点的字段一律不出 gRPC）
+// 完整用户信息（`status` / `cert_id` / `cert_status` / `cert_issued_at` / `must_change_password` /
+// `country` / `language`）经 REST `GET /api/v1/users/me` 返回；REST 与 gRPC 都**不返回口令哈希与任何
+// token**（U23）。本消息只承载 user_id / email / name / role / sales_id / region_id，其中 email 属
+// PII——仅内部链路流转，入日志一律经 pkg/logger.MaskEmail 脱敏（GC46）。
+// 区域一律以 region_id 表达——取值域 1–9 与 ID↔名称映射的唯一权威源是 `pkg/locale`（LO1：
+// **DB 不存任何区域表**，`users.region_id` 不建外键参照、合法性由 `model.ValidRegionID*` 判定，U1）；
+// 计价与权威口径只认 region_id（PR13 / J12 / CR2 ②），不返回区域名。
 message User {
+  reserved 5, 6, 7, 8;
+  reserved "country", "region", "status", "cert_id";
+  // 扩大解释例外（§3.9 P3 已登记）：下两名为 U10 ① 明列「不出现在 `User`」但从未在本消息
+  // 定义过的字段，一并留名以把该约束变成 buf build 可拦的机械约束；`language` 不在此列——
+  // 它按 U10 ② 合法出现在 UserContact（N19 / N32 / N43），同名并列易致阅读混淆。
+  reserved "cert_status", "cert_issued_at";
+
   string user_id = 1;
   string email = 2;
   string name = 3;
-  string role = 4;       // 角色名（customer/admin/sales 等）
-  string country = 5;    // ISO 3166-1 alpha-2
-  string region = 6;     // 区域名称
-  string status = 7;     // 账号状态（pending_review/active/disabled）
-  string cert_id = 8;    // 证书 ID（customer/supplier 注册时即时签发；员工为 NULL，见 requirements.md U2/U4）
-  string sales_id = 9;   // 绑定销售 user_id（仅 customer 角色非空，notify-svc 路由用）
+  // 角色名（固定 6 值，U7）：customer / sales / inspector / admin / senior_admin / supplier（无 order_tracker）
+  string role = 4;
+  string sales_id = 9;   // 绑定销售 user_id（仅 customer 角色非空，notify-svc 路由用；NULL → 空串）
+  uint32 region_id = 10; // 区域 ID（值域 1–9，权威源 `pkg/locale.ValidRegionID`，LO1；order-svc GetProductPrice 入参，CR2 ②）
 }
 
 // GetUserRequest — 按 ID 查用户
 message GetUserRequest {
-  string user_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 255];
+  // max_len 与 users 表列宽对齐（U1 `id VARCHAR(36)`，UUIDv4）
+  string user_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 36];
 }
 
 // GetUserResponse — 用户查询响应
@@ -37,26 +57,105 @@ message GetUserResponse {
   User user = 1;
 }
 
+// ListUserIDsByRoleRequest — 按角色列用户 ID
+message ListUserIDsByRoleRequest {
+  // 角色名（必填，固定 6 值）——本 `in` 表是 U7 与 **`pkg/jwtx` 角色常量 + `ValidRole`
+  // 白名单（跨服务共享词汇的单一事实源，GC25 登记其为 model 层可依赖的零依赖词汇包）**
+  // 的镜像；user-svc model 层的 `Role*` 按 LO4「以别名转发、服务内不复制词汇表」派生，
+  // **不是权威源**。新增角色须同改三处：U7 需求 / `pkg/jwtx` 角色常量 + `ValidRole`
+  // 白名单 / 本表 `in` 列表。只改本表与 model 层会使 JWT 验签侧 `ValidRole`
+  // 拒绝该角色 → 401。
+  // max_len 32 与 U1 `role VARCHAR(32)` 同源，仅在 `in` 之外的超长输入时兜底。
+  string role = 1 [(buf.validate.field).string = {min_len: 1, max_len: 32, in: [
+    "customer",
+    "sales",
+    "inspector",
+    "admin",
+    "senior_admin",
+    "supplier"
+  ]}];
+  // 区域 ID（可选；0 = 不限区域，U10 ④。值域 1–9，权威源 `pkg/locale.ValidRegionID`，LO1）
+  uint32 region_id = 2 [(buf.validate.field).uint32 = {lte: 9}];
+}
+
+// ListUserIDsByRoleResponse — 角色成员 ID 列表
+message ListUserIDsByRoleResponse {
+  // 该角色下 status=active 的用户 ID 全量返回（B2B 客户量级数百，MVP 不分页，U10 / PR14 ③）
+  repeated string user_ids = 1;
+}
+
+// ListUsersByIDsRequest — 按 ID 批量查联系信息
+message ListUsersByIDsRequest {
+  // max_len 与 users 表列宽对齐（U1 `id VARCHAR(36)`，UUIDv4）
+  // max_items 1000 = U10「B2B 客户量级为数百」留约 3× 余量，防无界 id 列表直落 SQL IN；超限由调用方分批
+  repeated string user_ids = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 1000
+    items: {string: {min_len: 1, max_len: 36}}
+  }];
+}
+
+// UserContact — 邮件投递与 inbox 渲染所需最小联系信息（N19 / N32）
+// **本消息承载批量 PII**：单次响应最多 1000 条（请求侧 max_items），`email` 入日志一律经
+// pkg/logger.MaskEmail 脱敏（GC46，唯一实现），与 User.email 同口径——批量路径一次漏脱敏
+// 即泄露上千条，故本消息与下方 rpc 注释各声明一次。
+message UserContact {
+  string user_id = 1; // 批量解析结果须带回 user_id 才能与 target_user_ids 归并对齐
+  string email = 2;   // 邮件收件人（N19）；PII，入日志一律 MaskEmail 脱敏（GC46）
+  string name = 3;    // 收件人 / inbox 展示名（N32）
+  string language = 4; // 语言偏好（LO3 13 值），随 inbox 行留存备查（N43）
+}
+
+// ListUsersByIDsResponse — 批量联系信息响应
+message ListUsersByIDsResponse {
+  // 未命中（用户不存在）的 id 一律**省略、不报错**；调用方按 UserContact.user_id 归并，不得依赖返回
+  // 顺序与请求同序（N32 的 {event_id, target_user_id} 幂等键据此取值）
+  repeated UserContact users = 1;
+}
+
 // GetUserStatsRequest — Dashboard 统计请求
 // time_range 可选，按用户注册时间筛选，空 = 全量
 message GetUserStatsRequest {
   common.v1.TimeRange time_range = 1;
+  // role_distribution / region_distribution 返回条数上限（common.v1.StatsOptions.top_n，0 = 不限；U14）
+  common.v1.StatsOptions options = 2;
 }
 
 // GetUserStatsResponse — Dashboard 统计响应
+// 各维度的 status 口径见 U14：仅 active_customers 叠加 status='active'，其余维度为账号全量计数。
 message GetUserStatsResponse {
   int64 total_users = 1;                       // 总用户数
   map<string, int64> role_distribution = 2;    // 按角色分布（key: 角色名）
   int64 active_customers = 3;                  // 活跃客户数（role=customer 且 status=active）
   int64 total_suppliers = 4;                   // 供应商总数
   map<string, int64> region_distribution = 5;  // 按区域分布（key: 区域名，value: customer 角色用户数）
+  int64 unassigned_customers = 6;              // 无绑定销售客户数（role=customer 且 sales_id IS NULL）
+  // ↑ 字段**登记处为 U14**（Dashboard 聚合响应字段清单 + status 口径：与 total_users /
+  //   role_distribution / total_suppliers / region_distribution 同为「账号全量计数」，
+  //   含 pending_review / disabled，服务层不得自行加 status 过滤）；**U8 是本状态的上游
+  //   成因**（销售自动分配算法在无匹配销售时回落 sales_id NULL + WARN），故两个编号
+  //   都引——查字段清单与 status 口径看 U14，查 NULL 的产生条件看 U8。
 }
 
 // UserService — 用户服务
 service UserService {
-  // 按 ID 查用户（含 sales_id，notify-svc WebSocket 连接时调用）
+  // 按 ID 查用户（含 sales_id / region_id，notify-svc WebSocket 连接时调用）
+  // 错误语义：user_id 不存在 → NotFound（不计入熔断，§一 状态码口径）；store 故障 → Unavailable。
+  // 弹性（§一）：order-svc / product-svc 方向可重试 2 次、超时 3s、无 CB；
+  //             notify-svc 方向可重试 2 次、超时 3s、独立 CB 实例。只读，可重试。
   rpc GetUser(GetUserRequest) returns (GetUserResponse);
-  // Dashboard 聚合统计（只读）
+  // Dashboard 聚合统计（只读，gateway 调用）
+  // 鉴权（GW6 / GC50 透传口径）：gateway 经 metadata `authorization` 透传终端用户 JWT，服务端一律以
+  // pkg/jwtx 验签并 RequireRole(sales / inspector / admin / senior_admin)，验签失败或角色不符 →
+  // PermissionDenied；不得因「仅 order-svc 的 GetOrderStats 需按销售过滤」而对本方法免鉴权。
+  // 弹性（§一）：gateway 方向可重试 2 次、超时 3s、各服务独立 CB 实例
   rpc GetUserStats(GetUserStatsRequest) returns (GetUserStatsResponse);
+  // 按角色列 active 用户 ID（notify-svc 解析 target_roles N21；product-svc 发券客户清单 PR14 ①②③）
+  // 弹性（§一）：product-svc 方向可重试 2 次、超时 3s、无 CB；
+  //             notify-svc 方向可重试 2 次、超时 3s、独立 CB 实例
+  rpc ListUserIDsByRole(ListUserIDsByRoleRequest) returns (ListUserIDsByRoleResponse);
+  // 按 ID 批量取 email / name / language（notify-svc 邮件投递 N19 与 inbox 渲染 N32）
+  // **响应含批量 PII（最多 1000 条 email）**：入日志一律经 pkg/logger.MaskEmail 脱敏（GC46）
+  // 弹性（§一）：notify-svc 方向可重试 2 次、超时 3s、独立 CB 实例
+  rpc ListUsersByIDs(ListUsersByIDsRequest) returns (ListUsersByIDsResponse);
 }
-

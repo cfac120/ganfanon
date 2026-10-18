@@ -258,7 +258,7 @@ func TestOTPVerify_ConsumesOnSuccess(t *testing.T) {
 	assert.Equal(t, int64(0), rdb.Exists(ctx, otpKey(email)).Val(), "成功核验必须消耗 OTP")
 
 	err := svc.VerifyOTP(ctx, email, "123456")
-	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码已过期或未发送")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "verification code has expired or was never sent")
 	assert.Equal(t, int64(0), rdb.Exists(ctx, triesKey(email)).Val(), "成功后失败计数应清除")
 }
 
@@ -273,7 +273,7 @@ func TestOTPSend_NewCodeClearsStaleTries(t *testing.T) {
 	require.NoError(t, err)
 	for range 2 {
 		err := svc.VerifyOTP(ctx, email, "000000")
-		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码错误")
+		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "incorrect verification code")
 	}
 
 	// 闸门过期后重发（码 B）
@@ -284,7 +284,7 @@ func TestOTPSend_NewCodeClearsStaleTries(t *testing.T) {
 
 	// B 错 1 次：计数=1 且 B 仍有效，不得作废
 	err = svc.VerifyOTP(ctx, email, "000000")
-	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码错误")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "incorrect verification code")
 	tries, err := rdb.Get(ctx, triesKey(email)).Result()
 	require.NoError(t, err)
 	assert.Equal(t, "1", tries)
@@ -351,7 +351,7 @@ func TestOTPVerify_WrongCode(t *testing.T) {
 	require.NoError(t, rdb.Set(ctx, otpKey(email), "123456", 5*time.Minute).Err())
 
 	err := svc.VerifyOTP(ctx, email, "999999")
-	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码错误")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "incorrect verification code")
 
 	stored, err := rdb.Get(ctx, otpKey(email)).Result()
 	require.NoError(t, err)
@@ -377,15 +377,15 @@ func TestOTPVerify_ThreeFailuresInvalidates(t *testing.T) {
 
 	for range 2 {
 		err := svc.VerifyOTP(ctx, email, "000000")
-		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码错误")
+		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "incorrect verification code")
 	}
 	err := svc.VerifyOTP(ctx, email, "000000")
-	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码已作废，请重新发送")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "verification code has been invalidated, please request a new one")
 
 	assert.Equal(t, int64(0), rdb.Exists(ctx, otpKey(email)).Val(), "3 次错误后 OTP 必须作废")
 	assert.Equal(t, int64(0), rdb.Exists(ctx, triesKey(email)).Val(), "作废后失败计数必须清除")
 
 	// 作废后正确码也不得通过（该码已被毁，需重新发送）
 	err = svc.VerifyOTP(ctx, email, "123456")
-	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "验证码已过期或未发送")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "verification code has expired or was never sent")
 }

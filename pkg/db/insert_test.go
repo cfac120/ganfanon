@@ -12,7 +12,7 @@ import (
 	"github.com/cfac120/ganfanon/pkg/db"
 )
 
-// D8 RED ①: 验证 SQL 生成正确 — 列名来自 db: tag，占位符数量一致，参数值正确。
+// 验证 SQL 生成正确：列名来自 db: tag，占位符数量一致，参数值正确。
 func TestInsertRow_GeneratesCorrectSQL(t *testing.T) {
 	sqlDB, mock := newMock(t)
 
@@ -36,7 +36,7 @@ func TestInsertRow_GeneratesCorrectSQL(t *testing.T) {
 	}
 }
 
-// D8 RED ②: 验证返回的 sql.Result 的 LastInsertId 正确。
+// 验证返回的 sql.Result 的 LastInsertId 正确。
 func TestInsertRow_ReturnsLastInsertID(t *testing.T) {
 	sqlDB, mock := newMock(t)
 
@@ -53,7 +53,7 @@ func TestInsertRow_ReturnsLastInsertID(t *testing.T) {
 	assert.Equal(t, int64(42), id)
 }
 
-// D8 RED ③: struct 含无 db: tag 的字段 — SQL 不含该列，也不作为参数。
+// struct 含无 db: tag 的字段：SQL 不含该列，也不作为参数。
 func TestInsertRow_SkipsUntaggedFields(t *testing.T) {
 	sqlDB, mock := newMock(t)
 
@@ -80,7 +80,7 @@ func TestInsertRow_SkipsUntaggedFields(t *testing.T) {
 	}
 }
 
-// D8 RED ④: 传入 nil src → 返回 error（不 panic）。
+// 传入 nil src → 返回 error（不 panic）。
 // 泛型签名已保证编译期指针约束，运行时 nil 指针仍需安全处理。
 func TestInsertRow_NilSrcReturnsError(t *testing.T) {
 	sqlDB, _ := newMock(t)
@@ -192,6 +192,69 @@ func TestInsertRow_AllZeroFieldsReturnsError(t *testing.T) {
 	_, err := db.InsertRow(ctx, sqlDB, "t", &u)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no db:-tagged non-zero fields")
+}
+
+// 列名与表名同口径校验，tag 含非法标识符即拒绝（不得裸拼进 SQL）。
+func TestInsertRow_InvalidColumnNameReturnsError(t *testing.T) {
+	sqlDB, _ := newMock(t)
+
+	type Evil struct {
+		ID int64 `db:"id; DROP TABLE users"`
+	}
+	e := Evil{ID: 1}
+	_, err := db.InsertRow(t.Context(), sqlDB, "users", &e)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid column name")
+}
+
+// 未导出字段带 db tag：reflect 取值后 Interface() 会 panic
+// （cannot return value obtained from unexported field），必须返回 error。
+// 字段为零值时同样报错——不得因「零值跳过」把同一结构体的问题变成时隐时现的 panic。
+func TestInsertRow_RejectsUnexportedTaggedField(t *testing.T) {
+	t.Run("non_zero", func(t *testing.T) {
+		sqlDB, mock := newMock(t)
+
+		src := unexportedField{Tabled: 1, hidden: "x"}
+		_, err := db.InsertRow(t.Context(), sqlDB, "users", &src)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unexported field")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("zero", func(t *testing.T) {
+		sqlDB, mock := newMock(t)
+
+		src := unexportedField{Tabled: 1} // hidden 为零值：也必须报错
+		_, err := db.InsertRow(t.Context(), sqlDB, "users", &src)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unexported field")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// unexportedField 供 TestInsertRow_RejectsUnexportedTaggedField 使用（低层结构体定义）。
+type unexportedField struct {
+	Tabled int64  `db:"id"`
+	hidden string `db:"name"`
+}
+
+// InsertRow 与 ScanRows 同口径：嵌套 struct 字段一律在校验期拒绝
+// （time.Time / sql.Null* 族除外），不得把整个 struct 值塞进参数等到 exec 期才报错。
+func TestInsertRow_RejectsNestedStruct(t *testing.T) {
+	sqlDB, mock := newMock(t)
+
+	type Nested struct {
+		Name string
+	}
+	type Row struct {
+		ID     int64  `db:"id"`
+		Detail Nested `db:"detail"`
+	}
+	_, err := db.InsertRow(t.Context(), sqlDB, "users", &Row{ID: 1})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nested struct")
+	// 校验先于 Exec：不得带病触达数据库。
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // 事务内写入: InsertRow 接受 *sql.Tx（Execer 接口，配合 WithTx 用于

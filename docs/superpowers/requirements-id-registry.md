@@ -8,19 +8,20 @@
 
 | 指标 | 数值 |
 |---|---|
-| 已定义编号（两份文档去重） | **590**（`requirements.md` 414 / `requirements-frontend.md` 176） |
+| 已定义编号（两份文档去重） | **591**（`requirements.md` 414 / `requirements-frontend.md` 177） |
 | 编号引用出现总数 | **2841** 处 |
 | 系列数 | 38（多字母 22 + 单字母 16） |
-| 封存缺号 | **35**（GC 11 / AD 11 / CL 11 / EV 1 / SP 1） |
+| 封存缺号 | **36**（GC 11 / AD 12 / CL 11 / EV 1 / SP 1；与 §二 清单行逐系列计数一致，`doclint` E 段实测同值） |
 | 真悬空引用（引用不存在的号） | **0** |
 
 ## 二、封存缺号清单
 
 | 系列 | 号域 | 缺号 | 状态与原因 |
 |---|---|---|---|
-| GC | 1–55（实有 44） | GC3, GC4, GC9, GC10, GC11, GC12, GC13, GC22, GC30, GC31, GC51 | 封存（原因待考） |
-| AD | 1–77（实有 66） | AD15, AD16, AD23, AD24, AD43, AD44, AD45, AD46, AD60, AD61, AD62 | AD24：删除并封存（2026-09-12，与 AD17 重复）；其余 10 个封存（原因待考） |
-| CL | 1–67（实有 56） | CL4, CL6, CL14, CL15, CL17, CL35, CL49, CL50, CL51, CL52, CL53 | CL4：删除并封存（2026-09-12，重复条目）；CL6 / CL35：删除并封存（2026-09-12，空壳转发）；其余 8 个封存（原因待考） |
+| INF | 1–10（实有 10） | 无 | 2026-10-04 补登记：基础设施与本地栈系列（`requirements.md` §四之后，未拆件），此前未入本台账致 `doclint` F 段报未登记前缀；无缺号 |
+| GC | 1–56（实有 45） | GC3, GC4, GC9, GC10, GC11, GC12, GC13, GC22, GC30, GC31, GC51 | 封存（原因待考） |
+| AD | 1–77（实有 65） | AD15, AD16, AD23, AD24, AD43, AD44, AD45, AD46, AD48, AD60, AD61, AD62 | AD24：删除并封存（2026-09-12，与 AD17 重复）；AD48：删除并封存（2026-10-01，产品模型改 SPU-SKU 后区域系数改为全局只读表 `region_coefficients`（PR13），按产品维护区域定价的页面取消）；其余 10 个封存（原因待考） |
+| CL | 1–68（实有 57） | CL4, CL6, CL14, CL15, CL17, CL35, CL49, CL50, CL51, CL52, CL53 | CL4：删除并封存（2026-09-12，重复条目）；CL6 / CL35：删除并封存（2026-09-12，空壳转发）；其余 8 个封存（原因待考） |
 | EV | 1–10（实有 9） | EV4 | 封存（原因待考） |
 | SP | 1–22（实有 21） | SP18 | 封存（原因待考） |
 
@@ -45,6 +46,8 @@
 | 单元格内裸竖线（渲染多一列） | `requirements.md` L573（U2）、`requirements-frontend.md` L150（CL1b），均为 `` `customer|supplier` `` | 转义为 `` `customer\|supplier` `` | `doclint` D2 段：无 |
 | 行尾缺闭合竖线 | `requirements.md` L767（O1） | 补 ` \|` | `doclint` D3 段：无 |
 | GC43 附表缺失（决定 4） | `requirements.md` L218–L226 | 新增附表 GC43-A（`SERVICE_NAME` / `GIN_MODE`）+ 地址类变量防别名口径 | `doclint` 全项：表格异常 0 / 退出码 0 |
+| 编号合并与代码迁移（2026-09-24） | `requirements.md` §3.5 J5 / J6 / J7 → §3.8 M4（身份中间件实现由 `pkg/jwtx` 迁 `pkg/middleware`） | J5 / J6 / J7 **留号 + 行内标注合并原因**（治理 §三 3，不物理删行、不复用号）；J 系列末尾新增 **J14**（`NewTokenValidator`，J2 验签面热路径入口） | `doclint`：定义 627 / 真悬空 0 / 撞号 0 / 表格异常 0 / 裸 `SE#` 0 / 退出码 0；J 系列 15 条（1–14）无缺号 |
+| 产品模型 SPU-SKU 重构（2026-10-01） | `requirements/4.2-product-svc.md` PR1–PR4 / PR8 / PR9 / PR11–PR13 / PR16、`requirements.md` §2.1 / L18 / §9.2 / FE7、`requirements-frontend.md` CL11–CL13 / CL16 / CL22 / CL26 / CL31 / AD47 / AD50 / AD55 / AD57、`requirements/4.7-order-svc.md` O1 / CR2 / CR3 / 弹性清单、`ganfanon.md`（服务职责表 / §品类与匹配口径 / 券模板口径 / 价格公式 4 处）、`proto/product/v1/product.proto`（产品模块） | 产品粒度由货号级改为 **SPU（材质 × 花色）+ SKU（器型 × 尺寸，新表 `skus`）**；分类树砍 L2 器型、仅留 L1 材质单层；`region_prices`（按产品覆盖）→ 全局只读 `region_coefficients`；gRPC 新增 `GetSku`、`GetProductPrice` 入参改 `sku_id`；**AD48 删除并封存**；L18 移除 `region_price_changed`（无运行期定价变更端点）；`order_items` 增 `sku_id` 列（`product_id` 保留为 SPU 冗余，`order.completed` 的 `product_ids` 口径不变）；下单链路（CR2 请求行 / 快照 / 差异明细）全量改 SKU 粒度 | `doclint`：退出码 0、真悬空 0、表格异常 0、缺号 36（全部封存） |
 
 变更范围核对：与冻结基线逐行比对，`requirements.md` 仅 1 处新增（9 行）+ 10 处目标行修改；`requirements-frontend.md` 仅 1 处目标行修改；无其它行被改动。当期 `doclint` 汇总：定义 590 / 引用 2844 / 真悬空 0 / 撞号 0 / 表格异常 0 / 缺号 35（全部封存）/ 退出码 0。
 

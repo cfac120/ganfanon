@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/logger"
@@ -145,11 +147,20 @@ func TestFromContext_NilContext(t *testing.T) {
 	assert.NotEmpty(t, entries) //意味着可以正常写日志
 }
 
-// TestNew_PanicsBeforeInit verifies L() and S() panic before initialization.
-func TestNew_PanicsBeforeInit(t *testing.T) {
+// TestNew_NopFallbackBeforeInit 验证未初始化时 L()/S()/LFromContext 回退为进程级
+// no-op logger：恒非 nil、不 panic、写入为空操作，且 Current() 仍为 nil（不影响 New
+// 的生命周期）；两次回退取到同一实例（sync.OnceValue）。
+func TestNew_NopFallbackBeforeInit(t *testing.T) {
 	logger.Reset()
-	assert.Panics(t, func() { logger.L() })
-	assert.Panics(t, func() { logger.S() })
+	require.Nil(t, logger.Current(), "Reset 后 Current() 仍应为 nil")
+
+	l := logger.L()
+	require.NotNil(t, l, "未初始化时 L() 应回退为非 nil no-op logger")
+	assert.Same(t, logger.L(), logger.L(), "回退实例应为进程级共享的同一 no-op logger")
+	assert.NotPanics(t, func() { l.Info("dropped-by-nop-fallback") }, "no-op logger 写入不得 panic")
+	assert.NotPanics(t, func() { logger.S().Info("x") }, "S() 亦回退为 no-op，不得 panic")
+	assert.NotPanics(t, func() { logger.LFromContext(context.Background()).Warn("x") },
+		"LFromContext 随 L() 天然安全，未初始化时不得 panic")
 }
 
 // TestNew_FileOutput verifies log entries are written as valid JSON to file.
@@ -431,7 +442,7 @@ func TestNewFromEnv_ValidEnv(t *testing.T) {
 	assert.True(t, found, "应产生业务日志文件")
 }
 
-// TestNewFromEnv_NoEnv verifies NewFromEnv falls back to the GC43 documented defaults
+// TestNewFromEnv_NoEnv verifies NewFromEnv falls back to the documented defaults
 // when optional env vars are unset：LOG_MODE=production（→ stdout 单流）、LOG_LEVEL=info。
 func TestNewFromEnv_NoEnv(t *testing.T) {
 	logger.Reset()
@@ -446,7 +457,7 @@ func TestNewFromEnv_NoEnv(t *testing.T) {
 	require.NoError(t, err)
 	defer cleanup()
 
-	// GC43 默认 mode=production / level=info → debug 被过滤，info 写 stdout
+	// 默认 mode=production / level=info → debug 被过滤，info 写 stdout
 	l := logger.L()
 	l.Debug("debug should not appear")
 	l.Info("info should appear")
@@ -458,7 +469,7 @@ func TestNewFromEnv_NoEnv(t *testing.T) {
 	assert.Contains(t, out, "info should appear")
 }
 
-// TestNew_DefaultsFollowGC43 verifies New() 的内置默认与 GC43 登记值一致：
+// TestNew_DefaultsFollowGC43 verifies New() 的内置默认与登记值一致：
 // mode=production → JSON 单流 stdout（不写 stderr、不落文件）、level=info，
 // 且 ts 为 epoch 毫秒（对齐 ES 索引模板 `ts: date` 的默认 format epoch_millis）。
 func TestNew_DefaultsFollowGC43(t *testing.T) {
@@ -535,7 +546,7 @@ func TestNewFromEnv_MissingServiceName(t *testing.T) {
 	assert.Panics(t, func() { logger.MustNewFromEnv() })
 }
 
-// TestNewFromEnv_RotationEnv verifies LOG_MAX_* 注入（GC43）：合法生效、
+// TestNewFromEnv_RotationEnv verifies LOG_MAX_* 注入：合法生效、
 // 非数字/越界 fail-fast、留空按未设置取默认。
 func TestNewFromEnv_RotationEnv(t *testing.T) {
 	cases := []struct {
@@ -601,7 +612,7 @@ func TestWithRotation_Bounds(t *testing.T) {
 	defer cleanup()
 }
 
-// TestWithLevel_RegisteredLevelsOnly verifies L5 只登记四档：大小写不敏感，
+// TestWithLevel_RegisteredLevelsOnly verifies 只登记四档：大小写不敏感，
 // dpanic / panic / fatal 等超出登记集的值一律报错。
 func TestWithLevel_RegisteredLevelsOnly(t *testing.T) {
 	dir := t.TempDir()
@@ -658,7 +669,7 @@ func TestSFromContext(t *testing.T) {
 	assert.Contains(t, string(content), traceID.String())
 }
 
-// TestWithServiceName_RejectsTraversal 验证 GR100 修复：SERVICE_NAME 直接拼接到
+// TestWithServiceName_RejectsTraversal 验证路径穿越拦截：SERVICE_NAME 直接拼接到
 // filepath.Join(logDir, service+"_log.json")，若不拦截 ../ 会造成路径穿越。
 // 白名单：^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$。
 func TestWithServiceName_RejectsTraversal(t *testing.T) {
@@ -703,12 +714,12 @@ func TestWithServiceName_RejectsTraversal(t *testing.T) {
 	}
 }
 
-// TestWithAuditRotation_Bounds 验证审计轮转参数校验（GR46 365 天下限不可路）。
+// TestWithAuditRotation_Bounds 验证审计轮转参数校验（365 天下限不可越过）。
 func TestWithAuditRotation_Bounds(t *testing.T) {
 	dir := t.TempDir()
 	logger.Reset()
 
-	// age 低于 365（GC46下限）
+	// age 低于 365 下限
 	_, err := logger.New(logger.WithMode("development"), logger.WithLogDir(dir), logger.WithAuditRotation(100, 100, 364))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "365")
@@ -770,15 +781,15 @@ func TestNewFromEnv_AuditRotationEnv(t *testing.T) {
 	}
 }
 
-// TestSetTestLogger_NilPanics 验证 GR103：nil 传入直接 panic，避免后续 L() 报错时
+// TestSetTestLogger_NilPanics 验证 nil 传入直接 panic，避免后续 L() 报错时
 // 排障方向跑偏（Reset() 是清空的唯一合法路径）。
 func TestSetTestLogger_NilPanics(t *testing.T) {
 	logger.Reset()
 	assert.Panics(t, func() { logger.SetTestLogger(nil) },
 		"SetTestLogger(nil) 应 panic")
-	// panic 后全局 logger 仍为 nil（未被覆盖）
-	assert.Panics(t, func() { logger.L() },
-		"SetTestLogger(nil) panic 后 L() 仍应 panic（未被注入 nil）")
+	// panic 后全局未被覆盖：Current() 仍 nil，L() 回退为非 nil no-op（不再 panic）。
+	assert.Nil(t, logger.Current(), "SetTestLogger(nil) panic 后全局应仍为 nil")
+	assert.NotNil(t, logger.L(), "L() 应回退为 no-op，不因未注入而 panic")
 }
 
 // TestNew_DualFileSeparation 验证业务与审计落到两个独立文件（双 fileWriter 拆分）：
@@ -817,22 +828,6 @@ func TestNew_DualFileSeparation(t *testing.T) {
 	assert.Contains(t, string(auditContent), `"msg":"audit"`)
 	assert.Contains(t, string(auditContent), "audit_failure")
 	assert.NotContains(t, string(auditContent), "business_msg", "审计文件不得含业务日志")
-}
-
-// TestL_PanicMessageIsClear 验证 GR106：未初始化时 L() panic 消息可读，
-// 包含包名与修复提示（避免旧消息 "Logger need initial" 的语法错）。
-func TestL_PanicMessageIsClear(t *testing.T) {
-	logger.Reset()
-	defer func() {
-		r := recover()
-		require.NotNil(t, r, "L() 应 panic")
-		msg, ok := r.(string)
-		require.True(t, ok, "panic 值应为 string")
-		assert.Contains(t, msg, "pkg/logger", "panic 消息应包含包名")
-		assert.Contains(t, msg, "not initialized", "panic 消息应说明未初始化")
-		assert.NotContains(t, msg, "need initial", "旧消息应已被替换")
-	}()
-	_ = logger.L()
 }
 
 // TestWithLogDir_RejectsEmpty 验证 WithLogDir 对空串 fail-fast（与 WithServiceName 对齐）。
@@ -898,4 +893,231 @@ func TestNew_ProductionWithLogDirFails(t *testing.T) {
 	_, err = logger.NewFromEnv()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "LOG_DIR")
+}
+
+// TestNew_RepeatedNewSupersedesPrevious 验证重复 New 的生命周期：后一个实例接管全局并
+// 关闭前一个实例的写入器（不累积句柄）；cleanup 只解绑「自己那一份」实例，
+// 已过期实例的 cleanup 不得误杀当前实例；当前实例 cleanup 后全局解绑（Current() 为 nil），
+// L() 回退为 no-op。
+func TestNew_RepeatedNewSupersedesPrevious(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+
+	cleanup1, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("dup-1"),
+	)
+	require.NoError(t, err)
+	cleanup2, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("dup-2"),
+	)
+	require.NoError(t, err)
+	t.Cleanup(cleanup2)
+
+	// 过期实例的 cleanup 不得影响当前实例
+	cleanup1()
+	logger.L().Info("still-current")
+	_ = logger.L().Sync()
+
+	// 当前实例 cleanup 后解绑全局（Current() 为 nil），L() 回退为 no-op，日志仍已落盘
+	cleanup2()
+	assert.Nil(t, logger.Current(), "cleanup 后 Current() 应为 nil")
+	assert.NotNil(t, logger.L(), "cleanup 后 L() 应回退为非 nil no-op logger")
+	assert.NotPanics(t, func() { logger.L().Warn("logged-after-shutdown") },
+		"停机（cleanup 置 nil）后直连 logger 的记录点不得再把进程拖崩")
+
+	rows := readJSONLines(t, filepath.Join(dir, "dup-2_log.json"))
+	require.Len(t, rows, 1)
+	assert.Equal(t, "still-current", rows[0]["msg"])
+}
+
+// TestFromContext_TraceIDWithoutSpanID 验证「有 trace_id 无 span_id」分支：
+// 只注入 trace_id，不 panic、不产生空 span_id 字段。
+func TestFromContext_TraceIDWithoutSpanID(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("trace-only"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	traceID, err := trace.TraceIDFromHex("0102030405060708090a0b0c0d0e0f10")
+	require.NoError(t, err)
+	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID}) // SpanID 留零值
+	require.False(t, spanCtx.HasSpanID(), "本用例前提：span_id 缺失")
+
+	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
+	logger.LFromContext(ctx).Info("trace_only")
+	_ = logger.L().Sync()
+
+	rows := readJSONLines(t, filepath.Join(dir, "trace-only_log.json"))
+	require.Len(t, rows, 1)
+	assert.Equal(t, traceID.String(), rows[0]["trace_id"], "trace_id 必须注入")
+	assert.NotContains(t, rows[0], "span_id", "span_id 缺失时不得落空字段")
+}
+
+// TestNew_WritesDroppedAfterCleanup 验证 cleanup 关闭写入器后，已持有旧
+// *zap.Logger 的写者被 core 层丢弃——不得把日志写进已 Close 的 lumberjack
+// （那会重新 open 新句柄且该句柄无人能再关闭 → 停机排空期泄漏 fd）。
+func TestNew_WritesDroppedAfterCleanup(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("after-close"),
+	)
+	require.NoError(t, err)
+
+	held := logger.L() // 在 cleanup 前持有旧 logger 引用
+	held.Info("before_close")
+	_ = held.Sync()
+
+	before := readJSONLines(t, filepath.Join(dir, "after-close_log.json"))
+	require.Len(t, before, 1)
+
+	cleanup()
+
+	// 旧引用继续写：不得 panic，也不得落盘（写入被丢弃）
+	require.NotPanics(t, func() {
+		held.Info("after_close")
+		held.Warn("after_close_warn")
+	})
+	_ = held.Sync()
+
+	after := readJSONLines(t, filepath.Join(dir, "after-close_log.json"))
+	assert.Len(t, after, 1, "cleanup 后旧 logger 的写入必须被丢弃，不得落到已关闭的写入器")
+	assert.Equal(t, "before_close", after[0]["msg"])
+}
+
+// TestNew_PreviousInstanceDroppedAfterSupersede 验证另一条路径：重复 New 取代
+// 上一实例后，旧实例的并发写者同样被丢弃，新实例不受影响。
+func TestNew_PreviousInstanceDroppedAfterSupersede(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+
+	cleanup1, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("superseded"),
+	)
+	require.NoError(t, err)
+	heldOld := logger.L()
+	heldOld.Info("old_before")
+	_ = heldOld.Sync()
+
+	cleanup2, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("current"),
+	)
+	require.NoError(t, err)
+	defer cleanup2()
+
+	require.NotPanics(t, func() { heldOld.Info("old_after") })
+	_ = heldOld.Sync()
+
+	oldRows := readJSONLines(t, filepath.Join(dir, "superseded_log.json"))
+	require.Len(t, oldRows, 1, "被取代实例的写入必须被丢弃")
+	assert.Equal(t, "old_before", oldRows[0]["msg"])
+
+	// 新实例照常工作
+	logger.L().Info("new_write")
+	_ = logger.L().Sync()
+	newRows := readJSONLines(t, filepath.Join(dir, "current_log.json"))
+	require.Len(t, newRows, 1)
+	assert.Equal(t, "new_write", newRows[0]["msg"])
+
+	cleanup1() // 过期实例的 cleanup 不得影响当前实例
+	assert.NotPanics(t, func() { logger.L().Info("still-current") })
+}
+
+// TestNew_LogPathIsDirectoryFailsFast 验证既有日志路径不可写（此处用「路径是目录」
+// 制造 OpenFile 失败）时初始化必须 fail-fast，而非静默通过、首次写日志才炸。
+// 该构造在 root 下同样成立，故不依赖权限位（对照 TestNew_UnwritableLogDir 的 chmod 方案）。
+func TestNew_LogPathIsDirectoryFailsFast(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "probe-svc_log.json"), 0755))
+
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("probe-svc"),
+	)
+	require.Error(t, err, "既有日志路径不可写时必须 fail-fast")
+	assert.Nil(t, cleanup)
+	assert.Contains(t, err.Error(), "probe-svc_log.json")
+}
+
+// TestNew_UnwritableLogDir 的补充说明：本包 fail-fast 探针的**目录可写性**分支依赖权限位，
+// 在 root 下会被 t.Skip（root 不受目录权限限制，属 CI/容器环境的既有限制）；
+// 「既有日志路径不可写」分支改由 TestNew_LogPathIsDirectoryFailsFast 以 EISDIR 覆盖，
+// root 下同样生效。
+
+// TestConcurrent_AuditAndBusinessLogging 验证核心树在并发写入下无竞态且分流正确：
+// auditFilterCore 的 msg 分流、redactCore 的字段重写、两个 core 共享的 jsonEncoder、
+// 以及 lumberjack 的并发写。本用例须在 -race 下通过（当前实现的安全前提：
+// zap v1.28 jsonEncoder.EncodeEntry 走 enc.clone() 取副本）。
+func TestConcurrent_AuditAndBusinessLogging(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("concurrent"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	const (
+		workers = 8
+		perWkr  = 50
+	)
+	var wg sync.WaitGroup
+	for w := range workers {
+		// Go 1.25+ 的 WaitGroup.Go 取代 Add(1)+go+defer Done() 三件套
+		wg.Go(func() {
+			// 经 With 注入字段：同时覆盖 auditFilterCore.With 与 redactCore.With
+			l := logger.L().With(zap.Int("worker", w))
+			for range perWkr {
+				logger.Audit(l, fmt.Sprintf("U-%d", w), "login", "user:U-1", "success")
+				logger.AuditFailure(l, "U-1", "login", "user:U-1", "failed")
+				logger.AuditWithFields(l, "U-2", "register", "user:U-2", "success",
+					zap.String("mail", fmt.Sprintf("w%d@example.com", w)),
+					zap.String("token_id", "jti-abc"),
+				)
+				l.Info("business", zap.String("k", "v"))
+			}
+		})
+	}
+	wg.Wait()
+	_ = logger.L().Sync()
+
+	audits := readJSONLines(t, filepath.Join(dir, "concurrent_audit.json"))
+	require.Len(t, audits, workers*perWkr*3, "审计行数 = 3 × workers × perWkr")
+	withExtra := 0
+	for _, m := range audits {
+		require.Contains(t, []any{"audit", "audit_failure"}, m["msg"], "审计文件不得混入业务日志")
+		mail, ok := m["mail"].(string)
+		if !ok {
+			continue // AuditFailure 行按契约不带附加字段
+		}
+		withExtra++
+		assert.Regexp(t, `^w\d*\*\*\*@example\.com$`, mail, "并发路径下脱敏不得失效")
+		assert.Equal(t, "jti-abc", m["token_id"], "deny-list 不得误伤标识符字段")
+	}
+	assert.Equal(t, workers*perWkr, withExtra, "带附加字段的审计行数 = workers × perWkr")
+
+	biz := readJSONLines(t, filepath.Join(dir, "concurrent_log.json"))
+	require.Len(t, biz, workers*perWkr, "业务行数 = workers × perWkr")
+	for _, m := range biz {
+		assert.Equal(t, "business", m["msg"], "业务文件不得混入审计日志")
+	}
 }

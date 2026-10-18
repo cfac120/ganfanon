@@ -11,23 +11,9 @@ import "github.com/cfac120/ganfanon/pkg/locale"
 // 注册（U2）与员工创建（U18）的 country 入参校验共用；前端 CL1 静态渲染同列表。
 func ValidCountry(code string) bool { return locale.ValidCountry(code) }
 
-// 语言常量（ISO 639-1，users.language，注册/员工创建表单必填）——locale 包别名。
-// 本项目仅支持以下主要语言；LanguageEnglish 为销售分配语言两级匹配的回退语言（U8）。
-const (
-	LanguageChinese    = locale.LanguageChinese    // 汉语
-	LanguageEnglish    = locale.LanguageEnglish    // 英语（U8 回退语言，国际通用）
-	LanguageSpanish    = locale.LanguageSpanish    // 西班牙语
-	LanguageGerman     = locale.LanguageGerman     // 德语
-	LanguageRussian    = locale.LanguageRussian    // 俄语
-	LanguageHindi      = locale.LanguageHindi      // 印度语
-	LanguageFrench     = locale.LanguageFrench     // 法语
-	LanguageIndonesian = locale.LanguageIndonesian // 印度尼西亚语
-	LanguagePortuguese = locale.LanguagePortuguese // 葡萄牙语
-	LanguageJapanese   = locale.LanguageJapanese   // 日语
-	LanguageItalian    = locale.LanguageItalian    // 意大利语
-	LanguageBengali    = locale.LanguageBengali    // 孟加拉语
-	LanguageArabic     = locale.LanguageArabic     // 阿拉伯语
-)
-
 // ValidLanguage 校验语言是否在支持白名单内。
+//
+// 语言**常量**不再在本包转别名：词汇表的唯一列表在 pkg/locale（常量与白名单同源，
+// 见 pkg/locale/language.go），需要具体语言值的调用方直接引用 `locale.Language*`——
+// 多一层别名就等于多一处手工同步点（新增语言时本包不会报错，服务侧静默停在旧词汇）。
 func ValidLanguage(lang string) bool { return locale.ValidLanguage(lang) }

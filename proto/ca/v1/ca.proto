@@ -1,9 +1,13 @@
 // ca.proto — ca-svc gRPC 服务定义（ST4：同一 proto 包内含两个 service）
 //
 // ca-svc 是纯 gRPC 服务（无 REST），一个进程承载两个模块（ST4 / §八）：
-//   - 证书模块（§4.3）：X.509 证书签发 / 验签 / 吊销 —— service CertificateService
-//   - 合同模块（§4.5）：合同 HTML 渲染 / 签章协调 / 作废 —— service ContractService（in-process 调证书模块验签）
-// 不直接面对客户端，不参与 Kafka。外部调用方：user-svc（注册签发 / 补发 / 吊销）、order-svc（合同渲染与签章）。
+//   - 证书模块（§4.3）：X.509 证书签发 / 验签 / 吊销 / 单证查询 —— service CertificateService
+//   - 合同模块（ca-svc 内子模块，§4.5）：合同 HTML 渲染 / 提交签名 / 作废 / 状态查询
+//     —— service ContractService（合同模块签章流程内同进程本地调用证书模块验签）
+// 不直接面对客户端，不参与 Kafka（CT9）。外部调用方：user-svc（证书签发 / 吊销 / 单证查询 /
+// 验签（U21 ② 管理调试验验签））、order-svc（合同路径四方法）。被调方白名单 [order-svc, user-svc]（CA8 / §二 2.5）。
+// 方法名以 §一 弹性表下注释为权威：合同路径为 ContractRender / SubmitSignature / VoidContract /
+// GetContractStatus（RenderContract / CoordinateSignature 不得使用）。
 
 syntax = "proto3";
 
@@ -15,168 +19,264 @@ import "common/v1/common.proto";
 import "google/protobuf/timestamp.proto";
 import "buf/validate/validate.proto";
 
-// CertificateStatus — 证书状态
+// CertificateStatus — 证书状态（值域对齐 CA7 `certificates.status` ENUM('active','revoked')）
 enum CertificateStatus {
   CERTIFICATE_STATUS_UNSPECIFIED = 0;
   CERTIFICATE_STATUS_ACTIVE = 1;   // 已签发且有效
   CERTIFICATE_STATUS_REVOKED = 2;  // 已吊销
 }
 
-// IssueCertificateRequest — 签发证书请求
-// 非幂等操作，不可重试
+// IssueCertificateRequest — 签发证书请求（CA2）
+// 非幂等写、永不盲重试；超时 3s、不设熔断（§一 弹性表证书路径行）
+// PoP 校验不在本方法：由 user-svc 在注册流程内完成（U2），故不接收 pop_signature（CA2）
 message IssueCertificateRequest {
-  // max_len 与 certificates 表列宽对齐（user_id VARCHAR(255) / email VARCHAR(320)），
+  // max_len 与 CA7 列宽对齐（user_id VARCHAR(36) / email VARCHAR(320)），
   // 超长输入在 protovalidate 阶段以 InvalidArgument 拒绝，避免穿透到 DB 报 "Data too long"
   // 后被误映射为 Unavailable（瞬时错误语义）
-  string user_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 255];  // 用户 ID
-  string email = 2 [(buf.validate.field).string.email = true, (buf.validate.field).string.max_len = 320];   // 用户邮箱（写入证书 Subject）
+  string user_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];   // 用户 ID
+  string email = 2 [(buf.validate.field).string = {email: true, max_len: 320}];   // 用户邮箱（写入证书 Subject）
 
-  // PEM 格式的 RSA 公钥，来自浏览器端 window.crypto.subtle.generateKey()
-  // 大小上限 4KB，防止恶意超大输入消耗 CPU/内存
-  string public_key_pem = 3 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 4096];
+  // PEM 格式的 RSA 公钥文本，来自浏览器端 window.crypto.subtle.generateKey()；
+  // 与 CA7 `public_key_pem TEXT` 同构，故用 string 而非 bytes（无需 base64 往返）。
+  // 大小上限 4KB，防止恶意超大输入消耗 CPU/内存；
+  // PEM 结构合法性（非 RSA / 位数 < 2048 / 头尾缺失）由实现层解析后按 InvalidArgument 拒绝（CA2）。
+  // PEM 属 GC46 禁入日志字段：审计与日志只记 cert_id 与结果码，不得记录 PEM 全文
+  string public_key_pem = 3 [(buf.validate.field).string = {min_len: 1, max_len: 4096}];
 }
 
-// IssueCertificateResponse — 签发证书响应
+// IssueCertificateResponse — 签发证书响应（CA2：返回 cert_id + 证书）
 message IssueCertificateResponse {
-  string cert_id = 1;            // 证书唯一 ID
-  string certificate_pem = 2;    // 签发的 X.509 证书 PEM
-  CertificateStatus status = 3;  // 当前证书状态（通常为 ACTIVE）
+  string cert_id = 1;            // 证书唯一 ID（CERT- + UUID，41 字符，CA2）
+  string certificate_pem = 2;    // 签发的 X.509 证书 PEM（GC46 禁入日志字段，同上）
+  CertificateStatus status = 3;  // 当前证书状态（签发即 ACTIVE）
 }
 
-// VerifySignatureRequest — 验签请求
-// 只读操作，可重试 2 次
+// VerifySignatureRequest — 验签请求（CA3 四段无条件递进判定）
 message VerifySignatureRequest {
-  // cert_id 格式为 "CERT-"+UUID（41 字符），与 certificates.cert_id VARCHAR(41) 对齐
-  string cert_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 41];  // 证书 ID
-  bytes document_hash = 2 [(buf.validate.field).bytes.len = 32];    // 文档哈希（SHA-256，固定 32 字节）
-  bytes signature = 3 [(buf.validate.field).bytes.max_len = 4096];  // 数字签名
+  // cert_id 格式为 "CERT-"+UUID（41 字符），与 CA7 `certificates.cert_id VARCHAR(41)` 对齐
+  string cert_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 41}];  // 证书 ID
+  bytes document_hash = 2 [(buf.validate.field).bytes.len = 32];    // 文档哈希（SHA-256，固定 32 字节二进制，与 CA3 ④ 的 SHA256(document_hash) 输入一致）
+  bytes signature = 3 [(buf.validate.field).bytes.max_len = 4096];  // 数字签名（RSASSA-PKCS#1 v1.5，CT3）
+
+  // CA9 历史签章重验（as-of 判定）：不传 = 当前时刻（实时判定走 CA3 四段）；
+  // 显式传入时对四段做修正——① 跳过第 ② 段 Redis CRL（CRL 无时间维度，命中只代表「当前已吊销」）；
+  // ② 第 ③ 段改判 revoked_at IS NOT NULL AND revoked_at <= verify_at；③ 第 ④ 段有效期以 verify_at 为准
+  optional google.protobuf.Timestamp verify_at = 4;
 }
 
 // VerifySignatureResponse — 验签响应
 // reason 仅在 valid=false 时有意义（如 "certificate revoked" / "certificate not found"）
-// 使用 string 而非 enum 避免新增失败原因时产生 breaking change
+// 使用 string 而非 enum 避免新增失败原因时产生 breaking change；
+// 调用方不得依赖具体文案做分支，机器判定一律以 gRPC 状态码 + valid 为准（CA3 ①：FailedPrecondition 不计入熔断、不触发重试）
 message VerifySignatureResponse {
   bool valid = 1;
   string reason = 2;
 }
 
-// RevokeCertificateRequest — 吊销证书请求
-// 非幂等操作，不可重试（已吊销证书重复调用幂等返回 success）
+// RevokeCertificateRequest — 吊销证书请求（CA4）
+// 非幂等写、永不盲重试；超时 3s、不设熔断（§一 弹性表证书路径行）
 message RevokeCertificateRequest {
-  string cert_id = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 41];
-  // 吊销原因（可选），落库 certificates.reason 列，供审计与事后追溯
+  string cert_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 41}];
+  // 吊销原因（可选），落库 certificates.reason 列（VARCHAR(512)），供审计与事后追溯
   string reason = 2 [(buf.validate.field).string.max_len = 512];
-  // 操作发起者用户 ID（可选，如管理员工号），用于审计日志区分 operator 与证书属主
-  string operator_id = 3 [(buf.validate.field).string.max_len = 64];
+  reserved 3;              // 原 string operator_id（CA4：无终端用户身份通道，不作入参；发起人留痕由 user-svc 自己的审计行以 operator_id 附加字段承载（U11 / L18），ca-svc 侧审计 user_id 一律记 `-`（L26 第三情形），本服务不验 JWT（GC43-B））
+  reserved "operator_id";
 }
 
-// RevokeCertificateResponse — 吊销证书响应
+// RevokeCertificateResponse — 吊销证书响应（CA4：已吊销重复调用幂等返回成功，revoked_at 仅首次写入）
 message RevokeCertificateResponse {
   bool success = 1;
-  CertificateStatus status = 2;  // 吊销后状态（通常为 REVOKED）
+  CertificateStatus status = 2;  // 吊销后状态（REVOKED）
 }
 
-// CertificateService — 证书模块（X.509 签发 / 验签 / 吊销；与 ContractService 同包同端口）
+// GetCertificateRequest — 单证查询请求（CA10）
+message GetCertificateRequest {
+  string cert_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 41}];
+}
+
+// GetCertificateResponse — 单证查询响应（字段集与 CA10 逐项一致；ca-svc 不提供列表类 RPC）
+message GetCertificateResponse {
+  string cert_id = 1;
+  CertificateStatus status = 2;  // 对应 certificates.status
+  string serial_number = 3;      // 128 位随机序列号（CA2 / CA7，CRL 成员为该值而非 cert_id）
+  google.protobuf.Timestamp issued_at = 4;  // CA7 issued_at NOT NULL
+  google.protobuf.Timestamp revoked_at = 5;  // CA7 revoked_at NULL（未吊销时不返回）；CA9 as-of 判定的时间基准
+  string reason = 6;                        // CA7 reason NULL（吊销原因）
+}
+
+// CertificateService — 证书模块（X.509 签发 / 验签 / 吊销 / 单证查询；与 ContractService 同包同端口）
 service CertificateService {
-  // 签发 X.509 证书（非幂等，不重试）
+  // 签发 X.509 证书（非幂等写，永不盲重试；超时 3s / 不设熔断，§一 弹性表证书路径行）
+  // 超时无查询原语（cert_id 尚未产生）：注册失败由调用方重试，可能残留孤儿证书（CA2 已接受风险）
   rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse);
-  // 验签：检查 CRL + 签名有效性（只读，可重试 2 次）
+  // 验签：CA3 四段判定（CRL → MySQL status → 有效期与签名验证）；只读。**两种调用形态口径不同，不得混用**：
+  //   ① 合同模块 → CA 模块（同进程本地调用，§二 2.1 内部注 / §4.5）：不计 gRPC 跳数、不入弹性表、
+  //      无客户端连接管理；超时预算取 time.Until(deadline)（§4.5 超时传播注），不另设超时；
+  //   ② user-svc → ca-svc（跨服务调用，U21 ② 管理后台调试验验签，本文件头部已列为外部调用方）：
+  //      只读、超时 3s、**可重试 2 次**（§一 弹性表证书路径行，与 GetCertificate 同组；调用前须标记
+  //      grpcx.WithRetryable(ctx)）、不熔断。
   rpc VerifySignature(VerifySignatureRequest) returns (VerifySignatureResponse);
-  // 吊销证书（非幂等，不重试）
+  // 吊销证书（非幂等写，永不盲重试；超时 3s / 不设熔断）
   rpc RevokeCertificate(RevokeCertificateRequest) returns (RevokeCertificateResponse);
+  // 单证查询：只读、可重试 2 次、超时 3s（§一 弹性表证书路径行）；
+  // RevokeCertificate 超时后的幂等查询原语（区分「超时但成功」与「超时但失败」，CA10 / 方案 §11.4）
+  rpc GetCertificate(GetCertificateRequest) returns (GetCertificateResponse);
 }
 
 // ============================================================================
-// 合同模块（§4.5；ST4：与证书模块同进程、同包 ceramic_trade.ca.v1、同端口 :8086）
+// 合同模块（ca-svc 内子模块，§4.5；ST4：与证书模块同进程、同包 ceramic_trade.ca.v1、同端口 :8086）
 // ============================================================================
 
-// ContractStatus — 合同状态
+// ContractStatus — 合同状态（值域对齐 CT1 `contracts.status` ENUM('generated','signed','voided')）
+// 无 draft 态（CT5）：合同只在 POST /api/v1/orders 编排内一次性渲染落库，无「先建草稿再渲染」两步；
+// signed 为条件终态（出边 → voided，CT6 / OR7），voided 为绝对终态；1 号值已退役（DRAFT），不得复用
+// （DRAFT 曾占 1 号，随 CT5「无 draft」移除后按 P3「退役号双留」纪律 reserved，故 GENERATED 起自 2 号）
 enum ContractStatus {
+  reserved 1;  // 原 CONTRACT_STATUS_DRAFT（草稿态已移除，号留痕）
+  reserved "DRAFT";
+
   CONTRACT_STATUS_UNSPECIFIED = 0;
-  CONTRACT_STATUS_DRAFT = 1;      // 草稿
-  CONTRACT_STATUS_GENERATED = 2;  // 已生成（渲染完成）
-  CONTRACT_STATUS_SIGNED = 3;     // 已签章
-  CONTRACT_STATUS_VOIDED = 4;     // 已作废
+  CONTRACT_STATUS_GENERATED = 2;  // 已渲染落库（内容与 document_hash 可被签署）
+  CONTRACT_STATUS_SIGNED = 3;     // 已签章、内容冻结
+  CONTRACT_STATUS_VOIDED = 4;     // 已作废（绝对终态）
 }
 
-// ContractParty — 合同甲方/乙方信息
+// ContractParty — 合同主体（名称 + 单行地址快照；不定义结构化 Address，与 common/v1 设计原则 6 同构）
 message ContractParty {
-  string name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
-  string address = 2 [(buf.validate.field).string.max_len = 512];
+  string name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 128}];  // 主体名称：买方 = 客户名（orders.customer_name VARCHAR(128) 快照，O1）
+  // 单行地址快照：`orders.delivery_address VARCHAR(255) NOT NULL`（O1 / CR2 必填字段），与 name 同款强制
+  // 非空——地址是合同主体要素，空值会渲染出主体不完整的合同（CT2「买方 = 下单客户：customer_name +
+  // delivery_address 快照」）；不设结构化 Address（P3 / CL68 ④）
+  string address = 2 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
 }
 
-// ContractProductLine — 合同产品明细行
+// ContractProductLine — 合同产品明细行（CT2：产品名 / 规格 / 单价取自下单时的服务端实时价快照）
 message ContractProductLine {
   string product_name = 1 [(buf.validate.field).string = {min_len: 1, max_len: 255}];
-  string specification = 2 [(buf.validate.field).string.max_len = 512];
-  common.v1.Money unit_price = 3;
+  string specification = 2 [(buf.validate.field).string.max_len = 255];  // orders/order_items spec 快照 VARCHAR(255)（O1）
+  common.v1.Money unit_price = 3 [(buf.validate.field).required = true];  // 行单价（GC26 禁浮点）；CT2 的「全部渲染数据」含单价，必填
   int32 quantity = 4 [(buf.validate.field).int32.gte = 1];
-  common.v1.Money subtotal = 5;
+  common.v1.Money subtotal = 5 [(buf.validate.field).required = true];    // 行小计；与 unit_price 同为渲染必填——缺值会渲染出金额要素缺失且签署后不可补正的合同（CT4）
 }
 
-// RenderContractRequest — 合同渲染请求（只读，无状态 HTML 渲染）
-// 不回查任何服务——调用方携带渲染所需全部数据
-message RenderContractRequest {
-  string order_id = 1 [(buf.validate.field).string.min_len = 1];
-  ContractParty buyer = 2 [(buf.validate.field).required = true];
-  ContractParty seller = 3 [(buf.validate.field).required = true];
-  repeated ContractProductLine items = 4 [(buf.validate.field).repeated.min_items = 1];
-  common.v1.Money total_amount = 5 [(buf.validate.field).required = true];
-  string payment_terms = 6 [(buf.validate.field).string.max_len = 1024];    // 付款条款
-  string delivery_terms = 7 [(buf.validate.field).string.max_len = 1024];   // 交货条款
-  // 合同日期（UTC 零点，仅取日期语义；contract-svc 不做时区转换）
-  google.protobuf.Timestamp contract_date = 8 [(buf.validate.field).required = true];
+// ContractRenderRequest — 合同渲染请求（CT2，无状态 HTML 渲染、Go 模板、不做 PDF，CT11）
+// order-svc 传入全部渲染数据，合同模块不回查任何服务；渲染前不再二次校验价格（唯一一道实时价校验在 CR2）
+message ContractRenderRequest {
+  string order_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 与 contracts.order_id UNIQUE 对应，幂等键
+  // 合同与订单 / 客户的归属关联（审计与按客户查询落库点，CT1 / CT2）——不用于通知路由
+  string customer_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 36}];
+  ContractParty buyer = 3 [(buf.validate.field).required = true];                // 买方 = 下单客户（卖方法定主体为平台公司名，服务端常量，不由调用方传入，CT2）
+  string sales_name = 4 [(buf.validate.field).string = {min_len: 1, max_len: 128}];  // 销售联系人（orders.sales_name VARCHAR(128) 快照，O1）
+  repeated ContractProductLine items = 5 [(buf.validate.field).repeated.min_items = 1];
+  common.v1.Money total_amount = 6 [(buf.validate.field).required = true];      // GC26；券已由订单侧扣减（CR3 / PR20）
+  // 付款条款与交货条款：均为平台固定条款，由 ca-svc 合同模板内置常量渲染（CT2），**不作入参**——
+  // 原 7 / 8 两字段按 §3.9 P3「字段号 + 字段名双留」退役，不得复用该两个号位。
+  reserved 7, 8;
+  reserved "payment_terms", "delivery_terms";
+  // 合同日期：取订单创建日（Asia/Shanghai，GC28 ④）；proto 用 Timestamp 承载该日 UTC 零点，
+  // wire 层不带时区、proto 层不表达时区（与 common/v1 TimeRange 同口径）
+  google.protobuf.Timestamp contract_date = 9 [(buf.validate.field).required = true];
+  // 质量等级（0–5 六值同 U9 / PR23；0 = NONE 为合法值故只下上界）：取自 orders.quality_standard，
+  // 随订单渲染进合同条款——合同必须与下单时所选一致（CT2）
+  uint32 quality_standard = 10 [(buf.validate.field).uint32 = {lte: 5}];
 }
 
-message RenderContractResponse {
+// ContractRenderResponse — 合同渲染响应（CT2）
+message ContractRenderResponse {
   string contract_id = 1;
 
-  // 渲染后的完整 HTML 合同内容
-  // 安全约束：服务端必须对所有用户可控输入（buyer.name / seller.name / product_name 等）
-  // 做 HTML 转义（auto-escape），防止 XSS 攻击——合同签章场景安全性要求高于普通页面
-  // 体积提示：复杂订单 HTML 可能达数 MB，调用方 gRPC client 需配置
-  // grpc.MaxCallRecvMsgSize(16 * 1024 * 1024) 或更大值
-  string html_content = 2;
+  // 渲染后的完整 HTML 合同内容（contracts.content LONGTEXT 渲染快照，signed 后冻结，CT4）
+  // **content 即 canonical_text 的逐字节原文（无后处理 / 无重排，CT2 唯一源）——CT3 的重算读的就是本串**
+  // 安全约束：服务端必须对所有用户可控输入（buyer.name / product_name 等）做 HTML 转义
+  //（GC38 `html/template` 自动转义），防止 XSS——合同签章场景安全性要求高于普通页面
+  // 体积闸门：服务端保证渲染结果不超过 2MB（CT2 登记：本项目合同只承载必要要素，2MB 为宽裕闸门），
+  // 超限按 CT5 返回 FailedPrecondition。
+  // 2MB 响应（HTML + 64 字符 hash + 36 字符 id）**仍小于 gRPC 默认 4MB 接收上限——调用方无需放宽
+  // grpc.MaxCallRecvMsgSize**；仅当本闸门未来上调至 > 4MB 时才须由调用方配置，并同步 CT2 登记值与本句。
+  string html_content = 2 [(buf.validate.field).string.max_len = 2097152];
+
+  // SHA-256(canonical_text) 的 hex 字符串（64 字符小写，对齐 CT1 `document_hash CHAR(64)`）；
+  // 幂等命中既有合同行时由此列返值（CT2），order-svc 经 GET /api/v1/orders/{id}/contract 以 hex 下发、
+  // 客户端 hex 解码为 32 字节后签名（CT3 ③）——故入参为 32 字节二进制、出参为 hex，编码口径以 CT3 ③ 为准
+  string document_hash = 3 [(buf.validate.field).string = {len: 64, pattern: "^[0-9a-f]{64}$"}];
 }
 
-// CoordinateSignatureRequest — 签章协调请求
-// 服务端幂等——按 order_id 去重，同一订单重复签章返回已有签名数据（CT8）
-// 但调用方策略为永不重试，超时后通过查询确认结果
-message CoordinateSignatureRequest {
-  string order_id = 1 [(buf.validate.field).string.min_len = 1];
-  string cert_id = 2 [(buf.validate.field).string.min_len = 1];
-  bytes document_hash = 3 [(buf.validate.field).bytes.len = 32];
+// SubmitSignatureRequest — 提交签名请求（CT3）
+// 可重试 2 次 / 超时 5s / 独立熔断实例（§一 弹性表合同路径行、§4.5 弹性注）
+message SubmitSignatureRequest {
+  string order_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 幂等键（CT8；signatures.order_id UNIQUE 兜底）
+  string cert_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 41}];   // 须属合同 customer_id，否则 PermissionDenied（CT3）
+  bytes document_hash = 3 [(buf.validate.field).bytes.len = 32];                 // 客户端提交的哈希，仅用于与服务端重算值比对，不落库（CT3 / CT4）
   bytes signature = 4 [(buf.validate.field).bytes.max_len = 4096];
 
-  // 签章者 IP 地址（IPv4 或 IPv6 格式）
-  // proto 层 protovalidate 拦截非法值；实现层保留 net.ParseIP() 双重校验，防止非法值写入审计日志
-  // 隐私合规（GDPR）：审计日志长期存储建议脱敏（IPv4 保留前 3 段 / IPv6 保留前 4 组）或哈希化
-  string signer_ip = 5 [(buf.validate.field).string.ip = true];
+  // 签章者 IP：唯一数据源 = order-svc 在签章 REST 层从 gateway 覆盖后的 X-Forwarded-For 首段提取后透传（GW2 / CT3）；
+  // ca-svc 为纯 gRPC 被调方、无 HTTP 层，不得自行取值；缺失或非法 → InvalidArgument；
+  // 不得落 gateway / order-svc Pod IP，否则审计取证失真（CT1 signed_ip VARCHAR(45) / CT4）。
+  // 明文与摘要的分工（CT4 登记）：**DB `signatures.signed_ip` 一律存明文真实 IP**（取证与比对基准）；
+  // **审计日志中的 IP 存带密钥 HMAC 摘要**（GC46 的 logs-audit-* 365 天长期存储面）。纠纷取证时由服务端
+  // 对 DB 明文现算同一 HMAC 与日志摘要等值比对，无需还原日志明文；两条约束：① 必须用带密钥 HMAC
+  // （裸哈希可被穷举还原——IPv4 仅 2^32）；② 输入取规范化 IP 字节（`netip.Addr` 的 4/16 字节）而非文本
+  // 形式，否则 IPv6 压缩 / 展开会算出不同摘要。不得改用「保留前 3 段 / 前 4 组」式截断——截断会令同段
+  // 地址碰撞成同一值、丧失逐地址比对能力（取证需要的是等值可判）。
+  string client_ip = 5 [(buf.validate.field).string = {ip: true, max_len: 45}];
 }
 
-// CoordinateSignatureResponse — 签章协调响应
-message CoordinateSignatureResponse {
+// SubmitSignatureResponse — 提交签名响应（CT3）
+message SubmitSignatureResponse {
+  // 取值场景（CT3 登记）：true = 四步全通过（hash 比对 → 合同 generated → 证书归属 → VerifySignature）；
+  // **false 仅用于「前三步通过、第四步 VerifySignature 返回 valid=false」**（签名无效 / 证书超期等，
+  // CA3 第 ④ 段）——此时返回 gRPC `OK` + verified=false + 审计 `action=sign_contract result=signature_invalid`，
+  // 与 PR17「业务失败以状态字段 + gRPC `OK` 表达、系统级故障才走状态码」同口径。
+  // 前三步各自的失败仍走状态码、不产生 verified=false：hash 不等 → InvalidArgument、状态前置不满足 →
+  // FailedPrecondition、证书归属不符 → PermissionDenied（CT3）；**调用方须同时判 status code 与本字段**。
   bool verified = 1;
-  string signature_id = 2;
-  google.protobuf.Timestamp timestamp = 3;  // 签章时间
+  string signature_id = 2;  // signatures.id；已 signed 的重复提交经 CT8 幂等返回既有签名数据（不回写、不重复审计）
+  google.protobuf.Timestamp timestamp = 3;  // signatures.signed_at（CT3 / CT4）
+
+  // 失败原因自由文本（CT3 登记）：verified=false 时 = 进程内 VerifySignature 返回的 reason 原值
+  // （CA3：调用方不得按文案做分支）；verified=true 与幂等重放时为空串。
+  // 存在理由：本方法的验签是 ca-svc 同进程本地调用，该文本不出进程即丢，而 order-svc 的 REST
+  // 响应需要经 U21 ② 映射产出 reason_code（§9.3 / CR5 / CL38）——无本字段则那条展示链无数据源。
+  string reason = 4;
 }
 
-// VoidContractRequest — 作废合同请求（非幂等写，不重试）
+// VoidContractRequest — 作废合同请求（CT6，OR7 Saga 补偿调用；以 order_id 定位）
 message VoidContractRequest {
-  string order_id = 1 [(buf.validate.field).string.min_len = 1];
+  string order_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];
 }
 
-// VoidContractResponse — 作废合同响应
+// VoidContractResponse — 作废合同响应（CT6：幂等——已 voided 幂等成功；无合同记录 → gRPC NotFound，
+// 调用方据此视为「无合同、空操作」继续取消编排，不当失败、不计入熔断，G7）
 message VoidContractResponse {
   bool success = 1;
 }
 
-// ContractService — 合同与签章服务
+// GetContractStatusRequest — 合同状态查询请求（CT10）
+message GetContractStatusRequest {
+  string order_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];
+}
+
+// GetContractStatusResponse — 合同状态查询响应（CT10）
+message GetContractStatusResponse {
+  ContractStatus status = 1;
+  string document_hash = 2;  // hex 字符串（同 ContractRenderResponse.document_hash 口径），供审计与对账
+  google.protobuf.Timestamp signed_at = 3;  // 可空
+  google.protobuf.Timestamp voided_at = 4;  // 可空
+}
+
+// ContractService — 合同与签章服务（合同路径四方法仅 order-svc 调用，CT12 / §4.5 被调方注）
 service ContractService {
-  // 无状态 HTML 合同渲染（只读，不回查任何服务）
-  rpc RenderContract(RenderContractRequest) returns (RenderContractResponse);
-  // 签章协调：in-process 调证书模块 VerifySignature 验签（服务端幂等，调用方不重试）
-  rpc CoordinateSignature(CoordinateSignatureRequest) returns (CoordinateSignatureResponse);
-  // 作废合同（非幂等写，不重试）
+  // 合同 HTML 渲染（可重试 2 次 / 超时 5s / 独立熔断实例：连续失败 5 次 → 熔断 30s，§一 弹性表合同路径行、§4.5 弹性注）
+  // 以 order_id 幂等：命中既有合同行直接返回既有 content 与 document_hash、不重渲染、不覆盖（CT2 / CT4 签署后冻结）；
+  // status=voided → FailedPrecondition；不发任何事件（CT9）。回写 contracts 行（status=generated + content + document_hash）
+  rpc ContractRender(ContractRenderRequest) returns (ContractRenderResponse);
+  // 提交签名（可重试 2 次 / 超时 5s / 独立熔断实例）：以 order_id 幂等（CT8）；
+  // 顺序 = hash 比对 → 合同状态前置（generated）→ 证书归属校验 → 同进程本地调 VerifySignature（CT3 / §二 2.1）
+  rpc SubmitSignature(SubmitSignatureRequest) returns (SubmitSignatureResponse);
+  // 作废合同（可重试 2 次 / 超时 5s / 独立熔断实例）：幂等——已 voided 幂等成功；
+  // generated / signed → 置 voided；无合同记录 → NotFound（CT6）
   rpc VoidContract(VoidContractRequest) returns (VoidContractResponse);
+  // 合同状态查询（只读 / 可重试 2 次 / 超时 5s）：不在推进热路径——PENDING → CONFIRMED 的判据为
+  // order-svc 本地 orders.contract_signed_at（OR4 / 方案 §5.2），本 RPC 供审计、对账、争议查询与契约测试（CT10）
+  rpc GetContractStatus(GetContractStatusRequest) returns (GetContractStatusResponse);
 }

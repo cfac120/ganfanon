@@ -420,7 +420,7 @@ func TestListTags_NotSupplier(t *testing.T) {
 	svc := service.NewSupplierService(ms, fakeWithTx())
 
 	_, err := svc.ListTags(t.Context(), "U-1")
-	assertAppErr(t, err, apperr.ErrNotFound.Code, "供应商不存在")
+	assertAppErr(t, err, apperr.ErrNotFound.Code, "supplier does not exist")
 }
 
 // --- U20 供应商审核 ---
@@ -536,7 +536,7 @@ func TestSupplierReview_InvalidAction(t *testing.T) {
 	svc := service.NewSupplierService(ms, fakeWithTx())
 
 	err := svc.Review(t.Context(), "SUP-1", "publish", "", "ADMIN-1")
-	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "无效的审核动作")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "invalid review action")
 }
 
 // TestSupplierReview_RejectMissingReason reject 必须附原因（AD56 审计附原因）→ 400，不查库。
@@ -547,7 +547,7 @@ func TestSupplierReview_RejectMissingReason(t *testing.T) {
 
 	for _, reason := range []string{"", "  "} {
 		err := svc.Review(t.Context(), "SUP-1", "reject", reason, "ADMIN-1")
-		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "拒绝必须填写原因")
+		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "a reason is required when rejecting")
 	}
 }
 

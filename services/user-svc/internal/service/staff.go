@@ -159,34 +159,34 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 	l := logger.LFromContext(ctx)
 
 	if !validStaffRole(req.Role) {
-		return nil, apperr.ErrInvalidParam.WithMessage("role 仅支持内部员工角色")
+		return nil, apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
 	}
 	req.Email = model.NormalizeEmail(req.Email) // 与注册/登录同口径，大小写变体不得绕过 uk_email
 	if !validPassword(req.Password) {
-		return nil, apperr.ErrInvalidParam.WithMessage("密码须至少 8 位且包含字母和数字")
+		return nil, apperr.ErrInvalidParam.WithMessage("password must be at least 8 characters and contain letters and digits")
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
-		return nil, apperr.ErrInvalidParam.WithMessage("姓名不能为空且不超过 128 字符")
+		return nil, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
 	}
 	employeeNo := strings.TrimSpace(req.EmployeeNo)
 	if employeeNo == "" || utf8.RuneCountInString(employeeNo) > maxEmployeeNoLen {
-		return nil, apperr.ErrInvalidParam.WithMessage("工号不能为空且不超过 32 字符")
+		return nil, apperr.ErrInvalidParam.WithMessage("employee_no must not be empty and must not exceed 32 characters")
 	}
 	// region_id/country/language 同注册常量校验——三列 NOT NULL 无默认值不可缺省。
 	// 先按 int 值域校验再收窄 int8（int8() 位截断会绕过：int8(264)=8 命中区域 8）
 	if !model.ValidRegionIDInt(req.RegionID) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的 region_id")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid region_id")
 	}
 	if !model.ValidCountry(req.Country) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的国家码")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid country code")
 	}
 	if !model.ValidLanguage(req.Language) {
-		return nil, apperr.ErrInvalidParam.WithMessage("无效的语言")
+		return nil, apperr.ErrInvalidParam.WithMessage("invalid language")
 	}
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
-		return nil, apperr.ErrInvalidParam.WithMessage("密码过长（最多 72 字节）")
+		return nil, apperr.ErrInvalidParam.WithMessage("password is too long (72 bytes max)")
 	}
 
 	u := &model.User{
@@ -206,13 +206,13 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 		return s.store.CreateUserTx(ctx, tx, u)
 	}); err != nil {
 		if errors.Is(err, model.ErrEmailDuplicate) {
-			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("email already exists")
 		}
 		if errors.Is(err, model.ErrEmployeeNoDuplicate) {
-			return nil, apperr.ErrFailedPrecondition.WithMessage("工号已存在")
+			return nil, apperr.ErrFailedPrecondition.WithMessage("employee_no already exists")
 		}
 		l.Error("staff: create failed", zap.String("email", req.Email), zap.Error(err))
-		return nil, apperr.ErrServiceUnavailable.WithMessage("创建员工失败,请稍后再试")
+		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to create staff member, please try again later")
 	}
 
 	logger.AuditWithFields(l, operatorID, auditActionStaffCreated, "user:"+u.ID, "success",
@@ -242,20 +242,20 @@ func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdat
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
-		return apperr.ErrInvalidParam.WithMessage("姓名不能为空且不超过 128 字符")
+		return apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
 	}
 	if !model.ValidLanguage(req.Language) {
-		return apperr.ErrInvalidParam.WithMessage("无效的语言")
+		return apperr.ErrInvalidParam.WithMessage("invalid language")
 	}
 	roleChanged := req.Role != ""
 	if roleChanged && !validStaffRole(req.Role) {
-		return apperr.ErrInvalidParam.WithMessage("role 仅支持内部员工角色")
+		return apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
 	}
 
 	if roleChanged {
 		if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
 			l.Error("staff: revoke sessions failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("变更角色失败,请稍后再试")
+			return apperr.ErrServiceUnavailable.WithMessage("failed to change role, please try again later")
 		}
 	}
 
@@ -274,7 +274,7 @@ func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdat
 		return nil
 	}); err != nil {
 		l.Error("staff: update failed", zap.String("user_id", userID), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("更新员工信息失败,请稍后再试")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to update staff member, please try again later")
 	}
 
 	if roleChanged {
@@ -302,21 +302,21 @@ func (s *StaffService) SetStatus(ctx context.Context, userID, action, operatorID
 	case "disable":
 		if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
 			l.Error("staff: revoke sessions failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("禁用账号失败,请稍后再试")
+			return apperr.ErrServiceUnavailable.WithMessage("failed to disable account, please try again later")
 		}
 		if err := s.store.UpdateStatus(ctx, userID, model.UserStatusDisabled); err != nil {
 			l.Error("staff: disable failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("禁用账号失败,请稍后再试")
+			return apperr.ErrServiceUnavailable.WithMessage("failed to disable account, please try again later")
 		}
 		logger.Audit(l, operatorID, auditActionStaffDisabled, "user:"+userID, "success")
 	case "enable":
 		if err := s.store.UpdateStatus(ctx, userID, model.UserStatusActive); err != nil {
 			l.Error("staff: enable failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("启用账号失败,请稍后再试")
+			return apperr.ErrServiceUnavailable.WithMessage("failed to enable account, please try again later")
 		}
 		logger.Audit(l, operatorID, auditActionStaffEnabled, "user:"+userID, "success")
 	default:
-		return apperr.ErrInvalidParam.WithMessage("无效的操作")
+		return apperr.ErrInvalidParam.WithMessage("invalid operation")
 	}
 	return nil
 }
@@ -407,12 +407,12 @@ func (s *StaffService) getStaffUser(ctx context.Context, userID string) (*model.
 	u, err := s.store.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return nil, apperr.ErrNotFound.WithMessage("员工不存在")
+			return nil, apperr.ErrNotFound.WithMessage("staff member does not exist")
 		}
 		return nil, fmt.Errorf("staff: get user: %w", err)
 	}
 	if !validStaffRole(u.Role) {
-		return nil, apperr.ErrNotFound.WithMessage("员工不存在")
+		return nil, apperr.ErrNotFound.WithMessage("staff member does not exist")
 	}
 	return u, nil
 }

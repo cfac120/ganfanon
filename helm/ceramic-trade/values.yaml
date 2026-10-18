@@ -16,7 +16,9 @@ global:
 
   # 优雅停机（GC53）：应用侧排空上限（注入 SHUTDOWN_GRACE）与 Pod grace 上限
   shutdownGrace: "25s"                # = SHUTDOWN_GRACE（GC53 ②）
-  terminationGracePeriodSeconds: 40   # 必须 > shutdownGrace + preStop（5s）
+  # 必须 > shutdownGrace（25s）+ preStop（5s）+ http/grpc 优雅停机并行耗时的
+  # 最坏叠加（user-svc 强制分支：15s 后才起 workerShutdown）+ SIGKILL 余量
+  terminationGracePeriodSeconds: 50
 
   # 应用可调参数（R540-1）：非敏感，经 configmap 注入全部业务 Pod（GC43 / GC43-A）
   config:
@@ -128,7 +130,7 @@ services:
     adminPort: 9080
     ssrCookieKey: ""  # SSR_COOKIE_KEY（GC55）：HMAC 签名 SSR 会话 cookie，≥32B base64；生产必填
     db: false
-    redis: true       # IP/角色限流计数器（GC17 ratelimit:{type}:{id}）
+    redis: true       # user:revoked_at:* 只读（GC55 吊销检查）；ratelimit:* 为 GC17 预留键（GW3 进程内令牌桶，当前不写）
     kafka: false
     grpc: false
     replicaCount: 2
@@ -145,6 +147,10 @@ services:
     grpc: true
     headless: true    # gRPC 被调方（notify-svc/gateway 拨号）：渲染 {name}-headless Service 供 dns:// 客户端负载均衡
     replicaCount: 2
+    # 审计 user_id 伪匿名 HMAC pepper（L26 / GC43 附表）：登录失败、注册前段等无内部
+    # UUID 的审计以 HMAC(pepper, email) 承载身份。dev 留空走 MaskEmail 回退 + WARN；
+    # 生产须注入 ≥32B 随机值（换 pepper 会使历史伪匿名标识无法与新增录关联，换发需慎重）
+    auditPseudoPepper: ""
     resources:
       requests: { cpu: 100m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }

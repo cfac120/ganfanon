@@ -218,8 +218,8 @@ func runMigrations(t *testing.T, database *sql.DB) {
 		"../../migrations/000001_create_users.up.sql",
 		"../../migrations/000002_create_supplier_tags.up.sql",
 		"../../migrations/000003_create_outbox.up.sql",
-		"../../migrations/000004_create_regions.up.sql",
 		"../../migrations/000005_add_users_indexes.up.sql",
+		"../../migrations/000006_add_dead_letter_event_type_index.up.sql",
 	}
 	for _, path := range migrations {
 		sqlBytes, err := os.ReadFile(path)
@@ -319,7 +319,7 @@ func (f *fakeCA) Verify(_ context.Context, certID string, _, _ []byte) (bool, st
 	return true, "", nil
 }
 
-func (f *fakeCA) Revoke(_ context.Context, certID, reason, _ string) (bool, error) {
+func (f *fakeCA) Revoke(_ context.Context, certID, reason string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.revoked[certID] = reason

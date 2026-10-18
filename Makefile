@@ -7,6 +7,11 @@
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
 TAG ?= latest
 
+# 工具链 fail-fast：本地 go 低于 go.work/go.mod 的 1.26.3 时立即报错（"requires go >= 1.26.3"），
+# 而非 GOTOOLCHAIN=auto 联网下载工具链（synctest 测试依赖 1.25+，曾出现下载超时）。
+# docker-build 用容器内工具链（golang:1.26-alpine），不受本变量影响。
+export GOTOOLCHAIN := local
+
 help: ## 显示帮助
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
@@ -17,8 +22,8 @@ proto: ## 生成 Proto 代码
 	cd proto && buf generate
 	@echo "Proto generation complete."
 
-proto-breaking: ## 对比 main 分支检测 breaking change
-	cd proto && buf breaking --against '.git#branch=main'
+proto-breaking: ## 对比 main 分支检测 breaking change（against 写法须与 .github/workflows/ci.yml 的 proto-check 一致）
+	cd proto && buf breaking --against '../.git#branch=main,subdir=proto'
 
 proto-docs:
 	mkdir -p docs/grpc

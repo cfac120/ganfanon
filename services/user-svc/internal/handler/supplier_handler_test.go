@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/handler"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
@@ -61,7 +62,7 @@ func TestSupplierHandler_TagList_Success(t *testing.T) {
 			return []model.SupplierTag{{ID: "t1", Category: "quality_standard", QualityStandard: model.QualityStandardISO9001}}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/sup1/tags")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/sup1/tags")
 	c.Params = tagParams("sup1")
 	c.Set("user_id", "admin1")
 
@@ -81,7 +82,7 @@ func TestSupplierHandler_TagList_NotFound(t *testing.T) {
 			return nil, apperr.ErrNotFound.WithMessage("供应商不存在")
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/ghost/tags")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/ghost/tags")
 	c.Params = tagParams("ghost")
 	c.Set("user_id", "admin1")
 
@@ -100,7 +101,7 @@ func TestSupplierHandler_TagUpsert_Success(t *testing.T) {
 			return []model.SupplierTag{{Category: category, QualityStandard: qualityStandard}}, nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"category":"quality_standard","quality_standard":5}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"category":"quality_standard","quality_standard":5}`)
 	c.Params = tagParams("sup1")
 	c.Set("user_id", "admin1")
 
@@ -114,7 +115,7 @@ func TestSupplierHandler_TagUpsert_Success(t *testing.T) {
 
 func TestSupplierHandler_TagUpsert_InvalidQuality(t *testing.T) {
 	h := newSupplierHandler(&mockSupplierSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"category":"quality_standard","quality_standard":6}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"category":"quality_standard","quality_standard":6}`)
 	c.Params = tagParams("sup1")
 	c.Set("user_id", "admin1")
 
@@ -125,7 +126,7 @@ func TestSupplierHandler_TagUpsert_InvalidQuality(t *testing.T) {
 
 func TestSupplierHandler_TagUpsert_MissingCategory(t *testing.T) {
 	h := newSupplierHandler(&mockSupplierSvc{})
-	c, w := newJSONContext(t, http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"quality_standard":1}`)
+	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"quality_standard":1}`)
 	c.Params = tagParams("sup1")
 	c.Set("user_id", "admin1")
 
@@ -143,7 +144,7 @@ func TestSupplierHandler_TagDelete_Success(t *testing.T) {
 			return []model.SupplierTag{}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodDelete, "/api/v1/admin/suppliers/sup1/tags/quality_standard")
+	c, w := testutil.QueryContext(t, http.MethodDelete, "/api/v1/admin/suppliers/sup1/tags/quality_standard")
 	c.Params = tagParams("sup1", gin.Param{Key: "category", Value: "quality_standard"})
 	c.Set("user_id", "admin1")
 
@@ -159,7 +160,7 @@ func TestSupplierHandler_TagDelete_NotFound(t *testing.T) {
 			return nil, apperr.ErrNotFound.WithMessage("供应商不存在")
 		},
 	})
-	c, w := newQueryContext(t, http.MethodDelete, "/api/v1/admin/suppliers/ghost/tags/quality_standard")
+	c, w := testutil.QueryContext(t, http.MethodDelete, "/api/v1/admin/suppliers/ghost/tags/quality_standard")
 	c.Params = tagParams("ghost", gin.Param{Key: "category", Value: "quality_standard"})
 	c.Set("user_id", "admin1")
 
@@ -175,7 +176,7 @@ func TestSupplierHandler_List_Success(t *testing.T) {
 			return &service.SupplierListResponse{Items: []service.SupplierItem{}, Total: 0, Page: 1, PageSize: 20}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/suppliers?page=1&page_size=20&q=瓷&tag=quality_standard&status=pending_review")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/suppliers?page=1&page_size=20&q=瓷&tag=quality_standard&status=pending_review")
 	c.Set("user_id", "admin1")
 
 	h.List(c)
@@ -187,13 +188,23 @@ func TestSupplierHandler_List_Success(t *testing.T) {
 	assert.Contains(t, resp, "total")
 }
 
-func TestSupplierHandler_List_PageSizeOverflow(t *testing.T) {
-	h := newSupplierHandler(&mockSupplierSvc{})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/suppliers?page_size=101")
+// TestSupplierHandler_List_PageSizeUpperBoundDelegatedToService 锁分页上界的
+// 归属：binding 只拦负值，page_size>100 由 service 层 db.Paginate 判（映射 400），
+// handler 须把越界值原样透传。
+func TestSupplierHandler_List_PageSizeUpperBoundDelegatedToService(t *testing.T) {
+	var got store.SupplierQuery
+	h := newSupplierHandler(&mockSupplierSvc{
+		listFn: func(ctx context.Context, q store.SupplierQuery) (*service.SupplierListResponse, error) {
+			got = q
+			return &service.SupplierListResponse{}, nil
+		},
+	})
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/suppliers?page_size=101")
 
 	h.List(c)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 101, got.PageSize, "上界不由 binding 拦，须原样透传给 service")
 }
 
 func TestSupplierHandler_Detail_Success(t *testing.T) {
@@ -203,7 +214,7 @@ func TestSupplierHandler_Detail_Success(t *testing.T) {
 			return &service.SupplierItem{ID: "sup1", Name: "景德镇瓷业", Status: "active", Tags: []model.SupplierTag{{Category: "quality_standard"}}}, nil
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/sup1")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/sup1")
 	c.Params = tagParams("sup1")
 	c.Set("user_id", "admin1")
 
@@ -224,7 +235,7 @@ func TestSupplierHandler_Detail_NotFound(t *testing.T) {
 			return nil, apperr.ErrNotFound.WithMessage("供应商不存在")
 		},
 	})
-	c, w := newQueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/ghost")
+	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/suppliers/ghost")
 	c.Params = tagParams("ghost")
 	c.Set("user_id", "admin1")
 
@@ -242,7 +253,7 @@ func TestSupplierHandler_Review_Approve(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/approve", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/approve", `{}`)
 	c.Params = tagParams("sup1", gin.Param{Key: "action", Value: "approve"})
 	c.Set("user_id", "admin1")
 
@@ -260,7 +271,7 @@ func TestSupplierHandler_Review_Reject(t *testing.T) {
 			return nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/reject", `{"reason":"资质不全"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/reject", `{"reason":"资质不全"}`)
 	c.Params = tagParams("sup1", gin.Param{Key: "action", Value: "reject"})
 	c.Set("user_id", "admin1")
 
@@ -272,7 +283,7 @@ func TestSupplierHandler_Review_Reject(t *testing.T) {
 
 func TestSupplierHandler_Review_RejectMissingReason(t *testing.T) {
 	h := newSupplierHandler(&mockSupplierSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/reject", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/reject", `{}`)
 	c.Params = tagParams("sup1", gin.Param{Key: "action", Value: "reject"})
 	c.Set("user_id", "admin1")
 
@@ -283,7 +294,7 @@ func TestSupplierHandler_Review_RejectMissingReason(t *testing.T) {
 
 func TestSupplierHandler_Review_InvalidAction(t *testing.T) {
 	h := newSupplierHandler(&mockSupplierSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/ban", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/ban", `{}`)
 	c.Params = tagParams("sup1", gin.Param{Key: "action", Value: "ban"})
 	c.Set("user_id", "admin1")
 
@@ -298,7 +309,7 @@ func TestSupplierHandler_Review_NotPending(t *testing.T) {
 			return apperr.ErrFailedPrecondition.WithMessage("仅待审核供应商可审核")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/approve", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/suppliers/sup1/approve", `{}`)
 	c.Params = tagParams("sup1", gin.Param{Key: "action", Value: "approve"})
 	c.Set("user_id", "admin1")
 

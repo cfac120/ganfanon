@@ -163,12 +163,23 @@ func TestCertList_PageSizeOverflow(t *testing.T) {
 	assertAppErr(t, err, apperr.ErrInvalidParam.Code)
 	assert.Nil(t, resp)
 	assert.Zero(t, ms.listCalls, "分页参数非法不得查库")
+
+	// page 上界（1e6，与 D5 / GC23 / proto 注解 lte:1000000 同值）同样只在这里判：
+	// binding 侧已不再设 max，越界值只能由 db.Paginate 拦下，否则会以负 offset
+	// 形式击穿到 SQL。
+	resp, err = svc.ListCertificates(t.Context(), store.CertQuery{Page: 1_000_001})
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code)
+	assert.Nil(t, resp)
+
+	resp, err = svc.ListCertificates(t.Context(), store.CertQuery{Page: 10_000, PageSize: 100})
+	require.NoError(t, err, "上界内（1e4 × 100 = 1e6 偏移）必须放行")
+	assert.NotNil(t, resp)
 }
 
 // --- U13 管理员吊销 ---
 
 // TestRevoke_Success ca-svc 吊销成功 → users.cert_status='revoked' 落库
-// （签发时间保留原值）+ 审计 cert_revoked（resource=cert:{certID}，
+// （签发时间保留原值）+ 审计 revoke_cert（resource=cert:{certID}，
 // user_id=证书属主，含 operator_id 字段）。
 func TestRevoke_Success(t *testing.T) {
 	recorded := newObserverLogger(t)
@@ -194,7 +205,7 @@ func TestRevoke_Success(t *testing.T) {
 	audits := recorded.FilterMessage("audit").All()
 	require.Len(t, audits, 1, "吊销成功应恰好写一条审计")
 	auditFields := audits[0].ContextMap()
-	assert.Equal(t, "cert_revoked", auditFields["action"])
+	assert.Equal(t, "revoke_cert", auditFields["action"])
 	assert.Equal(t, "success", auditFields["result"])
 	assert.Equal(t, "cert:CERT-1", auditFields["resource"])
 	assert.Equal(t, "U-1", auditFields["user_id"])
@@ -232,14 +243,14 @@ func TestRevoke_CANotFound(t *testing.T) {
 
 	audits := recorded.FilterMessage("audit_failure").All()
 	require.Len(t, audits, 1)
-	assert.Equal(t, "cert_revoked", audits[0].ContextMap()["action"])
+	assert.Equal(t, "revoke_cert", audits[0].ContextMap()["action"])
 	assert.Equal(t, "failure", audits[0].ContextMap()["result"])
 }
 
 // --- U21 用户自助补发 ---
 
 // TestReissue_Flow 提交新公钥 → 先签发新证 → 三字段覆盖为新证 → 再吊销旧证
-// （顺序保证无"无有效证书"窗口）+ 审计 cert_reissued。
+// （顺序保证无"无有效证书"窗口）+ 审计 reissue_cert。
 func TestReissue_Flow(t *testing.T) {
 	recorded := newObserverLogger(t)
 	seq := []string{}
@@ -266,7 +277,7 @@ func TestReissue_Flow(t *testing.T) {
 	audits := recorded.FilterMessage("audit").All()
 	require.Len(t, audits, 1)
 	fields := audits[0].ContextMap()
-	assert.Equal(t, "cert_reissued", fields["action"])
+	assert.Equal(t, "reissue_cert", fields["action"])
 	assert.Equal(t, "success", fields["result"])
 	assert.Equal(t, "user:U-1", fields["resource"])
 	assert.Empty(t, recorded.FilterMessage("audit_failure").All(), "成功补发不应有失败审计")
@@ -308,7 +319,7 @@ func TestReissue_RevokeOldFails(t *testing.T) {
 	require.Len(t, ms.updates, 1, "新证三字段已生效")
 	assert.Equal(t, before+1, testutil.ToFloat64(service.UserCACompensationFailureTotal))
 
-	errLogs := recorded.FilterMessage("cert_reissued: compensation revoke failed").All()
+	errLogs := recorded.FilterMessage("reissue_cert: compensation revoke failed").All()
 	require.Len(t, errLogs, 1, "补偿失败必须记 ERROR 日志")
 	assert.Equal(t, zapcore.ErrorLevel, errLogs[0].Level)
 
@@ -399,7 +410,7 @@ func TestReissue_UpdateFails(t *testing.T) {
 
 // --- U13 调试验签 ---
 
-// TestDebugVerify client.Verify 透传：valid/invalid 均写 cert_verify 审计
+// TestDebugVerify client.Verify 透传：valid/invalid 均写 verify_cert 审计
 // （result=valid/invalid），ca-svc 调用失败 → 404 + 失败审计。
 func TestDebugVerify(t *testing.T) {
 	docHash := []byte("doc-hash")
@@ -417,7 +428,7 @@ func TestDebugVerify(t *testing.T) {
 		audits := recorded.FilterMessage("audit").All()
 		require.Len(t, audits, 1)
 		fields := audits[0].ContextMap()
-		assert.Equal(t, "cert_verify", fields["action"])
+		assert.Equal(t, "verify_cert", fields["action"])
 		assert.Equal(t, "valid", fields["result"])
 		assert.Equal(t, "cert:CERT-1", fields["resource"])
 	})
@@ -448,7 +459,7 @@ func TestDebugVerify(t *testing.T) {
 
 		audits := recorded.FilterMessage("audit_failure").All()
 		require.Len(t, audits, 1)
-		assert.Equal(t, "cert_verify", audits[0].ContextMap()["action"])
+		assert.Equal(t, "verify_cert", audits[0].ContextMap()["action"])
 		assert.Equal(t, "failure", audits[0].ContextMap()["result"])
 	})
 }

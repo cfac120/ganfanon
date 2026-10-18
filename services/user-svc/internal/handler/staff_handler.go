@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/pkg/middleware"
+	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/gin-gonic/gin"
@@ -37,7 +37,12 @@ func NewStaffHandler(staffSvc staffSvc) *StaffHandler {
 // staffListQuery 员工列表查询参数：共享分页 + q 邮箱/姓名模糊搜索 + role 精确过滤（仅 5 员工角色）。
 type staffListQuery struct {
 	middleware.PagingQuery
-	Q    string `form:"q"`
+	Q string `form:"q"`
+	// oneof 在此**保留**（与下面两处写入门禁不同）：role 过滤值直接透传
+	// store.StaffQuery，服务层无staffRoles 复查（staff.go:161/251 只管创建与角色变更），
+	// 删掉此tag 会把非法过滤值从 400 变成静默空列表 + 未校验值下探到store 层。
+	// 代价：字面量须与 pkg/jwtx 角色常量同步——pkg/jwtx/roles.go 要求「各服务不得散落
+	// 硬编码角色字符串」，gin tag 无法引用常量，此处是 unavoidable 的折中。
 	Role string `form:"role" binding:"omitempty,oneof=sales inspector admin senior_admin"`
 }
 
@@ -45,7 +50,7 @@ type staffListQuery struct {
 func (h *StaffHandler) List(c *gin.Context) {
 	var req staffListQuery
 	if err := c.ShouldBindQuery(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("分页或筛选参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid pagination or filter parameters"))
 		return
 	}
 	resp, err := h.staffSvc.ListStaff(c.Request.Context(), store.StaffQuery{
@@ -68,27 +73,35 @@ type staffCreateReq struct {
 	Password   string `json:"password" binding:"required"`
 	Name       string `json:"name" binding:"required"`
 	EmployeeNo string `json:"employee_no" binding:"required"`
-	// min/max 在 binding 层拦截越界值（int8 截断绕过的第一道防线，service 层复查兜底）
-	RegionID   int    `json:"region_id" binding:"required,min=1,max=9"`
-	Country    string `json:"country" binding:"required"`
-	Language   string `json:"language" binding:"required"`
-	Role       string `json:"role" binding:"required,oneof=sales inspector admin senior_admin"`
+	// 只做 required（存在性）校验，**不在 binding 层写 min/max 值域**：区域值域的唯一
+	// 判据是 pkg/locale.ValidRegionIDInt（服务层 staff.go 已复查），此处再抄一份
+	// `min=1,max=9` 只会形成无同步机制的第二事实源——locale 区域表一旦调整，
+	// binding 层会静默放行越界值。
+	RegionID int    `json:"region_id" binding:"required"`
+	Country  string `json:"country" binding:"required"`
+	Language string `json:"language" binding:"required"`
+	// oneof 在此**有意与 service 层重复**：这是入参边界的提权防线——handler 必须把
+	// customer/supplier 在**递给 service 之前**就拒掉（TestStaffHandler_Create_InvalidRole
+	// 断言 `called == false`），service/staff.go:161 的 validStaffRole 只是第二道。
+	// gin tag 无法引用 pkg/jwtx 常量，字面量须与角色常量人工同步；漂移方向为 fail-closed
+	// （改名后此处会拒掉新值），故接受该重复，不收敛到服务层。
+	Role string `json:"role" binding:"required,oneof=sales inspector admin senior_admin"`
 }
 
 // Create POST /api/v1/admin/staff（U18）。成功 201。
 func (h *StaffHandler) Create(c *gin.Context) {
 	var req staffCreateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("员工参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid staff parameters"))
 		return
 	}
 	if !model.ValidPassword(req.Password) {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("密码强度不足：至少 8 位且含字母+数字"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: at least 8 characters containing letters and digits"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("姓名必填且不超过 128 字符"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}
 	item, err := h.staffSvc.Create(c.Request.Context(), service.StaffCreateReq{
@@ -123,19 +136,21 @@ func (h *StaffHandler) Get(c *gin.Context) {
 type staffUpdateReq struct {
 	Name     string `json:"name" binding:"required"`
 	Language string `json:"language" binding:"required"`
-	Role     string `json:"role" binding:"omitempty,oneof=sales inspector admin senior_admin"`
+	// 同 staffCreateReq：oneof 是入参边界的角色白名单防线（拒 customer/supplier），
+	// 有意与 service/staff.go:251 的 validStaffRole 重复；字面量须与 pkg/jwtx 角色常量同步。
+	Role string `json:"role" binding:"omitempty,oneof=sales inspector admin senior_admin"`
 }
 
 // Update PUT /api/v1/admin/staff/:id（U18 编辑，含角色变更）。成功 204。
 func (h *StaffHandler) Update(c *gin.Context) {
 	var req staffUpdateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("编辑参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid edit parameters"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("姓名必填且不超过 128 字符"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}
 	if err := h.staffSvc.Update(c.Request.Context(), c.Param("id"), service.StaffUpdateReq{
@@ -153,7 +168,7 @@ func (h *StaffHandler) Update(c *gin.Context) {
 func (h *StaffHandler) SetStatus(c *gin.Context) {
 	action := c.Param("action")
 	if action != "disable" && action != "enable" {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("action 仅支持 disable|enable"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("action must be one of: disable, enable"))
 		return
 	}
 	if err := h.staffSvc.SetStatus(c.Request.Context(), c.Param("id"), action, middleware.CtxUserID(c)); err != nil {

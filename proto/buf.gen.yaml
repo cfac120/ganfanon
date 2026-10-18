@@ -2,6 +2,8 @@
 # 输出到 gen/go/，使用 source_relative 路径以兼容 Go module 导入
 
 version: v2
+# clean：生成前清空各插件 out 目录，杜绝第三方产物 / 陈旧文件残留在 gen/go/
+clean: true
 plugins:
   - local: protoc-gen-go
     out: gen/go

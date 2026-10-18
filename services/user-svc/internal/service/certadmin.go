@@ -17,13 +17,17 @@ import (
 )
 
 const (
-	auditActionCertRevoked  = "cert_revoked"
-	auditActionCertReissued = "cert_reissued"
-	auditActionCertVerify   = "cert_verify"
+	// action 取值以需求 L18（user-svc 组）为唯一源：吊销 / 验签行与 ca-svc 同名、按行内 service 区分。
+	auditActionCertRevoked  = "revoke_cert"
+	auditActionCertReissued = "reissue_cert"
+	auditActionCertVerify   = "verify_cert"
 
-	revokeReasonReissued = "reissued" // 补发流程吊销旧证的 ca-svc reason
+	// revokeReasonReissued：补发流程吊销旧证下发 ca-svc 的 reason，取 `superseded`（CA4 / CA7 / U21 ③
+	// 登记的取值约定，承接方案 §5.1）
+	revokeReasonReissued = "superseded"
 
-	certStatusActive  = "active"
+	// certStatusRevoked：吊销落定后回写 users.cert_status 的字面值（U4 守卫条件
+	// 路径）；签发侧 status 一律取 IssueCertificate 响应（CA2），不设 active 常量。
 	certStatusRevoked = "revoked"
 )
 
@@ -35,7 +39,7 @@ const (
 // 请求取消——补偿必须独立完成（3s 上限由 client 拦截器兜底）。
 func compensateRevoke(ctx context.Context, ca client.Client, certID, reason, operatorID, auditAction, resource string, extraFields ...zap.Field) error {
 	l := logger.LFromContext(ctx)
-	ok, err := ca.Revoke(ctx, certID, reason, operatorID)
+	ok, err := ca.Revoke(ctx, certID, reason)
 	if err == nil && !ok {
 		err = errors.New("ca client: revoke returned success=false")
 	}
@@ -61,7 +65,7 @@ func compensateRevoke(ctx context.Context, ca client.Client, certID, reason, ope
 func normalizeListPaging(page, pageSize int) (int, int, error) {
 	limit, offset, err := db.Paginate(page, pageSize)
 	if err != nil {
-		return 0, 0, apperr.ErrInvalidParam.WithMessage("分页参数无效")
+		return 0, 0, apperr.ErrInvalidParam.WithMessage("invalid pagination parameters")
 	}
 	return offset/limit + 1, limit, nil
 }
@@ -131,16 +135,21 @@ func (s *CertAdminService) ListCertificates(ctx context.Context, q store.CertQue
 func (s *CertAdminService) Revoke(ctx context.Context, certID, reason, operatorID string) error {
 	l := logger.LFromContext(ctx)
 
-	ok, err := s.ca.Revoke(ctx, certID, reason, operatorID)
+	ok, err := s.ca.Revoke(ctx, certID, reason)
 	if err != nil {
 		logger.AuditFailure(l, operatorID, auditActionCertRevoked, "cert:"+certID, "failure")
-		return apperr.FromGRPCErrorNoFallback(err).WithMessage("证书吊销失败")
+		// E11：未登记 code 兜底必须留 WARN 痕迹（原始 error 走配对业务日志，trace_id 关联）
+		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
+		if fellBack {
+			l.Warn("certadmin: revoke fell back to ErrInternal", zap.Error(err))
+		}
+		return appErr.WithMessage("failed to revoke certificate")
 	}
 	if !ok {
 		// ca-svc 返 success=false 且无 error：不得继续同步 users（证书实际未吊销，
 		// users 先行置 revoked 会造成账面吊销而证书仍可用的分裂态）
 		logger.AuditFailure(l, operatorID, auditActionCertRevoked, "cert:"+certID, "failure")
-		return apperr.ErrServiceUnavailable.WithMessage("证书吊销失败")
+		return apperr.ErrServiceUnavailable.WithMessage("failed to revoke certificate")
 	}
 
 	auditUserID := operatorID
@@ -190,31 +199,37 @@ func (s *CertAdminService) Reissue(ctx context.Context, userID, publicKeyPEM str
 	u, err := s.store.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, model.ErrUserNotFound) {
-			return nil, apperr.ErrNotFound.WithMessage("用户不存在")
+			return nil, apperr.ErrNotFound.WithMessage("user does not exist")
 		}
 		return nil, fmt.Errorf("certadmin: reissue: get user: %w", err)
 	}
 	if u.CertID == nil || *u.CertID == "" {
 		// 防御性：注册 Saga 保证正常用户必有证
-		return nil, apperr.ErrInvalidParam.WithMessage("无证书可补发")
+		return nil, apperr.ErrInvalidParam.WithMessage("no certificate to reissue")
 	}
 	oldCertID := *u.CertID
 
 	// ① 签发新证（事务外；失败无副作用，旧证不动）
-	newCertID, err := s.ca.Issue(ctx, userID, u.Email, publicKeyPEM)
+	newCertID, newCertStatus, err := s.ca.Issue(ctx, userID, u.Email, publicKeyPEM)
 	if err != nil {
 		logger.AuditFailure(l, userID, auditActionCertReissued, "user:"+userID, "issue_certificate_failed")
-		return nil, apperr.FromGRPCErrorNoFallback(err).WithMessage("证书补发失败")
+		// E11：未登记 code 兜底必须留 WARN 痕迹（原始 error 走配对业务日志，trace_id 关联）
+		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
+		if fellBack {
+			l.Warn("certadmin: reissue fell back to ErrInternal", zap.Error(err))
+		}
+		return nil, appErr.WithMessage("failed to reissue certificate")
 	}
 
-	// ② 三字段覆盖为新证（落库失败 → 补偿吊销新证，杜绝"新孤儿证+账面旧证"不一致）
+	// ② 三字段覆盖为新证（cert_status 取签发响应 status，CA2 / U4 同口径；
+	// 落库失败 → 补偿吊销新证，杜绝"新孤儿证+账面旧证"不一致）
 	issuedAt := time.Now()
-	if err := s.store.UpdateCertFields(ctx, userID, newCertID, certStatusActive, &issuedAt); err != nil {
+	if err := s.store.UpdateCertFields(ctx, userID, newCertID, newCertStatus, &issuedAt); err != nil {
 		if compensateRevoke(context.WithoutCancel(ctx), s.ca, newCertID, revokeReasonUserWriteFailed, userID,
 			auditActionCertReissued, "user:"+userID, zap.String("email", u.Email)) == nil {
 			logger.AuditFailure(l, userID, auditActionCertReissued, "user:"+userID, "update_cert_fields_failed")
 		}
-		return nil, apperr.ErrServiceUnavailable.WithMessage("证书补发失败,请稍后再试")
+		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to reissue certificate, please try again later")
 	}
 
 	// ③ 吊销旧证（复用 compensateRevoke 统一补偿出口：失败记指标 + ERROR 审计，
@@ -241,7 +256,12 @@ func (s *CertAdminService) DebugVerify(ctx context.Context, certID string, docHa
 	valid, reason, err := s.ca.Verify(ctx, certID, docHash, signature)
 	if err != nil {
 		logger.AuditFailure(l, operatorID, auditActionCertVerify, "cert:"+certID, "failure")
-		return nil, apperr.FromGRPCErrorNoFallback(err).WithMessage("验签失败")
+		// E11：未登记 code 兜底必须留 WARN 痕迹（原始 error 走配对业务日志，trace_id 关联）
+		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
+		if fellBack {
+			l.Warn("certadmin: verify fell back to ErrInternal", zap.Error(err))
+		}
+		return nil, appErr.WithMessage("signature verification failed")
 	}
 
 	result := "invalid"

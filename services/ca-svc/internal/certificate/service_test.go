@@ -235,9 +235,8 @@ func TestRevokeCertificate_Success(t *testing.T) {
 
 	// Step 2: 吊销证书
 	revokeReq := &ca.RevokeCertificateRequest{
-		CertId:     issueRes.CertId,
-		Reason:     "user requested",
-		OperatorId: "admin-001",
+		CertId: issueRes.CertId,
+		Reason: "user requested",
 	}
 	revokeRes, err := svc.RevokeCertificate(ctx, revokeReq)
 	require.NoError(t, err)
@@ -266,9 +265,8 @@ func TestRevokeCertificate_NotFound(t *testing.T) {
 	ctx := context.Background()
 
 	req := &ca.RevokeCertificateRequest{
-		CertId:     "CERT-nonexistent",
-		Reason:     "test",
-		OperatorId: "admin-001",
+		CertId: "CERT-nonexistent",
+		Reason: "test",
 	}
 	_, err := svc.RevokeCertificate(ctx, req)
 	require.Error(t, err)
@@ -368,6 +366,8 @@ func validKeyPair(t *testing.T) (publicKeyPEM string, privateKey *rsa.PrivateKey
 }
 
 // signSHA256 用私钥对 data 做 SHA256 哈希后 RSA PKCS1v15 签名。
+// CA3 ④ / CT3 ③ 契约：签名覆盖 SHA256(document_hash)，调用方传 document_hash（32B），
+// 产出即「对 document_hash 的 WebCrypto 等价签名」。
 func signSHA256(t *testing.T, privateKey *rsa.PrivateKey, data []byte) []byte {
 	t.Helper()
 	hash := sha256.Sum256(data)
@@ -394,10 +394,10 @@ func TestVerifySignature_Success(t *testing.T) {
 	issueRes, err := svc.IssueCertificate(ctx, issueReq)
 	require.NoError(t, err)
 
-	// Step 2: 对文档签名
+	// Step 2: 对文档哈希签名（CA3 ④：签名覆盖 SHA256(document_hash)）
 	document := []byte("contract-content-for-signing")
 	docHash := sha256.Sum256(document)
-	signature := signSHA256(t, privKey, document)
+	signature := signSHA256(t, privKey, docHash[:])
 
 	// Step 3: 验签
 	verifyReq := &ca.VerifySignatureRequest{
@@ -421,11 +421,12 @@ func TestVerifySignature_CertificateNotFound(t *testing.T) {
 		DocumentHash: make([]byte, 32),
 		Signature:    []byte("fake-signature"),
 	}
+	// CA3 ①：记录不存在 → FailedPrecondition（业务拒绝，不伪装成 valid=false）
 	res, err := svc.VerifySignature(ctx, req)
-	require.NoError(t, err)
-
-	assert.False(t, res.Valid)
-	assert.Equal(t, "certificate not found", res.Reason)
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "certificate not found")
 }
 
 func TestVerifySignature_RevokedInMySQL(t *testing.T) {
@@ -452,7 +453,7 @@ func TestVerifySignature_RevokedInMySQL(t *testing.T) {
 	// Step 3: 构造签名
 	document := []byte("data-signed-before-revoke")
 	docHash := sha256.Sum256(document)
-	signature := signSHA256(t, privKey, document)
+	signature := signSHA256(t, privKey, docHash[:])
 
 	// Step 4: 验签 → 应返回 revoked（从 MySQL status 命中）
 	verifyReq := &ca.VerifySignatureRequest{
@@ -498,7 +499,7 @@ func TestVerifySignature_RevokedInRedisCRL(t *testing.T) {
 	// Step 3: 构造签名
 	document := []byte("data-for-redis-crl-check")
 	docHash := sha256.Sum256(document)
-	signature := signSHA256(t, privKey, document)
+	signature := signSHA256(t, privKey, docHash[:])
 
 	// Step 4: 验签 → 应返回 revoked（从 Redis CRL 命中）
 	verifyReq := &ca.VerifySignatureRequest{
@@ -527,9 +528,10 @@ func TestVerifySignature_InvalidSignature(t *testing.T) {
 	issueRes, err := svc.IssueCertificate(ctx, issueReq)
 	require.NoError(t, err)
 
-	// Step 2: 签名文档 A
+	// Step 2: 签名文档 A（签名覆盖 SHA256(documentA 的 hash)）
 	documentA := []byte("original-document")
-	signature := signSHA256(t, privKey, documentA)
+	docHashA := sha256.Sum256(documentA)
+	signature := signSHA256(t, privKey, docHashA[:])
 
 	// Step 3: 用文档 B 的哈希去验签 → 应失败
 	documentB := []byte("tampered-document")
@@ -565,7 +567,7 @@ func TestVerifySignature_WrongSignerKey(t *testing.T) {
 	_, otherPriv := validKeyPair(t)
 	document := []byte("some-document")
 	docHash := sha256.Sum256(document)
-	signature := signSHA256(t, otherPriv, document)
+	signature := signSHA256(t, otherPriv, docHash[:])
 
 	// Step 3: 验签 → 应失败（签名密钥与证书公钥不配对）
 	verifyReq := &ca.VerifySignatureRequest{
@@ -667,7 +669,7 @@ func TestVerifySignature_ExpiredCertificate(t *testing.T) {
 	// Step 2: 验签 → 过期检查优先于签名验证，应返回 expired
 	document := []byte("test-data")
 	docHash := sha256.Sum256(document)
-	signature := signSHA256(t, privKey, document)
+	signature := signSHA256(t, privKey, docHash[:])
 
 	verifyReq := &ca.VerifySignatureRequest{
 		CertId:       issueRes.CertId,
@@ -752,14 +754,13 @@ func initAuditLogger(t *testing.T, serviceName string) (cleanup func(), logDir s
 
 // auditEntry 是解析出的审计日志记录。
 type auditEntry struct {
-	Level      string `json:"level"`
-	Msg        string `json:"msg"`
-	Service    string `json:"service"`
-	UserID     string `json:"user_id"`
-	Action     string `json:"action"`
-	Resource   string `json:"resource"`
-	Result     string `json:"result"`
-	OperatorID string `json:"operator_id"`
+	Level    string `json:"level"`
+	Msg      string `json:"msg"`
+	Service  string `json:"service"`
+	UserID   string `json:"user_id"`
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Result   string `json:"result"`
 }
 
 // readAuditEntries 从日志目录读取所有审计日志（msg=="audit" 或 "audit_failure"）。
@@ -823,8 +824,8 @@ func TestAudit_IssueCertificate_Success(t *testing.T) {
 	_ = logger.L().Sync()
 
 	audits := readAuditEntries(t, logDir)
-	entry := findAudit(audits, "issue_cert", "issued")
-	require.NotNil(t, entry, "should have audit log for issue_cert issued")
+	entry := findAudit(audits, "issue_cert", "success")
+	require.NotNil(t, entry, "should have audit log for issue_cert success")
 
 	assert.Equal(t, "info", entry.Level)
 	assert.Equal(t, "audit", entry.Msg)
@@ -832,7 +833,7 @@ func TestAudit_IssueCertificate_Success(t *testing.T) {
 	assert.Equal(t, "user-audit-001", entry.UserID)
 	assert.Equal(t, "issue_cert", entry.Action)
 	assert.Equal(t, "cert:"+res.CertId, entry.Resource)
-	assert.Equal(t, "issued", entry.Result)
+	assert.Equal(t, "success", entry.Result)
 }
 
 func TestAudit_IssueCertificate_Failure(t *testing.T) {
@@ -897,7 +898,7 @@ func TestAudit_VerifySignature_Results(t *testing.T) {
 
 	document := []byte("audit-test-document")
 	docHash := sha256.Sum256(document)
-	sig := signSHA256(t, privKey, document)
+	sig := signSHA256(t, privKey, docHash[:])
 
 	_, err = svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
 		CertId:       issueRes.CertId,
@@ -906,17 +907,18 @@ func TestAudit_VerifySignature_Results(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// 场景 2：不存在的证书 → result=not_found
+	// 场景 2：不存在的证书 → FailedPrecondition + result=rejected（CA3 ①）
 	_, err = svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
 		CertId:       "CERT-deadbeef",
 		DocumentHash: make([]byte, 32),
 		Signature:    []byte("fake"),
 	})
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 
-	// 场景 3：错误签名 → result=invalid
+	// 场景 3：错误签名 → result=signature_invalid（CA3 ④）
 	_, otherPriv := validKeyPair(t)
-	badSig := signSHA256(t, otherPriv, document)
+	badSig := signSHA256(t, otherPriv, docHash[:])
 	_, err = svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
 		CertId:       issueRes.CertId,
 		DocumentHash: docHash[:],
@@ -927,15 +929,16 @@ func TestAudit_VerifySignature_Results(t *testing.T) {
 	_ = logger.L().Sync()
 	audits := readAuditEntries(t, logDir)
 
-	validEntry := findAudit(audits, "verify_sign", "valid")
-	require.NotNil(t, validEntry, "should have audit for verify_sign valid")
+	validEntry := findAudit(audits, "verify_cert", "success")
+	require.NotNil(t, validEntry, "should have audit for verify_cert success")
 	assert.Equal(t, "user-verify-audit", validEntry.UserID)
 
-	notFoundEntry := findAudit(audits, "verify_sign", "not_found")
-	require.NotNil(t, notFoundEntry, "should have audit for verify_sign not_found")
+	notFoundEntry := findAudit(audits, "verify_cert", "rejected")
+	require.NotNil(t, notFoundEntry, "should have audit for verify_cert rejected")
+	assert.Equal(t, "-", notFoundEntry.UserID)
 
-	invalidEntry := findAudit(audits, "verify_sign", "invalid")
-	require.NotNil(t, invalidEntry, "should have audit for verify_sign invalid")
+	invalidEntry := findAudit(audits, "verify_cert", "signature_invalid")
+	require.NotNil(t, invalidEntry, "should have audit for verify_cert signature_invalid")
 	assert.Equal(t, "user-verify-audit", invalidEntry.UserID)
 }
 
@@ -956,11 +959,10 @@ func TestAudit_RevokeCertificate_Success(t *testing.T) {
 	issueRes, err := svc.IssueCertificate(ctx, issueReq)
 	require.NoError(t, err)
 
-	// 吊销证书（带 operator_id）
+	// 吊销证书（CA4：发起人不作为入参，本服务无终端用户身份通道）
 	_, err = svc.RevokeCertificate(ctx, &ca.RevokeCertificateRequest{
-		CertId:     issueRes.CertId,
-		Reason:     "audit test revoke",
-		OperatorId: "admin-999",
+		CertId: issueRes.CertId,
+		Reason: "audit test revoke",
 	})
 	require.NoError(t, err)
 
@@ -973,11 +975,10 @@ func TestAudit_RevokeCertificate_Success(t *testing.T) {
 	assert.Equal(t, "info", entry.Level)
 	assert.Equal(t, "audit", entry.Msg)
 	assert.Equal(t, "ca-audit-revoke", entry.Service)
-	assert.Equal(t, "user-revoke-audit", entry.UserID)
+	assert.Equal(t, "-", entry.UserID)
 	assert.Equal(t, "revoke_cert", entry.Action)
 	assert.Equal(t, "cert:"+issueRes.CertId, entry.Resource)
 	assert.Equal(t, "revoked", entry.Result)
-	assert.Equal(t, "admin-999", entry.OperatorID)
 }
 
 func TestAudit_RevokeCertificate_NotFound(t *testing.T) {
@@ -988,20 +989,19 @@ func TestAudit_RevokeCertificate_NotFound(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := svc.RevokeCertificate(ctx, &ca.RevokeCertificateRequest{
-		CertId:     "CERT-ghost",
-		Reason:     "test",
-		OperatorId: "admin-001",
+		CertId: "CERT-ghost",
+		Reason: "test",
 	})
 	require.Error(t, err)
 	_ = logger.L().Sync()
 
 	audits := readAuditEntries(t, logDir)
-	entry := findAudit(audits, "revoke_cert", "not_found")
-	require.NotNil(t, entry, "should have audit log for revoke_cert not_found")
+	entry := findAudit(audits, "revoke_cert", "rejected")
+	require.NotNil(t, entry, "should have audit log for revoke_cert rejected")
 
 	assert.Equal(t, "warn", entry.Level)
 	assert.Equal(t, "audit_failure", entry.Msg)
 	assert.Equal(t, "revoke_cert", entry.Action)
 	assert.Equal(t, "cert:CERT-ghost", entry.Resource)
-	assert.Equal(t, "not_found", entry.Result)
+	assert.Equal(t, "rejected", entry.Result)
 }

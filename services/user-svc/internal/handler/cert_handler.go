@@ -41,7 +41,7 @@ type certListQuery struct {
 func (h *CertHandler) List(c *gin.Context) {
 	var req certListQuery
 	if err := c.ShouldBindQuery(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("分页或筛选参数无效"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid pagination or filter parameters"))
 		return
 	}
 	resp, err := h.certAdminSvc.ListCertificates(c.Request.Context(), store.CertQuery{
@@ -67,7 +67,7 @@ func (h *CertHandler) Revoke(c *gin.Context) {
 	certID := c.Param("certID")
 	var req revokeReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("吊销原因必填"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("revocation reason is required"))
 		return
 	}
 	if err := h.certAdminSvc.Revoke(c.Request.Context(), certID, req.Reason, middleware.CtxUserID(c)); err != nil {
@@ -89,17 +89,17 @@ type verifyReq struct {
 func (h *CertHandler) Verify(c *gin.Context) {
 	var req verifyReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("验签参数缺失"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("signature verification parameters are required"))
 		return
 	}
 	docHash, err := base64.StdEncoding.DecodeString(req.DocumentHash)
 	if err != nil || len(docHash) != 32 {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("document_hash 须为 SHA-256（32 字节）的 base64"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("document_hash must be base64-encoded SHA-256 (32 bytes)"))
 		return
 	}
 	signature, err := base64.StdEncoding.DecodeString(req.Signature)
 	if err != nil || len(signature) == 0 || len(signature) > 4096 {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("signature 须为不超过 4096 字节的 base64"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("signature must be base64-encoded and not exceed 4096 bytes"))
 		return
 	}
 	resp, err := h.certAdminSvc.DebugVerify(c.Request.Context(), req.CertID, docHash, signature, middleware.CtxUserID(c))

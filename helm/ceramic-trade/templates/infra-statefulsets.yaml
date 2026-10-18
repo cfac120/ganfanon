@@ -27,6 +27,9 @@ spec:
       containers:
         - name: mysql
           image: {{ .Values.infra.mysql.image }}
+          # 显式钉死服务端时区为 UTC：pkg/db.MySQLDSN 固定 loc=UTC 解析 TIMESTAMP，
+          # 不依赖镜像默认 SYSTEM 时区（outbox next_retry_at 等依赖 UTC 一致性）
+          args: ["--default-time-zone=+00:00"]
           ports:
             - containerPort: 3306
           env:

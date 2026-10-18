@@ -3,114 +3,106 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/IBM/sarama"
 	"github.com/cfac120/ganfanon/pkg/logger"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
-// TraceContextFromCtx 提取 ctx 中的 span context，序列化为 W3C JSON：
-// {"traceparent":"00-<trace-id>-<span-id>-<flags>","tracestate":"..."}。
-// tracestate 为空时省略该 key。ctx 无有效 span 时返回 nil。
+// w3cPropagator 为 W3C 序列化 / 解析的唯一实现 = OTel SDK 的 propagation.TraceContext
+// （与 otelx 固定的全局传播器同口径）。不取全局传播器：全局在 InitTracer
+// 前为 noop，单测与未初始化路径无法确定性工作。
+var w3cPropagator propagation.TextMapPropagator = propagation.TraceContext{}
+
+// TraceContextFromCtx 提取 ctx 中的 span context，经 w3cPropagator（OTel SDK TraceContext）序列化为 W3C JSON：
+// {"traceparent":"...","tracestate":"..."}。tracestate 为空时省略该 key。
+// ctx 无有效 span 时返回 nil。
 func TraceContextFromCtx(ctx context.Context) json.RawMessage {
-	spanCtx := trace.SpanContextFromContext(ctx)
-	if !spanCtx.IsValid() {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
 		return nil
 	}
-	tc := map[string]string{
-		"traceparent": fmt.Sprintf("00-%s-%s-%02x",
-			spanCtx.TraceID().String(),
-			spanCtx.SpanID().String(),
-			uint8(spanCtx.TraceFlags())),
+	carrier := propagation.MapCarrier{}
+	w3cPropagator.Inject(ctx, carrier)
+	if len(carrier) == 0 {
+		return nil
 	}
-	if ts := spanCtx.TraceState().String(); ts != "" {
-		tc["tracestate"] = ts
-	}
-	b, err := json.Marshal(tc)
+	b, err := json.Marshal(carrier)
 	if err != nil {
-		logger.L().Warn("outbox: failed to marshal trace context",
-			zap.Error(err))
+		logger.L().Warn("outbox: failed to marshal trace context", zap.Error(err))
 		return nil
 	}
 	return json.RawMessage(b)
 }
 
-// InjectTraceHeader 将 TraceContextFromCtx 产出的 W3C JSON 注入 Kafka headers。
-// traceCtx 为 nil 或格式损坏时返回原 headers（损坏时记录 WARN）。
+// InjectTraceHeader 将 TraceContextFromCtx 产出的 W3C JSON 经全局传播器 Extract
+// 校验还原后，再 Inject 到 Kafka headers。traceCtx 为 nil 或格式损坏时返回原
+// headers（损坏时记录 WARN——不再把损坏值原样下发）。
 func InjectTraceHeader(traceCtx json.RawMessage, headers []sarama.RecordHeader) []sarama.RecordHeader {
 	if traceCtx == nil {
 		return headers
 	}
-	m := make(map[string]string)
+	// MapCarrier 底层即 map[string]string，直接反序列化，免去 make + 事后转换
+	var m propagation.MapCarrier
 	if err := json.Unmarshal(traceCtx, &m); err != nil {
 		logger.L().Warn("outbox: malformed trace context, skip trace header injection",
 			zap.Error(err))
 		return headers
 	}
-	for k, v := range m {
-		headers = append(headers, sarama.RecordHeader{Key: []byte(k), Value: []byte(v)})
+	ctx := w3cPropagator.Extract(context.Background(), m)
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		logger.L().Warn("outbox: malformed trace context, skip trace header injection")
+		return headers
 	}
-	return headers
+	var hc headerCarrier
+	w3cPropagator.Inject(ctx, &hc)
+	return append(headers, hc...)
 }
 
-// ContextFromTraceHeaders 从 Kafka RecordHeader 还原 W3C trace context，
-// 并以 parentCtx 为父 context 创建新的 span context。parentCtx 的 deadline
-// 和 cancellation 信号会被传递到返回的 context 中。
+// ContextFromTraceHeaders 从 Kafka RecordHeader 经 w3cPropagator 还原 W3C trace
+// context，并以 parentCtx 为父 context 创建新的 span context。parentCtx 的
+// deadline 和 cancellation 信号会被传递到返回的 context 中。
 //
-// 若headers 中无 traceparent header，返回不带 span 的 parentCtx；
+// 若 headers 中无 traceparent header，返回不带 span 的 parentCtx；
 // 若 traceparent 格式损坏，记录 WARN 日志并返回不带 span 的 parentCtx。
 func ContextFromTraceHeaders(parentCtx context.Context, headers []sarama.RecordHeader) context.Context {
-	var traceparent, tracestate string
-	for _, h := range headers {
-		switch string(h.Key) {
-		case "traceparent":
-			traceparent = string(h.Value)
-		case "tracestate":
-			tracestate = string(h.Value)
-		}
-	}
+	carrier := headerCarrier(headers)
+	traceparent := carrier.Get("traceparent")
 	if traceparent == "" {
 		return parentCtx
 	}
 
-	spanCtx, ok := parseTraceparent(traceparent, tracestate)
-	if !ok {
+	ctx := w3cPropagator.Extract(parentCtx, &carrier)
+	if !trace.SpanContextFromContext(ctx).IsValid() {
 		logger.L().Warn("outbox: malformed traceparent header",
 			zap.String("traceparent", traceparent))
 		return parentCtx
 	}
-
-	return trace.ContextWithSpanContext(parentCtx, spanCtx)
+	return ctx
 }
 
-// helper:
-func parseTraceparent(traceparent, tracestate string) (trace.SpanContext, bool) {
-	parts := strings.Split(traceparent, "-")
-	if len(parts) < 4 {
-		return trace.SpanContext{}, false
-	}
-	tid, err := trace.TraceIDFromHex(parts[1])
-	if err != nil {
-		return trace.SpanContext{}, false
-	}
-	sid, err := trace.SpanIDFromHex(parts[2])
-	if err != nil {
-		return trace.SpanContext{}, false
-	}
+// headerCarrier 将 []sarama.RecordHeader 适配为传播器 Inject / Extract 的
+// TextMapCarrier 载体。
+type headerCarrier []sarama.RecordHeader
 
-	traceFlags, _ := strconv.ParseUint(parts[3], 16, 8)
-	ts, _ := trace.ParseTraceState(tracestate)
-	sc := trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID:    tid,
-		SpanID:     sid,
-		TraceFlags: trace.TraceFlags(traceFlags),
-		TraceState: ts,
-		Remote:     true,
-	})
+func (c *headerCarrier) Set(key, value string) {
+	*c = append(*c, sarama.RecordHeader{Key: []byte(key), Value: []byte(value)})
+}
 
-	return sc, true
+func (c headerCarrier) Get(key string) string {
+	for _, h := range c {
+		if string(h.Key) == key {
+			return string(h.Value)
+		}
+	}
+	return ""
+}
+
+func (c headerCarrier) Keys() []string {
+	keys := make([]string, 0, len(c))
+	for _, h := range c {
+		keys = append(keys, string(h.Key))
+	}
+	return keys
 }

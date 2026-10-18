@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func TestTimeoutInterceptor_NoDeadline(t *testing.T) {
@@ -19,11 +20,10 @@ func TestTimeoutInterceptor_NoDeadline(t *testing.T) {
 		capturedCtx = ctx
 		return nil
 	}
-	conn, _ := grpc.NewClient("test")
-	if conn != nil {
-		defer func() { _ = conn.Close() }()
-	}
-	err := interceptor(ctx, "", nil, nil, conn, invoker)
+	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	err = interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
 	d, ok := capturedCtx.Deadline()
 	assert.True(t, ok)
@@ -39,11 +39,10 @@ func TestTimeoutInterceptor_ExistingShorterDeadline(t *testing.T) {
 		capturedCtx = ctx
 		return nil
 	}
-	conn, _ := grpc.NewClient("test")
-	if conn != nil {
-		defer func() { _ = conn.Close() }()
-	}
-	err := interceptor(ctx, "", nil, nil, conn, invoker)
+	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	err = interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
 	d, ok := capturedCtx.Deadline()
 	assert.True(t, ok)
@@ -59,11 +58,10 @@ func TestTimeoutInterceptor_ExistingLongerDeadline(t *testing.T) {
 		capturedCtx = ctx
 		return nil
 	}
-	conn, _ := grpc.NewClient("test")
-	if conn != nil {
-		defer func() { _ = conn.Close() }()
-	}
-	err := interceptor(ctx, "", nil, nil, conn, invoker)
+	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	err = interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
 	d, ok := capturedCtx.Deadline()
 	assert.True(t, ok)
@@ -79,11 +77,10 @@ func TestTimeoutInterceptor_AlreadyExpired(t *testing.T) {
 		capturedCtx = ctx
 		return nil
 	}
-	conn, _ := grpc.NewClient("test")
-	if conn != nil {
-		defer func() { _ = conn.Close() }()
-	}
-	err := interceptor(ctx, "", nil, nil, conn, invoker)
+	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	err = interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
 	assert.ErrorIs(t, capturedCtx.Err(), context.DeadlineExceeded)
 }
@@ -96,11 +93,10 @@ func TestTimeoutInterceptor_CancelCalled(t *testing.T) {
 		capturedCtx = ctx
 		return nil
 	}
-	conn, _ := grpc.NewClient("test")
-	if conn != nil {
-		defer func() { _ = conn.Close() }()
-	}
-	err := interceptor(ctx, "", nil, nil, conn, invoker)
+	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	err = interceptor(ctx, "", nil, nil, conn, invoker)
 	require.NoError(t, err)
 	assert.ErrorIs(t, capturedCtx.Err(), context.Canceled, "defer cancel() must be called to prevent goroutine leak")
 }

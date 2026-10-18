@@ -78,7 +78,7 @@ func (s *OTPService) SendOTP(ctx context.Context, to string) (string, error) {
 		return "", fmt.Errorf("otp send gate: %w", err)
 	}
 	if !ok {
-		return "", apperr.ErrRateLimitExceeded.WithMessage("发送过于频繁，请 60 秒后重试")
+		return "", apperr.ErrRateLimitExceeded.WithMessage("please try again later")
 	}
 
 	// ② 滚动 24h 日限额（incrWithFirstExpire 原子 INCR+首次 EXPIRE，见 ratelimit.go）；
@@ -96,7 +96,7 @@ func (s *OTPService) SendOTP(ctx context.Context, to string) (string, error) {
 		if err := s.rdb.Decr(ctx, sendDailyKey(to)).Err(); err != nil {
 			logger.L().Warn("otp: rollback daily counter failed", zap.String("email", to), zap.Error(err))
 		}
-		return "", apperr.ErrRateLimitExceeded.WithMessage("今日发送次数已达上限，请明日再试")
+		return "", apperr.ErrRateLimitExceeded.WithMessage("daily send limit reached")
 	}
 
 	// ③ crypto/rand 生成 6 位数字（无偏均匀，非伪随机）
@@ -134,7 +134,7 @@ func (s *OTPService) VerifyOTP(ctx context.Context, email, code string) error {
 	email = model.NormalizeEmail(email) // 与 SendOTP 写键同口径
 	stored, err := s.rdb.Get(ctx, otpKey(email)).Result()
 	if errors.Is(err, redis.Nil) {
-		return apperr.ErrInvalidParam.WithMessage("验证码已过期或未发送")
+		return apperr.ErrInvalidParam.WithMessage("verification code has expired or was never sent")
 	}
 	if err != nil {
 		return fmt.Errorf("otp get: %w", err)
@@ -164,9 +164,9 @@ func (s *OTPService) VerifyOTP(ctx context.Context, email, code string) error {
 			logger.L().Warn("otp: invalidate del tries failed", zap.String("email", email), zap.Error(err))
 		}
 		logger.L().Warn("otp invalidated after max tries", zap.String("email", email))
-		return apperr.ErrInvalidParam.WithMessage("验证码已作废，请重新发送")
+		return apperr.ErrInvalidParam.WithMessage("verification code has been invalidated, please request a new one")
 	}
-	return apperr.ErrInvalidParam.WithMessage("验证码错误")
+	return apperr.ErrInvalidParam.WithMessage("incorrect verification code")
 }
 
 // rollbackRateQuota 失败路径回滚限频配额：闸门 compare-and-del（仅本请求 token）+ DECR 日计数。

@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
-	"strings"
+
+	pkgdb "github.com/cfac120/ganfanon/pkg/db"
 )
 
 // VerifyColumns compares struct db: tags against actual table columns.
@@ -29,11 +30,11 @@ func VerifyColumns[T any](db *sql.DB, table string) (missing, extra []string, er
 	}
 
 	// 1. Collect struct db: tag names
-	structCols := make(map[string]bool)
-	for i := 0; i < elemType.NumField(); i++ {
-		tag := elemType.Field(i).Tag.Get("db")
-		name, _, _ := strings.Cut(tag, ",")
-		if name != "" && name != "-" {
+	// 列名解析复用 pkg/db.TagColumn（口径唯一权威源，与 InsertRow / ScanRows 同源），
+	// 避免本包自带拷贝导致漂移检测口径失真（对「结构体没跟上」误报、对真漂移漏报）。
+	structCols := make(map[string]bool, elemType.NumField())
+	for field := range elemType.Fields() {
+		if name, ok := pkgdb.TagColumn(field.Tag.Get("db")); ok {
 			structCols[name] = true
 		}
 	}

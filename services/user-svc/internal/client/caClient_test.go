@@ -83,12 +83,24 @@ func TestIssue_MetadataContainsCaller(t *testing.T) {
 	c := newTestClient(t, fake)
 
 	// Act
-	certID, err := c.Issue(context.Background(), "user-1", "buyer@example.com", "-----BEGIN PUBLIC KEY-----")
+	certID, certStatus, err := c.Issue(context.Background(), "user-1", "buyer@example.com", "-----BEGIN PUBLIC KEY-----")
 
 	// Assert
 	require.NoError(t, err, "缺 x-caller-service 时 fake server 按 CA8 返 PermissionDenied")
 	assert.Equal(t, "user-svc", <-fake.caller, "出站 metadata 必须注入调用方身份")
 	assert.Equal(t, "cert-123", certID)
+	assert.Equal(t, "active", certStatus, "status 取响应映射值（users.cert_status 字面值，CA2 / U4）")
+}
+
+// TestIssue_StatusMapping 断言响应 status 经映射落 users.cert_status 字面值，
+// 而非调用方硬编码（CA2「免于硬编码签发即 active 的推断」的落地）。
+func TestIssue_StatusMapping(t *testing.T) {
+	fake := &fakeCAService{caller: make(chan string, 1)}
+	c := newTestClient(t, fake)
+
+	_, certStatus, err := c.Issue(context.Background(), "user-1", "buyer@example.com", "-----BEGIN PUBLIC KEY-----")
+	require.NoError(t, err)
+	assert.Equal(t, "active", certStatus)
 }
 
 // TestIssue_DeadlineApplied 断言出站调用携带 3s deadline。
@@ -100,7 +112,7 @@ func TestIssue_DeadlineApplied(t *testing.T) {
 	c := newTestClient(t, fake)
 
 	// Act
-	_, err := c.Issue(context.Background(), "user-1", "buyer@example.com", "-----BEGIN PUBLIC KEY-----")
+	_, _, err := c.Issue(context.Background(), "user-1", "buyer@example.com", "-----BEGIN PUBLIC KEY-----")
 	require.NoError(t, err)
 
 	// Assert：服务端收到的 deadline ≈ 调用时刻 + 3s
@@ -116,7 +128,7 @@ func TestRevoke_Mapping(t *testing.T) {
 	c := newTestClient(t, fake)
 
 	// Act
-	ok, err := c.Revoke(context.Background(), "cert-123", "test", "test-operator")
+	ok, err := c.Revoke(context.Background(), "cert-123", "test")
 
 	// Assert
 	assert.False(t, ok)

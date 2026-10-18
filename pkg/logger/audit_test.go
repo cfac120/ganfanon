@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // readJSONLines 读取指定日志文件、按行解析为 map；每行 Unmarshal 失败即致命错。
@@ -146,7 +147,7 @@ func TestAuditWithFields_ExtraFields(t *testing.T) {
 	}
 }
 
-// TestMaskEmail verifies GC46 脱敏口径：保留 local 首字符与完整域名（a***@b.com）。
+// TestMaskEmail verifies 脱敏口径：保留 local 首字符与完整域名（a***@b.com）。
 func TestMaskEmail(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"buyer@example.com", "b***@example.com"},
@@ -164,8 +165,8 @@ func TestMaskEmail(t *testing.T) {
 	}
 }
 
-// TestAudit_MasksEmails verifies 审计三类 API 的字符串字段统一脱敏（GC46），
-// 且 L17 四字段名与级别（Info / Warn）不变。
+// TestAudit_MasksEmails verifies 审计三类 API 的字符串字段统一脱敏，
+// 且四字段名与级别（Info / Warn）不变。
 func TestAudit_MasksEmails(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
@@ -201,7 +202,7 @@ func TestAudit_MasksEmails(t *testing.T) {
 	assert.Equal(t, float64(3), audits[2]["attempt"], "非字符串字段原样保留")
 }
 
-// TestAudit_BypassesLogLevelFilter verifies 审计独立于 LOG_LEVEL（§3.1 收尾口径）：
+// TestAudit_BypassesLogLevelFilter verifies 审计独立于 LOG_LEVEL：
 // LOG_LEVEL=error 时业务 debug/info 被过滤，但 Audit（Info）/ AuditFailure（Warn）
 // 必须落盘；业务 core 与审计 core 按 msg 互斥分流，同一行不会重复写入。
 // 双 fileWriter 拆分后：业务落 _log.json（此场景应为空文件/不存在），审计落 _audit.json。
@@ -296,7 +297,7 @@ func TestAudit_DenyListNoFalsePositives(t *testing.T) {
 	assert.Equal(t, "01:23:45", row["cert_serial"], "cert_serial 不在 deny-list，不得误伤")
 }
 
-// TestAudit_RedactsSensitiveKeys verifies GC46 deny-list 兜底：调用方误传 password / token /
+// TestAudit_RedactsSensitiveKeys verifies deny-list 兜底：调用方误传 password / token /
 // otp_code / secret / api_key / private_key 等字段名时，值被强制替换为 [REDACTED]，
 // 邮箱脱敏对已 redact 的字段不再叠加（[REDACTED] 里无 @，不会误伤）。
 func TestAudit_RedactsSensitiveKeys(t *testing.T) {
@@ -362,7 +363,7 @@ func TestBusinessLog_RedactsSensitiveKeys(t *testing.T) {
 	defer cleanup()
 
 	logger.L().Info("login_attempt",
-		zap.String("user", "buyer@example.com"), // 非敏感 key，业务侧不做邮箱脱敏（GC46 邮箱脱敏是审计路径口径）
+		zap.String("user", "buyer@example.com"), // 非敏感 key，业务侧不做邮箱脱敏（邮箱脱敏是审计路径口径）
 		zap.String("password", "hunter2"),
 		zap.String("access_token", "ya29.AAAA"),
 	)
@@ -381,8 +382,8 @@ type stringerWithEmail struct{}
 func (stringerWithEmail) String() string { return "contact: buyer@example.com" }
 
 // TestAudit_MasksExtendedFieldTypes 验证 maskField 覆盖 Stringer / Error / ByteString 三种
-// 承载字符串的类型（GR101）：调用方常见的 zap.Error(fmt.Errorf("... %s ...", email)) /
-// zap.Stringer(...) / zap.ByteString(...) 都能被脱敏，堵住 GC46 PII 泄漏向量。
+// 承载字符串的类型（PII）：调用方常见的 zap.Error(fmt.Errorf("... %s ...", email)) /
+// zap.Stringer(...) / zap.ByteString(...) 都能被脱敏，堵住 PII 泄漏向量。
 func TestAudit_MasksExtendedFieldTypes(t *testing.T) {
 	logger.Reset()
 	dir := t.TempDir()
@@ -465,4 +466,276 @@ func TestAudit_RedactAlsoAppliesToWith(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "[REDACTED]", rows[0]["password"],
 		"With 预置字段必须被 redact")
+}
+
+// mustJSON 把任意值序列化为字符串（供「整行不得出现某凭据」类断言使用）。
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// TestBusinessLog_StripsURLCredentials 验证「WS URL 的 token 参数禁止入日志」的兜底：
+// url 类字段落盘前剥离整个 query string（与采集层 configs/filebeat.yml 的 gsub 同口径）。
+// 采集层只在入库前剥离，落盘文件与采集管道里的原文不受其保护，故应用层先剥一次。
+func TestBusinessLog_StripsURLCredentials(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("url-strip"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	logger.L().Info("ws_handshake",
+		zap.String("url", "/ws/chat?token=eyJhbGciOiJIUzI1NiJ9.JWT-SECRET"),
+		zap.String("path", "/api/v1/orders?access_token=ya29.AAAA&x=1"),
+		// 反向断言：以下三者均不得被改写
+		zap.String("url_noquery", "/ws/chat"),
+		zap.String("path_plain", "./config.yaml"),
+		zap.String("url_hint", "/ws/chat?token=keep-me"),
+	)
+	_ = logger.L().Sync()
+
+	rows := readJSONLines(t, filepath.Join(dir, "url-strip_log.json"))
+	require.Len(t, rows, 1)
+	row := rows[0]
+	assert.Equal(t, "/ws/chat", row["url"], "query string 必须被剥离")
+	assert.Equal(t, "/api/v1/orders", row["path"], "query string 必须被剥离")
+	assert.Equal(t, "/ws/chat", row["url_noquery"])
+	assert.Equal(t, "./config.yaml", row["path_plain"])
+	assert.Equal(t, "/ws/chat?token=keep-me", row["url_hint"],
+		"key 不在形态规则集合内（url_hint ≠ url）时不得改写")
+
+	encoded := mustJSON(t, row)
+	for _, raw := range []string{"JWT-SECRET", "ya29.AAAA"} {
+		assert.NotContains(t, encoded, raw, "凭据不得出现在落盘日志中")
+	}
+}
+
+// TestAudit_StripsURLCredentials 验证审计路径同样剥离 URL 内嵌凭据（审计链留存 365 天）。
+func TestAudit_StripsURLCredentials(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("url-audit"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	logger.AuditWithFields(logger.L(), "U-1", "ws_connect", "ws:-", "success",
+		zap.String("url", "/ws/chat?token=eyJhbGciOi.AUDIT-JWT-SECRET"),
+		zap.String("referer", "https://x.example.com/?jwt=LEAK"),
+	)
+	_ = logger.L().Sync()
+
+	rows := readJSONLines(t, filepath.Join(dir, "url-audit_audit.json"))
+	require.Len(t, rows, 1)
+	assert.Equal(t, "/ws/chat", rows[0]["url"])
+	assert.Equal(t, "https://x.example.com/", rows[0]["referer"])
+
+	encoded := mustJSON(t, rows[0])
+	assert.NotContains(t, encoded, "AUDIT-JWT-SECRET")
+	assert.NotContains(t, encoded, "LEAK")
+}
+
+// TestBusinessLog_StripsURLCredentials_OnWithFields 验证形态规则也覆盖 l.With 预置字段
+// （redactCore.With 与 Write 两条路径都过 stripURLCredentials）。
+func TestBusinessLog_StripsURLCredentials_OnWithFields(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("url-with"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	logger.L().With(zap.String("url", "/ws/chat?token=PRESET-SECRET")).Info("ws")
+	_ = logger.L().Sync()
+
+	rows := readJSONLines(t, filepath.Join(dir, "url-with_log.json"))
+	require.Len(t, rows, 1)
+	assert.Equal(t, "/ws/chat", rows[0]["url"], "预置字段同样必须剥离")
+	assert.NotContains(t, mustJSON(t, rows[0]), "PRESET-SECRET")
+}
+
+// panickingStringer 的 String() 必定 panic：模拟第三方类型在日志字段编码时炸掉。
+type panickingStringer struct{}
+
+func (panickingStringer) String() string { panic("boom in String()") }
+
+// panickingObjectMarshaler 的 MarshalLogObject 必定 panic（zap.Object / zap.Inline 路径）。
+type panickingObjectMarshaler struct{}
+
+func (panickingObjectMarshaler) MarshalLogObject(zapcore.ObjectEncoder) error {
+	panic("boom in MarshalLogObject()")
+}
+
+// TestAudit_MasksFieldWhenCallerCodePanics 验证：审计脱敏会调用调用方提供的
+// String()/MarshalLogObject()，其 panic 不得冒泡到业务请求，且该字段被遮蔽
+// （脱敏失败不放行原值）——项目口径：checker panic 一律 recover，不逃逸终止进程。
+func TestAudit_MasksFieldWhenCallerCodePanics(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("panic-mask"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	var logged bool
+	require.NotPanics(t, func() {
+		logger.AuditWithFields(logger.L(), "U-1", "op", "user:U-1", "success",
+			zap.Stringer("stringer_panic", panickingStringer{}),
+			zap.Object("object_panic", panickingObjectMarshaler{}),
+			zap.Inline(panickingObjectMarshaler{}),
+			zap.Error(panickingError{}),
+			zap.String("safe", "buyer@example.com"),
+		)
+		logged = true
+	})
+	require.True(t, logged)
+	_ = logger.L().Sync()
+
+	rows := readJSONLines(t, filepath.Join(dir, "panic-mask_audit.json"))
+	require.Len(t, rows, 1)
+	row := rows[0]
+	for _, k := range []string{"stringer_panic", "object_panic", "_inline", "error"} {
+		assert.Equalf(t, "[REDACTED]", row[k], "字段 %s 编码 panic 后必须被遮蔽", k)
+	}
+	// 脱敏失败不得牵连同条日志的其它字段
+	assert.Equal(t, "b***@example.com", row["safe"], "相邻字段仍应正常脱敏")
+}
+
+// panickingError 的 Error() 必定 panic（zap.Error 路径）。
+type panickingError struct{}
+
+func (panickingError) Error() string { panic("boom in Error()") }
+
+// TestPseudonymize 验证确定性伪匿名：HMAC-SHA256(pepper, lower(trim(s))) 截 24 hex。
+// 期望值为独立预计算的固定向量，锁算法与截断口径，防止实现漂移。
+func TestPseudonymize(t *testing.T) {
+	t.Setenv("AUDIT_PSEUDO_PEPPER", "unit-test-pepper")
+
+	assert.Equal(t, "30637597201d9b6410d40a87", logger.Pseudonymize("user@example.com"),
+		"固定向量：算法 / pepper / 截断口径任一漂移即失败")
+	// 归一化：大小写与首尾空白不影响结果（同一标识符恒等，跨来源聚合的前提）
+	assert.Equal(t, "30637597201d9b6410d40a87", logger.Pseudonymize("USER@Example.COM "))
+	// 空串原样返回（审计调用方不因空值产生哈希歧义）
+	assert.Equal(t, "", logger.Pseudonymize(""))
+	// 确定性：同输入重复调用恒等
+	assert.Equal(t, logger.Pseudonymize("user@example.com"), logger.Pseudonymize("user@example.com"))
+}
+
+// TestPseudonymize_FallbackWithoutPepper 验证 pepper 未设置时的回退口径：
+// 降级为 MaskEmail + WARN once（可用性优先），不阻断审计落盘。
+func TestPseudonymize_FallbackWithoutPepper(t *testing.T) {
+	t.Setenv("AUDIT_PSEUDO_PEPPER", "")
+	assert.Equal(t, "u***@example.com", logger.Pseudonymize("user@example.com"))
+}
+
+// structuredUser 承载 ObjectMarshaler（zap.Object / zap.Inline）与 Reflect（zap.Any）两条路径。
+type structuredUser struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+}
+
+func (u structuredUser) MarshalLogObject(enc zapcore.ObjectEncoder) error {
+	enc.AddString("id", u.ID)
+	enc.AddString("email", u.Email)
+	return nil
+}
+
+type structuredUsers []structuredUser
+
+func (us structuredUsers) MarshalLogArray(arr zapcore.ArrayEncoder) error {
+	for _, u := range us {
+		if err := arr.AppendObject(u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestAudit_MasksStructuredFields 验证「全部字符串取值自动脱敏」在复合字段上不漏：
+// Reflect / Object / Inline / Array / Binary 五条承载路径内嵌的邮箱均须脱敏。
+func TestAudit_MasksStructuredFields(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("structured"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	l := logger.L()
+	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
+		zap.Any("reflect_field", structuredUser{ID: "U-9", Email: "buyer@example.com"}),
+		zap.Object("object_field", structuredUser{ID: "U-8", Email: "c@example.com"}),
+		zap.Inline(structuredUser{ID: "U-7", Email: "d@example.com"}),
+		zap.Array("array_field", structuredUsers{{ID: "U-6", Email: "e@example.com"}}),
+		zap.Binary("binary_field", []byte("token-for-f@example.com")),
+	)
+	_ = l.Sync()
+
+	row := readJSONLines(t, filepath.Join(dir, "structured_audit.json"))[0]
+	for _, k := range []string{"reflect_field", "object_field", "array_field", "binary_field"} {
+		require.IsTypef(t, "", row[k], "%s 应被降级为字符串承载脱敏结果，实际 %T", k, row[k])
+	}
+	assert.Contains(t, row["reflect_field"], "b***@example.com")
+	assert.Contains(t, row["object_field"], "c***@example.com")
+	assert.Contains(t, row["array_field"], "e***@example.com")
+	// Binary 走 string 形态：整个 local（token-for-f）被折叠为首字符，域名单独保留
+	assert.Equal(t, "t***@example.com", row["binary_field"])
+	// zap.Inline 无 key：脱敏后统一挂到固定承载键 _inline 下（不落空字符串字段名）
+	assert.Contains(t, row["_inline"], "d***@example.com")
+
+	encoded, err := json.Marshal(row)
+	require.NoError(t, err)
+	for _, raw := range []string{"buyer@example.com", "c@example.com", "d@example.com", "e@example.com", "token-for-f@example.com"} {
+		assert.NotContains(t, string(encoded), raw, "复合字段不得泄漏原始邮箱")
+	}
+	assert.NotContains(t, string(encoded), `"":`, "不得落出空字符串字段名")
+}
+
+// TestAudit_StructuredFieldsConservativeFallback 验证复合字段兜底的保守分支：
+// 序列化失败（chan）或摊平后仍残留 '@'（非邮箱形状）时整字段替换为 [REDACTED]，
+// 宁可遮蔽也不让未脱敏的 PII 落盘；无邮箱痕迹时保持原类型不降级。
+func TestAudit_StructuredFieldsConservativeFallback(t *testing.T) {
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName("fallback"),
+	)
+	require.NoError(t, err)
+	defer cleanup()
+
+	l := logger.L()
+	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
+		zap.Any("chan_field", make(chan int)),    // json 不可序列化 → 遮蔽
+		zap.Reflect("at_field", "not-an-email@"), // '@' 残留但形状不匹配 → 遮蔽
+		// 无邮箱痕迹 → 原样保留（不降级为字符串）
+		zap.Any("plain_field", structuredUser{ID: "U-10"}),
+	)
+	_ = l.Sync()
+
+	row := readJSONLines(t, filepath.Join(dir, "fallback_audit.json"))[0]
+	assert.Equal(t, "[REDACTED]", row["chan_field"], "序列化失败必须遮蔽")
+	assert.Equal(t, "[REDACTED]", row["at_field"], "残留 '@' 必须遮蔽")
+	plain, ok := row["plain_field"].(map[string]any)
+	require.Truef(t, ok, "无邮箱痕迹的复合字段不应被降级为字符串，实际 %T", row["plain_field"])
+	assert.Equal(t, "U-10", plain["id"])
 }

@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 }
 
 // testPollInterval 测试用短轮询间隔：恢复类用例若用默认 5s 需真实等待一个周期，
-// 短间隔把整包测试从 ~25s 压到毫秒级（GR102）。
+// 短间隔把整包测试从 ~25s 压到毫秒级。
 const testPollInterval = 25 * time.Millisecond
 
 // checkStatus 以探针视角（Check RPC）读取指定 service 名的健康状态；未知 service 返回 SERVICE_UNKNOWN。
@@ -76,7 +76,7 @@ func (c *constantChecker) Check(ctx context.Context) error { return c.err }
 func (c *constantChecker) Name() string                    { return c.name }
 
 // TestRegisterGRPCHealth_DependencyFailureMarksReadinessOnly 依赖失败只影响 readiness——
-// liveness 恒 SERVING，依赖抖动只摘流量、不重启 Pod（GC1 / H6 契约）。
+// liveness 恒 SERVING，依赖抖动只摘流量、不重启 Pod。
 func TestRegisterGRPCHealth_DependencyFailureMarksReadinessOnly(t *testing.T) {
 	s := grpc.NewServer()
 	checker := &constantChecker{name: "mysql", err: errors.New("refused")}
@@ -90,7 +90,7 @@ func TestRegisterGRPCHealth_DependencyFailureMarksReadinessOnly(t *testing.T) {
 		"liveness 不得随依赖失败转为 NOT_SERVING（否则 Pod 会被重启）")
 }
 
-// TestRegisterGRPCHealth_FirstCheckRunsImmediately 回归防护 H6「启动时立即首检」：
+// TestRegisterGRPCHealth_FirstCheckRunsImmediately 回归防护「启动时立即首检」：
 // 恒失败 checker 必须在 1s 内把 readiness 置为 NOT_SERVING——首检若推迟到第一个 5s tick，本用例超时失败。
 func TestRegisterGRPCHealth_FirstCheckRunsImmediately(t *testing.T) {
 	s := grpc.NewServer()
@@ -158,11 +158,11 @@ func TestRegisterGRPCHealth_CleanupStopsGoroutine(t *testing.T) {
 	assert.NotPanics(t, func() { cleanup() })
 }
 
-// TestRegisterGRPCHealth_CleanupWaitsForInFlightCheck 回归防护 H6「cleanup 阻塞等待轮询协程退出」：
+// TestRegisterGRPCHealth_CleanupWaitsForInFlightCheck 回归防护「cleanup 阻塞等待轮询协程退出」：
 // 忽略 ctx 的慢 checker 会把轮询协程卡在首次 Check 内，cleanup 必须等它返回才解除阻塞
 // （若去掉 <-done，elapsed ≈ 0ms，本用例失败）。
 func TestRegisterGRPCHealth_CleanupWaitsForInFlightCheck(t *testing.T) {
-	// synctest 虚拟时钟（GR107）：真实时钟下要等 300ms；气泡内时钟随持久阻塞推进，
+	// synctest 虚拟时钟：真实时钟下要等 300ms；气泡内时钟随持久阻塞推进，
 	// 语义等价且耗时归零，也去掉了 Sleep(50ms) 这个调度时序依赖。
 	synctest.Test(t, func(t *testing.T) {
 		slow := &ctxIgnoringChecker{name: "slow", delay: 300 * time.Millisecond}
@@ -183,7 +183,7 @@ func TestRegisterGRPCHealth_CleanupWaitsForInFlightCheck(t *testing.T) {
 // TestRegisterGRPCHealth_CleanupNotBlockedByCtxAwareChecker cleanup 取消 ctx 后，
 // 监听 ctx.Done() 的 checker 应立即返回，cleanup 不应被轮询周期拖长。
 func TestRegisterGRPCHealth_CleanupNotBlockedByCtxAwareChecker(t *testing.T) {
-	// synctest 虚拟时钟（GR107）：同 CleanupWaitsForInFlightCheck，去掉 Sleep(50ms) 的
+	// synctest 虚拟时钟：同 CleanupWaitsForInFlightCheck，去掉 Sleep(50ms) 的
 	// 调度时序依赖；elapsed 由气泡内时钟度量，cancel 后应立即返回。
 	synctest.Test(t, func(t *testing.T) {
 		slow := &slowChecker{name: "slow", delay: 200 * time.Millisecond}
@@ -248,10 +248,9 @@ func (c *ctxIgnoringChecker) Check(ctx context.Context) error {
 }
 func (c *ctxIgnoringChecker) Name() string { return c.name }
 
-// TestRegisterGRPCHealth_NilChecker 锁定 nil checker 入 gRPC 轮询路径后的行为（C103 / C107）：
+// TestRegisterGRPCHealth_NilChecker 锁定 nil checker 入 gRPC 轮询路径后的行为：
 // `RegisterGRPCHealth(s, nil)` 时 `checker.Name()` 对 nil 接口 panic → checkWithRecover 收敛
-// → readiness 置 NOT_SERVING、liveness 不受影响。若将来重构将 recover 内缩或提前判 nil，
-// 本用例会失败提示契约变更。
+// → readiness 置 NOT_SERVING、liveness 不受影响。
 func TestRegisterGRPCHealth_NilChecker(t *testing.T) {
 	s := grpc.NewServer()
 	hs, cleanup := health.RegisterGRPCHealthInterval(s, testPollInterval, nil)
@@ -264,11 +263,9 @@ func TestRegisterGRPCHealth_NilChecker(t *testing.T) {
 		"liveness 不受 nil checker 影响")
 }
 
-// TestRegisterGRPCHealth_MultipleCheckers 验证多 checker 聚合语义（C104）：
+// TestRegisterGRPCHealth_MultipleCheckers 验证多 checker 聚合语义：
 // c1/c3 恒通、c2 可控失败 → 任一失败即 readiness NOT_SERVING、c2 恢复后下一周期切回 SERVING。
-// 锁住 H6「任一失败置 NOT_SERVING、全部恢复切回 SERVING」在 >1 checker 时的行为；
-// 当前已有用例只测单 checker（TestRegisterGRPCHealth_DependencyFailure / Recovery），不锁定多
-// checker 的 fail-fast 短路语义。
+// 锁定「任一失败置 NOT_SERVING、全部恢复切回 SERVING」在 >1 checker 时的 fail-fast 短路语义。
 func TestRegisterGRPCHealth_MultipleCheckers(t *testing.T) {
 	s := grpc.NewServer()
 	c1 := &controllableChecker{name: "c1"}
@@ -295,7 +292,7 @@ func TestRegisterGRPCHealth_MultipleCheckers(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond, "全部恢复应切回 SERVING")
 }
 
-// TestRegisterGRPCHealth_CleanupCallsHSShutdown 回归防护 C101：cleanup 内应调 hs.Shutdown()。
+// TestRegisterGRPCHealth_CleanupCallsHSShutdown 回归防护：cleanup 内应调 hs.Shutdown()。
 // grpc-go v1.58+ 的 Shutdown 会把所有已登记 service 翻为 NOT_SERVING（含 liveness）并忽略
 // 后续 SetServingStatus；同时向已开 Watch 的流式客户端推送最终状态，触发主动关闭，避免
 // GracefulStop 等 Watch stream 自然断开拖到 terminationGracePeriodSeconds。
@@ -319,13 +316,12 @@ func TestRegisterGRPCHealth_CleanupCallsHSShutdown(t *testing.T) {
 		checkStatus(hs, health.LivenessServiceName),
 		"hs.Shutdown 广播语义涵盖所有登记 service名，含 liveness（gRPC 协议优雅收尾）")
 
-	// 幂等（C106）：二次调 cleanup 不 panic
+	// 幂等：二次调 cleanup 不 panic
 	assert.NotPanics(t, func() { cleanup() }, "cleanup 应可安全多次调用")
 }
 
 // TestRegisterGRPCHealth_NoCheckersCleanupCallsShutdown 锁定无 checker 分支的 cleanup
-// 也能广播 NOT_SERVING（与有 checker 分支行为对齐，H6 补录）。旧实现无 checker 时
-// cleanup 为空操作，hs.Shutdown 不会触发，K8s 探针无影响但 Watch stream 会挂。
+// 也能广播 NOT_SERVING（与有 checker 分支行为对齐）。
 func TestRegisterGRPCHealth_NoCheckersCleanupCallsShutdown(t *testing.T) {
 	s := grpc.NewServer()
 	hs, cleanup := health.RegisterGRPCHealth(s)
@@ -367,7 +363,7 @@ func (g *countingGateChecker) count() int {
 	return g.checks
 }
 
-// TestRegisterGRPCHealthInterval_ClonesCheckers 回归防护 NR-3：注册时克隆 checkers 切片，
+// TestRegisterGRPCHealthInterval_ClonesCheckers 回归防护：注册时克隆 checkers 切片，
 // 注册后改写原切片（覆盖元素）不得影响轮询协程——未克隆时第二个轮询周期会读到被替换
 // 的恒失败 checker（gate 不再被调用，count 恒为 1，「等待第二周期」处超时失败）。
 func TestRegisterGRPCHealthInterval_ClonesCheckers(t *testing.T) {

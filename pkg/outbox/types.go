@@ -14,16 +14,17 @@ import (
 
 // OutboxRecord — outbox 表行对应的 Go 结构体。
 // event_type 存储 PascalCase，Kafka header 中转换为 dot.case。
+// db tag 供 db.ScanRows 按列名映射（worker.go poll 的查询路径），列序无关。
 type OutboxRecord struct {
-	ID               string
-	AggregateID      string
-	EventType        string
-	Payload          json.RawMessage
-	DeliveryAttempts int
-	TraceContext     json.RawMessage
-	CreatedAt        time.Time
-	PublishedAt      sql.NullTime
-	NextRetryAt      sql.NullTime
+	ID               string          `db:"id"`
+	AggregateID      string          `db:"aggregate_id"`
+	EventType        string          `db:"event_type"`
+	Payload          json.RawMessage `db:"payload"`
+	DeliveryAttempts int             `db:"delivery_attempts"`
+	TraceContext     json.RawMessage `db:"trace_context"`
+	CreatedAt        time.Time       `db:"created_at"`
+	PublishedAt      sql.NullTime    `db:"published_at"`
+	NextRetryAt      sql.NullTime    `db:"next_retry_at"`
 }
 
 // InsertRecord 在事务中写入一条 outbox 记录。
@@ -37,7 +38,7 @@ func InsertRecord(ctx context.Context, tx *sql.Tx, table string, record *OutboxR
 	if table == "" {
 		return fmt.Errorf("outbox: InsertRecord: table name is empty")
 	}
-	if !db.ValidTableName.MatchString(table) {
+	if !db.ValidTableName(table) {
 		return fmt.Errorf("outbox: InsertRecord: invalid table name %q", table)
 	}
 	if record == nil {
@@ -88,6 +89,10 @@ type EventSerializer interface {
 
 // DefaultSerializer — EventSerializer 的默认实现。
 // 支持 event_type 双轨制映射（PascalCase → dot.case）和 W3C trace context 注入。
+//
+// 并发约束：traceInjector / eventTypeMap 无同步保护，只允许在 Worker 启动
+// （NewWorker/Start）之前配置；启动之后再调用 SetTraceInjector /
+// DisableTraceInjection 会与投递 goroutine 的 Serialize 构成数据竞争。
 type DefaultSerializer struct {
 	topic         string
 	eventTypeMap  map[string]string
@@ -95,8 +100,9 @@ type DefaultSerializer struct {
 }
 
 // NewDefaultSerializer 创建 DefaultSerializer。
-// traceInjector 默认为 noop（不注入 trace header）。
-// 调用方可通过 SetTraceInjector 注入 InjectTraceHeader 以启用 W3C trace 传播。
+// traceInjector 默认 = InjectTraceHeader：无条件注入 W3C traceparent/tracestate，
+// 构造即生效，消除「调用方漏注入 → 链路静默断裂」的契约陷阱；
+// 确需关闭 trace 注入时显式调用 DisableTraceInjection。
 //
 // topic 必须非空，否则构造时 panic（调用方编程错误）。
 func NewDefaultSerializer(topic string, eventTypeMap map[string]string) *DefaultSerializer {
@@ -109,13 +115,17 @@ func NewDefaultSerializer(topic string, eventTypeMap map[string]string) *Default
 	return &DefaultSerializer{
 		topic:         topic,
 		eventTypeMap:  eventTypeMap,
-		traceInjector: func(js json.RawMessage, h []sarama.RecordHeader) []sarama.RecordHeader { return h },
+		traceInjector: InjectTraceHeader,
 	}
 }
 
-// SetTraceInjector 注入 W3C trace header 注入函数。
-// 直接构造 DefaultSerializer 而不通过 NewWorker 时 trace 注入不会生效（默认 noop）。
+// SetTraceInjector 覆盖 trace header 注入函数；传 nil 恢复为默认的 InjectTraceHeader。
+// 仅可在 Worker 启动前调用（见 DefaultSerializer 并发约束），启动后调用与
+// 投递 goroutine 构成数据竞争。
 func (s *DefaultSerializer) SetTraceInjector(fn func(json.RawMessage, []sarama.RecordHeader) []sarama.RecordHeader) {
+	if fn == nil {
+		fn = InjectTraceHeader
+	}
 	s.traceInjector = fn
 }
 
@@ -126,6 +136,14 @@ func (s *DefaultSerializer) MapEventType(pascalCase string) string {
 		return mapped
 	}
 	return pascalCase
+}
+
+// DisableTraceInjection 显式关闭 Kafka 消息的 W3C trace header 注入。
+// 默认已开启，仅确不需传播的服务调用本方法。
+// 仅可在 Worker 启动前调用（见 DefaultSerializer 并发约束），启动后调用与
+// 投递 goroutine 构成数据竞争。
+func (s *DefaultSerializer) DisableTraceInjection() {
+	s.traceInjector = func(_ json.RawMessage, h []sarama.RecordHeader) []sarama.RecordHeader { return h }
 }
 
 func (s *DefaultSerializer) Topic() string {

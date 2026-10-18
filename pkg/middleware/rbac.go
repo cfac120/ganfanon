@@ -1,8 +1,8 @@
-// rbac.go 是 REST 服务的身份消费与角色门禁中间件（M5/M6 + GC54）。
+// rbac.go 是 REST 服务的身份消费与角色门禁中间件。
 //
-// 身份来源：一律由 pkg/jwtx 的 JWTAuth 中间件**自行验签**后写入 ctx（M4 / GW1 /
-// GC50）——gateway 注入的 `X-User-ID` / `X-User-Role` **不参与鉴权**，仅供日志与
-// 链路标注；本包**不提供 header 信任型身份中间件**（直连端口伪造 header 不成立）。
+// 身份来源：一律由本包的 [JWTAuth] / [JWTAuthWithRevocation] **自行验签**后写入
+// ctx——gateway 注入的 `X-User-ID` / `X-User-Role` **不参与鉴权**，仅供日志与链路标注；
+// 本包**不提供 header 信任型身份中间件**（直连端口伪造 header 不成立）。
 package middleware
 
 import (
@@ -11,19 +11,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 认证身份 ctx key 单一事实源 = pkg/jwtx 导出的 CtxKeyUserID / CtxKeyRole（M4 / M6）：
-// 本包直接引用，不再本地定义同值常量。
-
 // abortWithAppErr 按统一错误格式（code/message/trace_id）终止请求。
+// appErr 直接传指针：nil 兜底在 apperr.NewErrorResponse 内部完成，此处无需解引用
+// ——解引用会把 nil 风险转移给每个调用点。
 func abortWithAppErr(ctx *gin.Context, appErr *apperr.AppError) {
-	ctx.AbortWithStatusJSON(appErr.HTTPStatus,
-		apperr.NewErrorResponse(*appErr, apperr.TraceIDFromCtx(ctx.Request.Context())))
+	resp := apperr.NewErrorResponse(appErr, apperr.TraceIDFromCtx(ctx.Request.Context()))
+	ctx.AbortWithStatusJSON(apperr.HTTPStatus(resp.Code), resp)
 }
 
-// RequireRole 角色门禁：ctx 中角色不在允许列表 → 403（M5）。
+// RequireRole 角色门禁：ctx 中角色不在允许列表 → 403。
 //
-// 内置唯一包含关系（GC54）：**入参含 admin 时自动把 senior_admin 追加进允许集**，
-// 路由注册处不必逐个补写（§9 中"角色 = A"等价于"A / SA"）；其余角色不做任何隐式扩展。
+// 内置唯一包含关系：**入参含 admin 时自动把 senior_admin 追加进允许集**，
+// 路由注册处不必逐个补写（"角色 = admin"等价于"admin / senior_admin"）；其余角色不做任何隐式扩展。
 // 入参建议用 jwtx.Role* 常量而非裸字符串。
 func RequireRole(roles ...string) gin.HandlerFunc {
 	allowed := make(map[string]struct{}, len(roles)+1)
@@ -34,7 +33,7 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 		allowed[jwtx.RoleSeniorAdmin] = struct{}{}
 	}
 	return func(ctx *gin.Context) {
-		role := ctx.GetString(jwtx.CtxKeyRole)
+		role := ctx.GetString(CtxKeyRole)
 		if _, ok := allowed[role]; !ok {
 			abortWithAppErr(ctx, apperr.ErrForbidden.WithMessage("role not allowed"))
 			return
@@ -44,7 +43,7 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 }
 
 // CtxUserID 返回认证中间件注入的 user_id，缺失返回空串。
-func CtxUserID(c *gin.Context) string { return c.GetString(jwtx.CtxKeyUserID) }
+func CtxUserID(c *gin.Context) string { return c.GetString(CtxKeyUserID) }
 
 // CtxUserRole 返回认证中间件注入的 role，缺失返回空串。
-func CtxUserRole(c *gin.Context) string { return c.GetString(jwtx.CtxKeyRole) }
+func CtxUserRole(c *gin.Context) string { return c.GetString(CtxKeyRole) }

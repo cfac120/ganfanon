@@ -14,12 +14,12 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 | 想查什么 | 去哪 |
 |---|---|
 | 目录 / 编号段 / 快速定位 | `requirements-index.md`（**先查索引，禁止全量通读**） |
-| 全局约束与附表（Redis key / env / 指标 / 审计 / gRPC 弹性 / 必测场景） | 主文件 §一 GC1–GC55 |
+| 全局约束与附表（Redis key / env / 指标 / 审计 / gRPC 弹性 / 必测场景） | 主文件 §一 GC1–GC56 |
 | 同步 gRPC / 异步 Kafka / 共享包 / 构建顺序 / 调用方标识 | 主文件 §二 / §三 |
 | 服务细节（4.1 user … 4.8 notify） | `requirements/4.x-*.md` |
 | gateway、后端必须满足的前端契约 | 主文件 §五 / §六 |
 | 部署与目录布局 | 主文件 §七 / §八 |
-| REST 端点（112 行，唯一定义处） | 主文件 §九 |
+| REST 端点（**111** 行，唯一定义处；2026-10-01 SPU-SSKU 重构后由 112 校正） | 主文件 §九 |
 
 **编号纪律：** 缺号**封存不复用、不重编号**；删除条目一律"留号 + 标注原因"；引用方案事件编号须带「方案」前缀（如 方案 SE9）。
 **机械门禁：** 每次改完需求文档跑 `python3 scripts/review/doclint.py`——退出码 0（定义 / 撞号 / 悬空引用 / 表格列数 / 裸竖线 / 缺号台账 / SE# 前缀 + H 段交叉不变量）才算通过。
@@ -81,6 +81,7 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 - gRPC 嵌套调用传播 deadline（取 `time.Until(deadline)` 作子超时）；Outbox 表含 `trace_context`，投递时注入 W3C header；`event_type` 表内 PascalCase、Kafka dot.case。—— G2 / OB2 / OB4 / EV6
 - Dashboard 聚合部分降级（单服务失败独立报错，不拖垮整页），5 个 `Get*Stats` 一律透传并验签终端用户 JWT。—— GW6 / GW8
 - testcontainers **禁用 bitnami 镜像**（2025-08-28 起历史 tag 下架，CI 必失败），改用官方镜像（如 `apache/kafka:4.2.0`，env 前缀 `KAFKA_`）。
+- synctest bubble 测试禁用 development 文件 logger（lumberjack mill goroutine 首次写入时惰性 spawn 成永不退出 bubble goroutine、必判死锁），一律用 `testutil.BubbleSafeLogger(t)`；需要读文件断言日志内容的测试不进 bubble。
 
 ## 服务模板与共享基础设施
 
@@ -93,8 +94,8 @@ user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整
 | 地域词汇（国家 249 / 区域 9 / 语言 13） | `pkg/locale` |
 | 探针（REST `HealthHandler` / `ReadyHandler`；gRPC `RegisterGRPCHealth`） | `pkg/health` |
 | 链路追踪（`Init(ctx, serviceName, endpoint)`，**失败降级 noop、不阻断启动**） | `pkg/otelx` |
-| 事件投递（Outbox worker / 信封）、错误映射（E1–E10）、DB / Redis / gRPC 基建 | `pkg/outbox`、`pkg/apperr`、`pkg/db`、`pkg/grpcx` |
-| 纯技术测试 helper（`JSONContext` / `QueryContext` / `ObserverLogger`） | `pkg/testutil` |
+| 事件投递（Outbox worker / 信封）、错误映射（E1–E13）、DB / Redis / gRPC 基建 | `pkg/outbox`、`pkg/apperr`、`pkg/db`、`pkg/grpcx` |
+| 纯技术测试 helper（`JSONContext` / `QueryContext` / `ObserverLogger` / `BubbleSafeLogger`） | `pkg/testutil` |
 
 硬规则：
 

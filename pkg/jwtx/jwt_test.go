@@ -1,9 +1,12 @@
-// Package jwtx 提供 JWT access/refresh token 的生成、验证及中间件。
+// Package jwtx_test 是 jwtx 的外部测试包：本包只提供 JWT 算法与验签原语，
+// 身份中间件在 pkg/middleware。
 package jwtx_test
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 测试密钥按 GC43 口径取 ≥32B；testPrev 模拟轮换期的前驱密钥（J12）；
+// 测试密钥取 ≥32B；testPrev 模拟轮换期的前驱密钥；
 // testWrongSecret 为"与签发密钥不符"的对照密钥（不得复用真实值）。
 const (
 	testSecret      = "unit_test_jwt_secret_0123456789abcdef"
@@ -56,7 +59,7 @@ func TestGenerateAccessToken(t *testing.T) {
 			assert.Equal(t, "k1", token.Header["kid"], "签发只用当前密钥（J12 kid 头）")
 			claims, ok := token.Claims.(*jwtx.CustomClaims)
 			require.True(t, ok)
-			// J12 claims 全集（8 项）：sub(user_id) / role / region_id / token_type /
+			// claims 全集（8 项）：sub(user_id) / role / region_id / token_type /
 			// iat / exp / iss / aud
 			assert.Equal(t, tt.userID, claims.Subject, "用户标识的唯一载体是 sub")
 			assert.Equal(t, tt.role, claims.Role)
@@ -77,7 +80,7 @@ func TestValidateAccessToken(t *testing.T) {
 	require.NoError(t, err)
 
 	// token_type 非 access 的 JWT（持有共享密钥者可签出）必须被拒：refresh token 本身
-	// 已不是 JWT（J3），此用例防的是伪造 token 混入访问态。
+	// 已不是 JWT，此用例防的是伪造 token 混入访问态。
 	wrongType := signedTokenWith(testSecret, func(c *jwtx.CustomClaims) { c.TokenType = "refresh" })
 
 	tests := []struct {
@@ -128,7 +131,7 @@ func TestValidateAccessToken_RejectsNoneAlgorithm(t *testing.T) {
 	assert.ErrorIs(t, err, jwtx.ErrTokenMalformed)
 }
 
-// TestValidateAccessToken_RejectsNonHS256 锁 J12「固定 HS256」：同一对称密钥下
+// TestValidateAccessToken_RejectsNonHS256 锁「固定 HS256」：同一对称密钥下
 // 签出的 HS384 / HS512 token 一律拒绝（白名单不得放宽到 HMAC 全族）。
 func TestValidateAccessToken_RejectsNonHS256(t *testing.T) {
 	for _, m := range []*jwt.SigningMethodHMAC{jwt.SigningMethodHS384, jwt.SigningMethodHS512} {
@@ -144,7 +147,7 @@ func TestValidateAccessToken_RejectsNonHS256(t *testing.T) {
 	}
 }
 
-// TestValidateAccessToken_ClaimsWhitelist 锁 J12「claims 逐项校验」：
+// TestValidateAccessToken_ClaimsWhitelist 锁「claims 逐项校验」：
 // iss / aud 不符、缺 exp、缺 iat（或 iat 落在未来）、region_id 越界一律拒绝
 // （库默认对 exp / iat 的存在性都不强制，故必需性必须由本包显式兜住）。
 func TestValidateAccessToken_ClaimsWhitelist(t *testing.T) {
@@ -165,7 +168,7 @@ func TestValidateAccessToken_ClaimsWhitelist(t *testing.T) {
 		})},
 		{"regionOutOfRange", mkToken(func(c *jwtx.CustomClaims) { c.RegionID = 0 })},
 		// 空 sub 与缺失同形（RegisteredClaims 的 sub 带 omitempty，空串即 JSON 缺字段），
-		// 一个用例同时覆盖两者（C100：验签侧与签发侧 ErrEmptySubject 同口径拒绝）。
+		// 一个用例同时覆盖两者（验签侧与签发侧 ErrEmptySubject 同口径拒绝）。
 		{"emptyOrMissingSub", mkToken(func(c *jwtx.CustomClaims) { c.Subject = "" })},
 		{"roleNotInWhitelist", mkToken(func(c *jwtx.CustomClaims) { c.Role = "hacker" })},
 	}
@@ -178,8 +181,8 @@ func TestValidateAccessToken_ClaimsWhitelist(t *testing.T) {
 	}
 }
 
-// TestSecretRotation_AccessTokenSurvivesRotation 是 GC32 必测项「密钥轮换后会话存活」
-// 的 access 侧（J12）：旧密钥签发的 token 在轮换后（新密钥为当前、旧密钥降为 prev）
+// TestSecretRotation_AccessTokenSurvivesRotation 覆盖「密钥轮换后会话存活」
+// 的 access 侧：旧密钥签发的 token 在轮换后（新密钥为当前、旧密钥降为 prev）
 // 仍可验签；未提供 prev 时必须失败——否则等于没做轮换门。
 func TestSecretRotation_AccessTokenSurvivesRotation(t *testing.T) {
 	// 轮换前：以旧密钥（当时的当前密钥）签发
@@ -204,7 +207,7 @@ func TestSecretRotation_AccessTokenSurvivesRotation(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestValidateAccessToken_KidRouting 锁 J12 的 kid → 密钥路由（双密钥轮换的安全侧）：
+// TestValidateAccessToken_KidRouting 锁 kid → 密钥路由（双密钥轮换的安全侧）：
 // 标 `k0` 的 token 只认前驱密钥——配了 prev 才放行，未配 prev 一律拒绝；把 `k0` 前置
 // 挂在当前密钥签出的 token 上，不得因「先当前后 prev」的回退被放行。
 func TestValidateAccessToken_KidRouting(t *testing.T) {
@@ -226,10 +229,10 @@ func TestValidateAccessToken_KidRouting(t *testing.T) {
 	_, err = jwtx.ValidateAccessToken(sign("k0", testSecret), testSecret, testPrev)
 	assert.ErrorIs(t, err, jwtx.ErrTokenInvalidSignature, "标 k0 但由当前密钥签出 → 不得放行")
 
-	// k1 与缺省 kid 走「先当前后 prev」的弱绑定（J12 预期口径，GR104）：轮换前以当时
+	// k1 与缺省 kid 走「先当前后 prev」的弱绑定：轮换前以当时
 	// k1 签发的 token header 标 k1，轮换后该密钥降为 prev——若 k1 收紧为「只认当前
-	// 密钥」，这批旧 token 会立刻失效，轮换即全量强制重新登录（违背 J12 平滑轮换）。
-	// 本用例锁死该行为：将来收紧 k1 路由时此处即红。
+	// 密钥」，这批旧 token 会立刻失效，轮换即全量强制重新登录（违背平滑轮换）。
+	// 本用例锁死该行为。
 	_, err = jwtx.ValidateAccessToken(sign("k1", testPrev), testSecret, testPrev)
 	assert.NoError(t, err, "标 k1 但由前任密钥签出：轮换后旧 token 仍须验过（弱绑定为预期口径）")
 
@@ -237,9 +240,81 @@ func TestValidateAccessToken_KidRouting(t *testing.T) {
 	assert.NoError(t, err, "缺省 kid 按先当前后 prev 回退：prev 签名可验过")
 }
 
+// TestTokenValidator_ConcurrentUse 锁校验器的并发安全前提：该校验器在
+// 构造期建一次、此后被全部并发请求共享（每请求一次调用）。当前实现只读捕获的
+// keyfunc 状态，本用例在 -race 下把该前提钉住。
+func TestTokenValidator_ConcurrentUse(t *testing.T) {
+	valid, err := jwtx.GenerateAccessToken("user123", "customer", testRegionID, testSecret)
+	require.NoError(t, err)
+	expired := makeExpiredToken(testSecret)
+	malformed := "invalid.token.here"
+
+	v, err := jwtx.NewTokenValidator(testSecret)
+	require.NoError(t, err)
+
+	const (
+		workers = 8
+		perWkr  = 100
+	)
+	var wg sync.WaitGroup
+	for w := range workers {
+		// Go 1.25+ 的 WaitGroup.Go 取代Add(1)+go+defer Done() 三件套
+		wg.Go(func() {
+			for range perWkr {
+				if c, err := v(valid); err != nil || c.Subject != "user123" {
+					t.Errorf("worker %d:有效 token 校验失败: %v", w, err)
+					return
+				}
+				if _, err := v(expired); !errors.Is(err, jwtx.ErrTokenExpired) {
+					t.Errorf("worker %d: 过期 token 应归ErrTokenExpired，实际 %v", w, err)
+					return
+				}
+				if _, err := v(malformed); !errors.Is(err, jwtx.ErrTokenMalformed) {
+					t.Errorf("worker %d: 畸形 token 应归 ErrTokenMalformed，实际 %v", w, err)
+					return
+				}
+				// refresh 密文封装同一路径并发（HKDF 派生点为可复用装配体）
+				c, err := jwtx.NewPayloadCipher(testSecret)
+				if err != nil {
+					t.Errorf("worker %d: 派生装配体失败: %v", w, err)
+					return
+				}
+				ct, err := c.Encrypt("token-for-worker")
+				if err != nil {
+					t.Errorf("worker %d:封装失败: %v", w, err)
+					return
+				}
+				if got, err := c.Decrypt(ct); err != nil || got != "token-for-worker" {
+					t.Errorf("worker %d: 解密往返失败: %v", w, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// mustGenerate 签发一枚合法 access token，失败即测试失败。
+func mustGenerate(t *testing.T, userID, role string, regionID int8, secret string) string {
+	t.Helper()
+	tok, err := jwtx.GenerateAccessToken(userID, role, regionID, secret)
+	require.NoError(t, err)
+	return tok
+}
+
+// kidSignedToken 用指定 kid 头签出一枚合法 claims 的 token。
+func kidSignedToken(t *testing.T, kid, secret string) string {
+	t.Helper()
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, signedClaims())
+	tok.Header["kid"] = kid
+	s, err := tok.SignedString([]byte(secret))
+	require.NoError(t, err)
+	return s
+}
+
 // --- helpers ---
 
-// signedClaims 构造一枚符合 J12 claims 契约的 access claims（供逐个字段变异用例复用）。
+// signedClaims 构造一枚符合 claims 契约的 access claims（供逐个字段变异用例复用）。
 func signedClaims() *jwtx.CustomClaims {
 	now := time.Now()
 	return &jwtx.CustomClaims{
@@ -270,7 +345,7 @@ func signedTokenWith(secret string, mutate func(*jwtx.CustomClaims)) string {
 	return s
 }
 
-// makeExpiredToken 生成一枚已过期的 access token（J12 契约）。
+// makeExpiredToken 生成一枚已过期的 access token。
 func makeExpiredToken(secret string) string {
 	return signedTokenWith(secret, func(c *jwtx.CustomClaims) {
 		c.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Second))
@@ -284,4 +359,106 @@ func payloadOf(t *testing.T, claims map[string]any) string {
 	b, err := json.Marshal(claims)
 	require.NoError(t, err)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// TestNewTokenValidator_EmptySecretFailFast 锁空 secret 的返回路径：必须
+// 返回 ErrEmptySecret 且 validator 为 nil（fail-fast，不得静默装配）。
+func TestNewTokenValidator_EmptySecretFailFast(t *testing.T) {
+	v, err := jwtx.NewTokenValidator("")
+	require.Error(t, err, "空密钥必须 fail-fast（[]byte(\"\") 是合法 HMAC 密钥）")
+	assert.ErrorIs(t, err, jwtx.ErrEmptySecret)
+	assert.Nil(t, v, "校验失败时不得返回可被调用的 validator")
+
+	// prevSecret 给了也不能掩盖空当前密钥
+	v, err = jwtx.NewTokenValidator("", testPrev)
+	assert.ErrorIs(t, err, jwtx.ErrEmptySecret)
+	assert.Nil(t, v)
+
+	// 非空路径：构造成功且可用
+	v, err = jwtx.NewTokenValidator(testSecret)
+	require.NoError(t, err)
+	require.NotNil(t, v)
+	tok, err := jwtx.GenerateAccessToken("user123", "customer", testRegionID, testSecret)
+	require.NoError(t, err)
+	claims, err := v(tok)
+	require.NoError(t, err)
+	assert.Equal(t, "user123", claims.Subject)
+}
+
+// TestTokenValidator_MatchesValidateAccessToken 锁「两入口验签口径完全同源」：
+// 同一批样本 token 经NewTokenValidator 预建校验器与经 ValidateAccessToken 必须给出
+// **同一结论**（同哨兵 + 同 claims）。这两条入口分别服务每请求高频路径（预建校验器）
+// 与对外导出的 ValidateAccessToken；一旦语义分叉，调用方按不同入口得到不同鉴权结果
+// 而无任何编译期提示，故用本用例锁死。
+func TestTokenValidator_MatchesValidateAccessToken(t *testing.T) {
+	rotateNew, rotateOld := testSecret, testPrev
+
+	samples := []struct {
+		name string
+		tok  string
+		prev []string
+	}{
+		{"valid", mustGenerate(t, "user123", "customer", testRegionID, rotateNew), nil},
+		{"expired", makeExpiredToken(rotateNew), nil},
+		{"malformed", "invalid.token.here", nil},
+		{"wrongTokenType", signedTokenWith(rotateNew, func(c *jwtx.CustomClaims) { c.TokenType = "refresh" }), nil},
+		{"futureIat", signedTokenWith(rotateNew, func(c *jwtx.CustomClaims) {
+			c.IssuedAt = jwt.NewNumericDate(time.Now().Add(time.Hour))
+		}), nil},
+		{"regionOutOfRange", signedTokenWith(rotateNew, func(c *jwtx.CustomClaims) { c.RegionID = 0 }), nil},
+		{"emptySub", signedTokenWith(rotateNew, func(c *jwtx.CustomClaims) { c.Subject = "" }), nil},
+		{"kidK0NoPrev", signedTokenWith(rotateOld, nil), nil},
+		// prev 已配置：k0 走前驱密钥须过；k0 由当前密钥签出须拒
+		{"kidK0WithPrev", signedTokenWith(rotateOld, nil), []string{rotateOld}},
+		{"kidK0SignedByCurrent", kidSignedToken(t, "k0", rotateNew), []string{rotateOld}},
+	}
+
+	for _, s := range samples {
+		t.Run(s.name, func(t *testing.T) {
+			// 构造期预建一次，逐请求只调校验器
+			v, err := jwtx.NewTokenValidator(rotateNew, s.prev...)
+			require.NoError(t, err)
+
+			gotClaims, gotErr := v(s.tok)
+			wantClaims, wantErr := jwtx.ValidateAccessToken(s.tok, rotateNew, s.prev...)
+
+			// 错误判定必须一致（同一哨兵），不得一侧 401 一侧裸error
+			assert.Equal(t, sentinelOf(wantErr), sentinelOf(gotErr),
+				"两入口对同一 token 的判定必须一致")
+			if wantErr == nil {
+				require.NoError(t, gotErr)
+				// claims 逐项相同（同源意味着连签发细节都一样）
+				if assert.NotNil(t, gotClaims) && assert.NotNil(t, wantClaims) {
+					assert.Equal(t, wantClaims.Subject, gotClaims.Subject)
+					assert.Equal(t, wantClaims.Role, gotClaims.Role)
+					assert.Equal(t, wantClaims.RegionID, gotClaims.RegionID)
+					assert.Equal(t, wantClaims.TokenType, gotClaims.TokenType)
+					assert.Equal(t, wantClaims.ExpiresAt, gotClaims.ExpiresAt)
+					assert.Equal(t, wantClaims.IssuedAt, gotClaims.IssuedAt)
+				}
+				return
+			}
+			assert.Nil(t, gotClaims)
+		})
+	}
+}
+
+// sentinelOf 把 error 归一到 jwtx 的哨兵身份（用于两入口对照；nil 原样返回）。
+func sentinelOf(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, jwtx.ErrTokenExpired):
+		return jwtx.ErrTokenExpired
+	case errors.Is(err, jwtx.ErrTokenInvalidSignature):
+		return jwtx.ErrTokenInvalidSignature
+	case errors.Is(err, jwtx.ErrTokenMalformed):
+		return jwtx.ErrTokenMalformed
+	case errors.Is(err, jwtx.ErrTokenTypeMismatch):
+		return jwtx.ErrTokenTypeMismatch
+	case errors.Is(err, jwtx.ErrEmptySecret):
+		return jwtx.ErrEmptySecret
+	default:
+		return errors.New("unclassified: " + err.Error())
+	}
 }

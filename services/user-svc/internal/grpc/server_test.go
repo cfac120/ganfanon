@@ -9,10 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"buf.build/go/protovalidate"
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cfac120/ganfanon/pkg/grpcx"
-	"github.com/cfac120/ganfanon/pkg/logger"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	commonv1 "github.com/cfac120/ganfanon/proto/gen/go/common/v1"
 	userv1 "github.com/cfac120/ganfanon/proto/gen/go/user/v1"
 	usergrpc "github.com/cfac120/ganfanon/services/user-svc/internal/grpc"
@@ -20,8 +19,6 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -64,30 +61,26 @@ func (m *mockStore) GetUserStats(_ context.Context, start, end *time.Time) (*sto
 // --- 测试助手 ---
 
 // setTestLogger 注入 observer logger（handler 内 logger.LFromContext 未初始化会 panic），
-// 返回 recorded 供日志断言；cleanup 时复位。
+// 返回 recorded 供日志断言。委托 pkg/testutil.ObserverLogger（§3.14：跨服务测试
+// 样板统一收口，不得包内复制）。
 func setTestLogger(t *testing.T) *observer.ObservedLogs {
 	t.Helper()
-	core, recorded := observer.New(zapcore.DebugLevel)
-	logger.SetTestLogger(zap.New(core))
-	t.Cleanup(logger.Reset)
-	return recorded
+	return testutil.ObserverLogger(t)
 }
 
 // --- GetUser ---
 
-// TestGetUser_Success 客户全字段命中：区域 ID 映射为区域名，可空列原样透传。
+// TestGetUser_Success 客户全字段命中：区域以 region_id 透传，可空列原样透传。
 func TestGetUser_Success(t *testing.T) {
 	setTestLogger(t)
-	certID, salesID := "CERT-1", "S-1"
+	salesID := "S-1"
 	ms := &mockStore{user: &model.User{
 		ID:       "U-1",
 		Email:    "buyer@example.com",
 		Name:     "Buyer",
 		RegionID: 1,
-		Country:  "CN",
 		Role:     model.RoleCustomer,
 		Status:   model.UserStatusActive,
-		CertID:   &certID,
 		SalesID:  &salesID,
 	}}
 	srv := usergrpc.NewUserServiceServer(ms)
@@ -99,16 +92,13 @@ func TestGetUser_Success(t *testing.T) {
 	assert.Equal(t, "buyer@example.com", resp.User.Email)
 	assert.Equal(t, "Buyer", resp.User.Name)
 	assert.Equal(t, model.RoleCustomer, resp.User.Role)
-	assert.Equal(t, "CN", resp.User.Country)
-	assert.Equal(t, "East Asia", resp.User.Region)
-	assert.Equal(t, model.UserStatusActive, resp.User.Status)
-	assert.Equal(t, "CERT-1", resp.User.CertId)
+	assert.Equal(t, uint32(1), resp.User.RegionId)
 	assert.Equal(t, "S-1", resp.User.SalesId)
 }
 
-// TestGetUser_NullCertAndSales 员工无证书、未绑定销售（列均 NULL）：
+// TestGetUser_NullSales 员工未绑定销售（列 NULL）：
 // 不得 panic，proto3 string 映射为空串。
-func TestGetUser_NullCertAndSales(t *testing.T) {
+func TestGetUser_NullSales(t *testing.T) {
 	setTestLogger(t)
 	ms := &mockStore{user: &model.User{
 		ID:       "A-1",
@@ -124,9 +114,8 @@ func TestGetUser_NullCertAndSales(t *testing.T) {
 	resp, err := srv.GetUser(t.Context(), &userv1.GetUserRequest{UserId: "A-1"})
 	require.NoError(t, err)
 	require.NotNil(t, resp.User)
-	assert.Empty(t, resp.User.CertId, "NULL cert_id 映射为空串")
 	assert.Empty(t, resp.User.SalesId, "NULL sales_id 映射为空串")
-	assert.Equal(t, "Southeast Asia", resp.User.Region)
+	assert.Equal(t, uint32(2), resp.User.RegionId)
 }
 
 // TestGetUser_NotFound store 返回 model.ErrUserNotFound → codes.NotFound。
@@ -278,7 +267,7 @@ func TestGetUserStats_StoreError(t *testing.T) {
 
 // TestNewServer_AuthValidationAndHealth 验证拦截器链装配：
 // ① 未携带/非白名单调用方身份 → PermissionDenied；
-// ② 白名单调用方（gateway/notify-svc）正常放行；
+// ② 白名单调用方（§2.5 全四项：notify-svc / order-svc / gateway / product-svc）正常放行；
 // ③ protovalidate 拦截空 user_id → InvalidArgument；
 // ④ K8s 健康探针无调用方身份但豁免认证 → SERVING。
 func TestNewServer_AuthValidationAndHealth(t *testing.T) {
@@ -289,7 +278,8 @@ func TestNewServer_AuthValidationAndHealth(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	// sqlmock 默认不监控 Ping（no-op 返回成功），Health 轮询探活恒通过。
 
-	validator, err := protovalidate.New()
+	// 经共享构造点取校验器（与生产 main 同路径）。
+	validator, err := grpcx.NewValidator()
 	require.NoError(t, err)
 
 	ms := &mockStore{user: &model.User{
@@ -325,13 +315,15 @@ func TestNewServer_AuthValidationAndHealth(t *testing.T) {
 	})
 
 	t.Run("非白名单调用方被拒绝", func(t *testing.T) {
-		evilCtx := metadata.AppendToOutgoingContext(ctx, grpcx.MDKeyCallerService, "order-svc")
+		evilCtx := metadata.AppendToOutgoingContext(ctx, grpcx.MDKeyCallerService, "mallory")
 		_, err := client.GetUser(evilCtx, &userv1.GetUserRequest{UserId: "U-1"})
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
 
-	for _, caller := range []string{"gateway", "notify-svc"} {
+	// §2.5 / 4.1 全四项：order-svc（CR2 GetUser）与 product-svc（PR15 ① / PR14 ③）
+	// 与 gateway / notify-svc 同为权威白名单成员，回归防护「漏项 → 整服务被拒」。
+	for _, caller := range []string{"gateway", "notify-svc", "order-svc", "product-svc"} {
 		t.Run("白名单调用方_"+caller, func(t *testing.T) {
 			callerCtx := metadata.AppendToOutgoingContext(ctx, grpcx.MDKeyCallerService, caller)
 			resp, err := client.GetUser(callerCtx, &userv1.GetUserRequest{UserId: "U-1"})

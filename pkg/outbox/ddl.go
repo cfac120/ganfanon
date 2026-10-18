@@ -13,7 +13,7 @@ const OutboxTableDDL = `CREATE TABLE outbox (
 	INDEX idx_poll_pending (published_at, created_at),
 	INDEX idx_poll_retry (published_at, next_retry_at),
 	INDEX idx_aggregate_id (aggregate_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`
 
 const DeadLetterTableDDL = `CREATE TABLE outbox_dead_letter (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层 google/uuid 生成',
@@ -27,15 +27,16 @@ const DeadLetterTableDDL = `CREATE TABLE outbox_dead_letter (
 	error_message TEXT DEFAULT NULL COMMENT '最后一次错误信息',
 	original_created_at DATETIME(3) NOT NULL COMMENT '原始 outbox 记录创建时间',
 	moved_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '移入死信时间',
-	INDEX idx_moved_at (moved_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`
+	INDEX idx_moved_at (moved_at),
+	INDEX idx_event_type (event_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`
 
 const ProcessedEventsTableDDL = `CREATE TABLE processed_events (
 	event_id VARCHAR(255) NOT NULL PRIMARY KEY COMMENT 'Kafka event ID',
 	event_type VARCHAR(128) NOT NULL COMMENT 'dot.case 格式',
 	processed_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 	INDEX idx_processed_at (processed_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`
 
 // ConsumerDeadLetterTableDDL 消费端死信表，重试耗尽后写入。
 // 独立于 processed_events，避免宽字段拖慢幂等去重点查询。
@@ -43,8 +44,8 @@ const ConsumerDeadLetterTableDDL = `CREATE TABLE consumer_dead_letter (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层生成',
 	event_id VARCHAR(255) NOT NULL COMMENT 'Kafka 消息 event ID',
 	event_type VARCHAR(128) NOT NULL COMMENT '消费时 Kafka header 中的 event_type',
-	topic VARCHAR(255) NOT NULL,
-	consumer_group VARCHAR(255) NOT NULL,
+	topic VARCHAR(128) NOT NULL,
+	consumer_group VARCHAR(128) NOT NULL,
 	payload JSON DEFAULT NULL COMMENT '完整消息体',
 	error_message TEXT DEFAULT NULL COMMENT '最后一次错误信息',
 	trace_context JSON DEFAULT NULL COMMENT 'W3C trace context JSON',
@@ -52,5 +53,5 @@ const ConsumerDeadLetterTableDDL = `CREATE TABLE consumer_dead_letter (
 	created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 	INDEX idx_created_at (created_at),
 	INDEX idx_consumer_group_created (consumer_group, created_at),
-	INDEX idx_event_id (event_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`
+	UNIQUE INDEX idx_event_id (event_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`

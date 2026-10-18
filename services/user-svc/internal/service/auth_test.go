@@ -10,6 +10,8 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/jwtx"
+	"github.com/cfac120/ganfanon/pkg/locale"
+	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -104,7 +106,7 @@ func activeUser(id, email, status string) *model.User {
 		Email:        email,
 		Name:         id,
 		PasswordHash: string(testPasswordHash),
-		Language:     model.LanguageEnglish,
+		Language:     locale.LanguageEnglish,
 		RegionID:     1,
 		Role:         model.RoleCustomer,
 		Status:       status,
@@ -180,17 +182,17 @@ func TestLogin_WrongPassword(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
 		_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "邮箱或密码错误")
+		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 		// 失败审计 WARN 级，user_id 承载邮箱（此时未通过认证）
-		requireAudit(t, recorded, "login", testEmail, "failure")
+		requireAudit(t, recorded, "login", logger.Pseudonymize(testEmail), "failure")
 	})
 
 	t.Run("邮箱不存在-消息一致", func(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
 		_, err := svc.Login(t.Context(), "nobody@example.com", testPassword)
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "邮箱或密码错误")
-		requireAudit(t, recorded, "login", "nobody@example.com", "failure")
+		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
+		requireAudit(t, recorded, "login", logger.Pseudonymize("nobody@example.com"), "failure")
 	})
 }
 
@@ -206,8 +208,8 @@ func TestLogin_ForbiddenStatus(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
 		_, err := svc.Login(t.Context(), "disabled@example.com", testPassword)
-		assertAppErr(t, err, apperr.ErrForbidden.Code, "账号已禁用")
-		requireAudit(t, recorded, "login", "disabled@example.com", "failure")
+		assertAppErr(t, err, apperr.ErrForbidden.Code, "account is disabled, please contact your administrator")
+		requireAudit(t, recorded, "login", logger.Pseudonymize("disabled@example.com"), "failure")
 	})
 
 	t.Run("供应商待审核403", func(t *testing.T) {
@@ -217,8 +219,8 @@ func TestLogin_ForbiddenStatus(t *testing.T) {
 		var appErr *apperr.AppError
 		require.ErrorAs(t, err, &appErr)
 		assert.Equal(t, apperr.ErrForbidden.Code, appErr.Code)
-		assert.Contains(t, appErr.Message, "审核")
-		requireAudit(t, recorded, "login", "pending@example.com", "failure")
+		assert.Contains(t, appErr.Message, "under review") // E10 ③ 登记文案关键词
+		requireAudit(t, recorded, "login", logger.Pseudonymize("pending@example.com"), "failure")
 	})
 }
 
@@ -358,7 +360,7 @@ func TestRefresh_ReuseBeyondWindowRevokesAll(t *testing.T) {
 
 	before := testutil.ToFloat64(jwtx.RefreshTokenReuseTotal)
 	_, _, err = svc.Refresh(t.Context(), tokens.RefreshToken)
-	assertAppErr(t, err, apperr.ErrUnauthorized.Code, "refresh token 无效")
+	assertAppErr(t, err, apperr.ErrUnauthorized.Code, "invalid refresh token")
 	assert.Equal(t, before+1, testutil.ToFloat64(jwtx.RefreshTokenReuseTotal), "泄露判定必须递增指标（J9）")
 
 	// 首次即吊销（J10）：revoked_at 落盘 + 该用户全部条目被删
@@ -425,7 +427,7 @@ func TestRefresh_StoreDown(t *testing.T) {
 		tok, err := jwtx.GenerateRefreshToken()
 		require.NoError(t, err)
 		_, _, err = svc.Refresh(t.Context(), tok)
-		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token 服务不可用")
+		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token service is unavailable")
 	})
 
 	t.Run("rotation 失败-503", func(t *testing.T) {
@@ -442,7 +444,7 @@ func TestRefresh_StoreDown(t *testing.T) {
 
 		rdb.AddHook(failCmdHook{names: map[string]bool{"eval": true}})
 		_, _, err := svc.Refresh(t.Context(), tokens.RefreshToken)
-		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token 服务不可用")
+		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token service is unavailable")
 	})
 }
 
@@ -486,7 +488,7 @@ func TestChangePassword(t *testing.T) {
 		svc, rdb := newAuthSvc(t, st)
 
 		err := svc.ChangePassword(t.Context(), testUserID, "WrongOld1", "NewPass456")
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "旧密码错误")
+		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect old password")
 
 		// 不得吊销会话、不得落库
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
@@ -508,7 +510,7 @@ func TestChangePassword_RevokeFails(t *testing.T) {
 	svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
 
 	err := svc.ChangePassword(t.Context(), testUserID, testPassword, "NewPass456")
-	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "会话吊销失败，请稍后重试")
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "failed to revoke session, please try again later")
 
 	// fail-closed：吊销失败时新 hash 绝不落库（旧密码仍有效，用户可重试）
 	assert.Empty(t, st.updated, "吊销失败不得落新 hash")
@@ -524,7 +526,7 @@ func TestChangePassword_UpdateFails(t *testing.T) {
 	svc, rdb := newAuthSvc(t, st)
 
 	err := svc.ChangePassword(t.Context(), testUserID, testPassword, "NewPass456")
-	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "密码更新失败，请稍后重试")
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "failed to update password, please try again later")
 
 	// 混合不一致边界（注释声明）：吊销已生效但 DB 未更新——全部会话失效、
 	// 旧密码仍可登录，重试改密可恢复，无需人工介入
@@ -632,19 +634,19 @@ func TestLogin_DailyFailLockout(t *testing.T) {
 		svc, rdb := newAuthSvc(t, newStore())
 		for i := 0; i < 5; i++ {
 			_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
-			assertAppErr(t, err, apperr.ErrUnauthorized.Code, "邮箱或密码错误")
+			assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 		}
 
 		// 锁定闸门先于凭证校验：密码正确也被拒
 		_, err := svc.Login(t.Context(), testEmail, testPassword)
-		assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "密码错误次数已达今日上限，请明日再试")
+		assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "too many incorrect password attempts today, please try again tomorrow")
 
 		// 计数键 TTL 指向次日零点（自然日窗口：0 < TTL ≤ 24h，到点自动解锁）
 		ttl, err := rdb.TTL(t.Context(), loginFailRedisKey(testEmail)).Result()
 		require.NoError(t, err)
 		assert.Greater(t, ttl, time.Duration(0))
 		assert.LessOrEqual(t, ttl, 24*time.Hour)
-		requireAudit(t, recorded, "login", testEmail, "failure")
+		requireAudit(t, recorded, "login", logger.Pseudonymize(testEmail), "failure")
 	})
 
 	t.Run("登录成功清零计数", func(t *testing.T) {
@@ -659,7 +661,7 @@ func TestLogin_DailyFailLockout(t *testing.T) {
 
 		// 清零后再错从 1 重新计，不残留误锁
 		_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "邮箱或密码错误")
+		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 	})
 
 	t.Run("邮箱不存在同样计数-防枚举一致", func(t *testing.T) {
@@ -680,7 +682,7 @@ func TestLogin_DailyFailLockout(t *testing.T) {
 		svc, rdb := newAuthSvc(t, st)
 		for i := 0; i < 6; i++ {
 			_, err := svc.Login(t.Context(), "disabled@example.com", testPassword)
-			assertAppErr(t, err, apperr.ErrForbidden.Code, "账号已禁用")
+			assertAppErr(t, err, apperr.ErrForbidden.Code, "account is disabled, please contact your administrator")
 		}
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), loginFailRedisKey("disabled@example.com")).Val(),
 			"状态拒绝不是密码错误，不应计数")
@@ -707,7 +709,7 @@ func TestLogin_FailOpenOnRedisDown(t *testing.T) {
 	t.Run("错误密码仍401不误报锁定", func(t *testing.T) {
 		newObserverLogger(t)
 		_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "邮箱或密码错误")
+		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 	})
 }
 
@@ -725,11 +727,11 @@ func TestChangePassword_DailyFailLockout(t *testing.T) {
 		svc, rdb := newAuthSvc(t, st)
 		for i := 0; i < 5; i++ {
 			err := svc.ChangePassword(t.Context(), testUserID, "WrongOld1", "NewPass456")
-			assertAppErr(t, err, apperr.ErrUnauthorized.Code, "旧密码错误")
+			assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect old password")
 		}
 
 		err := svc.ChangePassword(t.Context(), testUserID, testPassword, "NewPass456")
-		assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "密码错误次数已达今日上限，请明日再试")
+		assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "too many incorrect password attempts today, please try again tomorrow")
 		// 锁定拒绝不产生副作用：不吊销会话、不落新 hash
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
 		assert.Empty(t, st.updated)

@@ -14,6 +14,10 @@ env:
   # 迁移 CLI（G1b：integration-test 必须真正执行迁移，不能空跑）与 Helm（配置门禁）版本
   MIGRATE_VERSION: v4.20.1
   HELM_VERSION: v3.16.4
+  # 工具链 fail-fast：与 go.work/go.mod 的 go 1.26.3 精确对齐（setup-go 见各 job）；
+  # GOTOOLCHAIN=local 保证版本漂移时立即报错，而非 GOTOOLCHAIN=auto 联网下载工具链
+  # （synctest 测试引入 1.26.3 基线后曾出现下载超时）。
+  GOTOOLCHAIN: local
 
 jobs:
   # ==================== 单元测试（CI2：go test -race） ====================
@@ -26,7 +30,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.3"
           cache: true
 
       # proto/gen 不提交 git，编译前必须生成（审查 P0#5）
@@ -66,7 +70,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.3"
 
       # lint 需加载 workspace 全部模块，proto/gen 必须先生成
       - name: Install buf and protoc plugins
@@ -99,7 +103,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.3"
 
       - name: Install buf
         run: go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
@@ -110,9 +114,82 @@ jobs:
       - name: buf breaking (allow-failure — proto 仍在快速迭代)
         # TODO(proto 稳定后收紧)：合同模块 gRPC 方法（ContractRender / SubmitSignature /
         # VoidContract / GetContractStatus）写入 proto 并冻结后，移除 continue-on-error，
-        # 使 breaking 成为强制契约门（GC50）
+        # 使 breaking 成为强制契约门（GC50）。收紧时点：合同模块四个方法入 proto 且
+        # 6 个服务包均挂上 G13 装配点（§3.9 P3）后的下一个迭代。
+        # 已知例外（收紧前登记，避免把历史变更误判为新引入；本地同口径自检走
+        # `make proto-breaking`，Makefile 的 against 写法必须与下方 run 行一致）：
+        #   - common/v1：Address 整消息删除（§3.9 P3 / CL68 ④：proto 侧不设 Address 消息）
+        #   - common/v1：Money 字段 2 改名 currency → currency_code（GC26 唯一命名，含
+        #     wire JSON 名 currency → currencyCode）；旧名已 `reserved "currency"` 留痕
+        #   - payment/v1（26 条）：删 `Pay` / `QueryRefund` 两个 rpc 与 PayRequest / PayResponse /
+        #     QueryRefundRequest / QueryRefundResponse 四个消息（方法集对齐 §2.1、PAY19 ① 与
+        #     PAY12「无 QueryRefund」）；TransactionStatus 值号 1/2/3 由 SUCCESS/FAILED/REFUNDED
+        #     重排为 INIT/SUCCESS/FAILED——对齐 PAY1 的 DB ENUM('INIT','SUCCESS','FAILED','CLOSED',
+        #     'REFUNDED') 顺序，属有意修正；RefundRequest 字段 1–4、RefundResponse 字段 1、
+        #     QueryPaymentRequest 字段 1、QueryPaymentResponse 字段 1 改名至 PAY1 / PAY7 / PAY11 口径
+        #   - user/v1（4 条）：`User` 的字段 5/6/7/8（country / region / status / cert_id）删除——
+        #     U10 ① 的 `User` 排他最小集 + §3.9 P3 的 `reserved` 双留登记（字段号与字段名均留痕，
+        #     另按 P3 登记的扩大解释例外补 `reserved "cert_status", "cert_issued_at"`），完整字段走
+        #     REST `GET /api/v1/users/me`（U23）/ U21 证书列表
+        #   - product/v1（38 条，本仓各包中最多）：删 enum `CouponStatus` 与 `ValidateCouponResponse`
+        #     的字段 3 `status` / 字段 4 `message`——PR16 出参清单为**排他**契约（不含券实例状态与
+        #     自由文本；原 `message` 注释含「未满最低消费 ¥500.00」正是 PR16 明令禁止的金额门槛表述）；
+        #     `RedeemResult` 值 6 删除 + 值 4 改名 `MINIMUM_NOT_MET` → `MIN_QTY_NOT_MET`（PR16「任何以金额
+        #     为门槛的枚举值均不得引入」，门槛改为最小订单数量）；`ValidateCouponRequest` 字段 1–3 改名 /
+        #     改类型至 PR16 入参契约（`coupon_code`→`coupon_id`、`order_amount`(message)→`customer_id`(string)、
+        #     `region`(string)→`region_id`(uint32)）；`GetProductPriceRequest` 字段 1–2 同款（`product_id`→
+        #     `sku_id` 为 PR9 粒度口径、`region`→`region_id` uint32 为 PR13 值域 1–9）；`Product` 字段 3–5
+        #     改名 / 改类型（`description`→`pattern`、`category_id`→`category`、`status` string→enum，字面值
+        #     以 PR1 的 ENUM 为唯一源）；`GetProductStatsResponse` 字段 2–3 改名至 PR9 登记的响应清单
+        #     （`active_products`→`on_sale_products`、`discontinued_products`→`off_shelf_products`）；
+        #     `RedeemCouponRequest` 删字段 3 `user_id` / 4 `order_amount`（PR17「调用方不传客户身份、
+        #     不携订单总额」）+ 字段 1 改名；`RollbackCouponRequest` 字段 1 改名、`RollbackCouponResponse`
+        #     删字段 1 `success`（PR19 出参改为 `RollbackResult` 枚举）；上述删除均按 §3.9 P3 双留
+        #     `reserved`（字段号 + 字段名）
+        #   - order/v1（12 条）：`RegionStats` 字段 1 `region`(string) → `region_id`(uint32)（OR10：对外
+        #     只给区域 ID、区域名映射由展示侧按 LO1 处理；PR13 值域 1–9）；删 `SupplierStats.supplier_name`
+        #     与 `CategoryStats.quantity_sold`（OR10「`by_supplier` 只含 `supplier_id`、不含供应商名称」；
+        #     销量口径未授权；两者均按 §3.9 P3 双留 `reserved`）；`GetOrderStatsRequest` 字段 2
+        #     `top_n`(int32) → `options`(message)（收敛到 `common.v1.StatsOptions`，P3）；
+        #     `GetOrderStatsResponse.status_distribution` 由 `map<string,int64>` 改为
+        #     `repeated OrderExternalStatusCount`（并删内嵌 `StatusDistributionEntry`）——key 改由
+        #     `OrderExternalStatus` 枚举约束，使 OR10「内部细分态一律不得外泄」成为类型级约束
+        #   - ca/v1（8 条）：删 `RenderContract` / `CoordinateSignature` 两个 rpc 与对应四个消息——
+        #     方法名以 §一 弹性表下注释为权威（`ContractRender` / `SubmitSignature`，两禁用名不得
+        #     使用）；删 `RevokeCertificateRequest` 字段 3 `operator_id`（CA4：操作发起人取调用方 JWT
+        #     身份、GC50 透传，不作入参；`certificates` 无 operator 列）；`ContractStatus` 值 1（DRAFT）
+        #     删除并 `reserved` 双留——值 2/3/4 的语义与 main 一致（仅删退役号、无值号重排）
+        #   - sourcing/v1（10 条）：删 `SupplierDistribution.dimension`(1) 与
+        #     `GetSourcingStatsResponse.auctions_with_selection`(6)——S20「不提供 region 维度」（本地
+        #     `suppliers` 副本无区域列、S22 载荷亦不含区域，取区域名会破坏「无同步 gRPC 依赖」）与
+        #     S20「『完成质量』维度已失效」+ S10「不留空壳列」，两者均按 §3.9 P3 双留 `reserved`
+        #     （另按 P3 扩大解释例外补 `reserved "on_time_rate", "quality_pass_rate"`）；
+        #     `SupplierDistribution` 字段 2 改名 `value` → `category`（S20 ④ 维度只有 L1 材质 code，
+        #     含 wire JSON 名变更）；`GetSourcingStatsResponse` 字段 2 改名 `pending_review` →
+        #     `awaiting_selection`（S20：S11 / S12 已无销售审阅与审批环节，旧名会诱导实现者与前端
+        #     臆造审阅步骤；`reserved "pending_review"` 留名不留号）；`GetSourcingStatsRequest` 字段 2
+        #     `top_n`(int32) → `options`(message)（收敛到 `common.v1.StatsOptions`，P3，与 order/v1 同款）
+        #   上述 common/v1、payment/v1、product/v1、user/v1、order/v1、sourcing/v1 各项的被删 / 改名
+        #   对象在 Go 侧均无引用（main HEAD 中 Address 仅出现于 common.proto 自身；无 .Currency /
+        #   common.Address / paymentv1 / productv1 / orderv1 / sourcingv1 引用、无 protojson 直出；
+        #   payment-svc / product-svc / order-svc / sourcing-svc 的实现目录尚空、migrations 仅
+        #   .gitkeep；user-svc 已接线 G13 装配点、其 internal/grpc 测试通过且不引用被删的四字段；
+        #   handler 层的 `Country` 属 `service.StaffCreateReq`，与 proto 无关；gateway 对 sourcing 零引用
+        #   ——实测 `grep -rn "sourcing" services/gateway --include=*.go` 与 `grep -rn
+        #   "GetSourcingStats\|SupplierDistribution" services/` 均无命中），
+        #   故未走 P9 的 30 天废弃窗口。
+        #   **例外（ca/v1，本包是唯一已有 Go 实现的被审包）**：`operator_id` 删除后 Go 侧仍有 7 处引用
+        #   （`ca-svc/internal/certificate/service.go:246`、`user-svc/internal/client/caClient.go:96`，另
+        #   `service_test.go` 四处与 `integration_test.go` 一处），实测 `go build` 报 `req.OperatorId
+        #   undefined` 与 `unknown field OperatorId` → **ca-svc 与 user-svc 两个模块当前编译失败**；
+        #   需求侧 CA4 已登记「操作发起人取调用方 JWT 身份（GC50 透传），不作为入参」（含 U13 / U21 ②
+        #   与 GC50 的透传链），故属 Go 侧未同步而非契约缺失，修复归后续代码审查轮；
+        #   **收紧本步 continue-on-error 前必须先修完该编译破坏**。
         continue-on-error: true
-        run: cd proto && buf breaking --against '../.git#branch=main'
+        # subdir=proto 必需：buf 从 against 仓的模块根读 buf.yaml/buf.lock 与 import 路径，
+        # 缺 subdir 时模块根为仓根（buf/validate 与 common/v1 均不可解析，整体报错而非检出门）。P1
+        # 路径写 '../.git'：run 已 cd proto，若写 '.git' 会去 clone 不存在的 proto/.git 而直接失败。
+        run: cd proto && buf breaking --against '../.git#branch=main,subdir=proto'
 
   # ==================== 配置门禁（CI2：helm / compose / 迁移副本 / 文档） ====================
   config-check:
@@ -229,7 +306,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.3"
 
       # 构建上下文需要 proto/gen（Dockerfile COPY proto/）
       - name: Install buf and protoc plugins
@@ -288,7 +365,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.3"
 
       - name: Install buf and protoc plugins
         run: |
@@ -382,7 +459,7 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.3"
 
       - name: Install buf and protoc plugins
         if: steps.check.outputs.exists == 'true'

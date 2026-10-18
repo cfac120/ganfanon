@@ -19,6 +19,7 @@ import (
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/db"
+	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -32,6 +33,7 @@ import (
 // revoked 记录每次 Revoke 的 certID（新证补偿/旧证吊销目标断言用）。
 type fakeCA struct {
 	certID       string
+	certStatus   string // Issue 返回的 status（空 = 缺省 "active"，对齐 CA2 签发即 active）
 	issueErr     error
 	revokeErr    error
 	verifyErr    error
@@ -43,15 +45,19 @@ type fakeCA struct {
 	revoked      []string
 }
 
-func (f *fakeCA) Issue(context.Context, string, string, string) (string, error) {
+func (f *fakeCA) Issue(context.Context, string, string, string) (string, string, error) {
 	f.issueCalls++
 	if f.seq != nil {
 		*f.seq = append(*f.seq, "issue")
 	}
 	if f.issueErr != nil {
-		return "", f.issueErr
+		return "", "", f.issueErr
 	}
-	return f.certID, nil
+	status := f.certStatus
+	if status == "" {
+		status = "active"
+	}
+	return f.certID, status, nil
 }
 
 func (f *fakeCA) Verify(context.Context, string, []byte, []byte) (bool, string, error) {
@@ -61,7 +67,7 @@ func (f *fakeCA) Verify(context.Context, string, []byte, []byte) (bool, string, 
 	return f.verifyValid, f.verifyReason, nil
 }
 
-func (f *fakeCA) Revoke(_ context.Context, certID, _, _ string) (bool, error) {
+func (f *fakeCA) Revoke(_ context.Context, certID, _ string) (bool, error) {
 	f.revokeCalls++
 	f.revoked = append(f.revoked, certID)
 	if f.seq != nil {
@@ -238,7 +244,8 @@ func TestRegister_FullFlow(t *testing.T) {
 	assert.Equal(t, "success", fields["result"])
 	assert.Equal(t, "user:"+u.ID, fields["resource"])
 	assert.Equal(t, u.ID, fields["user_id"])
-	assert.Equal(t, u.Email, fields["field"])
+	assert.Equal(t, logger.MaskEmail(u.Email), fields["field"],
+		"extra 字段经审计侧 GC46 脱敏，原始邮箱不落审计")
 }
 
 // TestRegister_SalesAutoAssigned 无 sales_no 时调 assigner 自动分配，

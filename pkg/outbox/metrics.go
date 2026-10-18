@@ -1,6 +1,8 @@
 package outbox
 
 import (
+	"errors"
+
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -18,7 +20,7 @@ type ProducerMetrics struct {
 // ConsumerMetrics 包含 Kafka 消费端重试耗尽的 Prometheus 指标。
 // 通过 NewConsumerMetrics 创建，消费端无需创建完整的 ProducerMetrics。
 //
-// KafkaDLQTotal 命名遵循 CLAUDE.md §十一 (11.5) 规范：kafka_dlq_total。
+// kafka_dlq_total 为消费端指标，命名不带 outbox_ 前缀。
 type ConsumerMetrics struct {
 	KafkaDLQTotal *prometheus.CounterVec
 }
@@ -84,7 +86,7 @@ func NewConsumerMetrics(reg prometheus.Registerer) *ConsumerMetrics {
 func mustRegisterCounterVec(reg prometheus.Registerer, opts prometheus.CounterOpts, labelNames []string) *prometheus.CounterVec {
 	cv := prometheus.NewCounterVec(opts, labelNames)
 	if err := reg.Register(cv); err != nil {
-		if are, ok := err.(prometheus.AlreadyRegisteredError); ok {
+		if are, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
 			existing, ok := are.ExistingCollector.(*prometheus.CounterVec)
 			if !ok {
 				panic("outbox: metric " + opts.Name + " already registered with a different collector type")
@@ -100,7 +102,7 @@ func mustRegisterCounterVec(reg prometheus.Registerer, opts prometheus.CounterOp
 func mustRegisterHistogramVec(reg prometheus.Registerer, opts prometheus.HistogramOpts, labelNames []string) *prometheus.HistogramVec {
 	hv := prometheus.NewHistogramVec(opts, labelNames)
 	if err := reg.Register(hv); err != nil {
-		if are, ok := err.(prometheus.AlreadyRegisteredError); ok {
+		if are, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
 			existing, ok := are.ExistingCollector.(*prometheus.HistogramVec)
 			if !ok {
 				panic("outbox: metric " + opts.Name + " already registered with a different collector type")
@@ -116,7 +118,7 @@ func mustRegisterHistogramVec(reg prometheus.Registerer, opts prometheus.Histogr
 func mustRegisterGaugeVec(reg prometheus.Registerer, opts prometheus.GaugeOpts, labelNames []string) *prometheus.GaugeVec {
 	gv := prometheus.NewGaugeVec(opts, labelNames)
 	if err := reg.Register(gv); err != nil {
-		if are, ok := err.(prometheus.AlreadyRegisteredError); ok {
+		if are, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
 			existing, ok := are.ExistingCollector.(*prometheus.GaugeVec)
 			if !ok {
 				panic("outbox: metric " + opts.Name + " already registered with a different collector type")

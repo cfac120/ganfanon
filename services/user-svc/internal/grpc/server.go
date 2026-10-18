@@ -11,8 +11,6 @@ import (
 	"github.com/cfac120/ganfanon/pkg/health"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	userv1 "github.com/cfac120/ganfanon/proto/gen/go/user/v1"
-	validateInterceptor "github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/protovalidate"
-	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
@@ -48,26 +46,14 @@ func (s *userServiceServer) GetUser(ctx context.Context, in *userv1.GetUserReque
 		return nil, status.Errorf(codes.Unavailable, "user-svc: find user failed: %s", err.Error())
 	}
 
-	// 非法 region_id 属数据异常：与 GetUserStats 同口径记 WARN 后降级空串，不得静默吞掉
-	region, rerr := model.RegionName(u.RegionID)
-	if rerr != nil {
-		log.Warn("GetUser: unknown region id",
-			zap.String("user_id", u.ID),
-			zap.Int8("region_id", u.RegionID),
-		)
-	}
-
+	// 区域一律以 region_id 表达（U1 / CR2 ②），不再在 grpc 层做区域名映射。
 	userRecord := userv1.User{
-		UserId:  u.ID,
-		Email:   u.Email,
-		Name:    u.Name,
-		Role:    u.Role,
-		Country: u.Country,
-		Region:  region,
-		Status:  u.Status,
-		// cert_id/sales_id 可空列（员工无证书、客户可能未绑定销售），
-		// proto3 string 无 NULL 语义，nil → 空串。
-		CertId:  stringOrEmpty(u.CertID),
+		UserId:   u.ID,
+		Email:    u.Email,
+		Name:     u.Name,
+		Role:     u.Role,
+		RegionId: uint32(u.RegionID),
+		// sales_id 可空列（客户可能未绑定销售），proto3 string 无 NULL 语义，nil → 空串。
 		SalesId: stringOrEmpty(u.SalesID),
 	}
 
@@ -130,12 +116,21 @@ func (s *userServiceServer) GetUserStats(ctx context.Context, in *userv1.GetUser
 // 返回的 cleanup 由调用方在进程退出前 defer 调用——它等待 Health 轮询协程退出；
 // 不得在本函数内 defer（会在返回时立即终止 MySQL 依赖轮询，探针恒为启动瞬间的快照）。
 func NewServer(store store.Store, db *sql.DB, validator protovalidate.Validator) (*grpc.Server, func()) {
+	// 装配期指标注册校验（grpcx GR101）：同名收集器顶替时本包计数器采集端
+	// 不可见，与 grpcx 构造器守卫同风格 fail-fast。
+	if err := grpcx.ValidateRegistration(); err != nil {
+		panic("user-svc: grpcx metrics registration: " + err.Error())
+	}
 	s := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.ChainUnaryInterceptor(
-			recovery.UnaryServerInterceptor(),
-			grpcx.ServiceAuthInterceptor([]string{"notify-svc", "gateway"}),
-			validateInterceptor.UnaryServerInterceptor(validator),
+			// 白名单取 §2.5 拓扑表 / 4.1「gRPC 被调方」权威口径：四个调用方各自有
+			// 明确调用路径（notify-svc WebSocket 查绑定销售；order-svc CR2 GetUser
+			// 与 OR15 inspector；product-svc PR15 ① / PR14 ③；gateway 路由聚合），
+			// 漏一项即让该调用方全部 PermissionDenied。为拓扑契约（安全边界），
+			// 保持代码内声明、不进 env。
+			grpcx.NewServerUnaryInterceptors(
+				[]string{"notify-svc", "order-svc", "gateway", "product-svc"}, validator)...,
 		),
 	)
 	userv1.RegisterUserServiceServer(s, NewUserServiceServer(store))

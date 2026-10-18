@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/pkg/middleware"
+	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/gin-gonic/gin"
@@ -53,12 +53,12 @@ func (h *UserHandler) UpdateMyName(c *gin.Context) {
 	}
 	var req updateMyNameReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("姓名必填"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("姓名必填且不超过 128 字符"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}
 	newName, err := h.customerSvc.UpdateUserName(c.Request.Context(), userID, name)
@@ -83,7 +83,7 @@ func (h *UserHandler) CertReissue(c *gin.Context) {
 	}
 	var req reissueReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("public_key_pem 必填"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("public_key_pem is required"))
 		return
 	}
 	resp, err := h.certSvc.Reissue(c.Request.Context(), userID, req.PublicKeyPem)

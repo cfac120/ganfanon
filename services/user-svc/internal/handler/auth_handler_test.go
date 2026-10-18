@@ -12,7 +12,6 @@ import (
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/handler"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
-	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,13 +58,6 @@ func newAuthHandler(a *mockAuthSvc, r *mockRegisterSvc, o *mockOTPSvc) *handler.
 	return handler.NewAuthHandler(a, r, o)
 }
 
-// newJSONContext 构造带 JSON body 的测试 gin.Context。
-// 实现已上移 pkg/testutil（跨服务单一事实源），此处转发保持既有测试调用稳定；
-// 后续新服务直接使用 testutil.JSONContext。
-func newJSONContext(t *testing.T, method, path, body string) (*gin.Context, *httptest.ResponseRecorder) {
-	return testutil.JSONContext(t, method, path, body)
-}
-
 // errBody 解码 FW10 错误响应体 {code, message, trace_id}。
 func errBody(t *testing.T, w *httptest.ResponseRecorder) (code int, message string) {
 	t.Helper()
@@ -87,7 +79,7 @@ func TestAuthHandler_OTPSend_Success(t *testing.T) {
 			return "123456", nil
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
 
 	h.OTPSend(c)
 	c.Writer.WriteHeaderNow() // 直调方法不经 engine，204 状态需手动落头
@@ -97,7 +89,7 @@ func TestAuthHandler_OTPSend_Success(t *testing.T) {
 
 func TestAuthHandler_OTPSend_InvalidEmail(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"not-an-email"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"not-an-email"}`)
 
 	h.OTPSend(c)
 
@@ -109,10 +101,12 @@ func TestAuthHandler_OTPSend_InvalidEmail(t *testing.T) {
 func TestAuthHandler_OTPSend_RateLimited(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{
 		sendFn: func(ctx context.Context, to string) (string, error) {
-			return "", &apperr.ErrRateLimitExceeded
+			// 用副本指针而非 &apperr.ErrX（E1 禁止：那是指向全局可变哨兵的指针）
+			rateLimited := apperr.ErrRateLimitExceeded
+			return "", &rateLimited
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
 
 	h.OTPSend(c)
 
@@ -127,7 +121,7 @@ func TestAuthHandler_OTPSend_SMTPDown(t *testing.T) {
 			return "", apperr.ErrServiceUnavailable.WithMessage("smtp 不可达")
 		},
 	})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`)
 
 	h.OTPSend(c)
 
@@ -144,7 +138,7 @@ func TestAuthHandler_Register_Success(t *testing.T) {
 			return &service.RegisterResponse{UserID: "u1", Email: req.Email, CertID: "c1", SalesID: "s1"}, nil
 		},
 	}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
 
 	h.Register(c)
 
@@ -162,7 +156,7 @@ func TestAuthHandler_Register_Success(t *testing.T) {
 
 func TestAuthHandler_Register_BindingInvalid(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", `{"email":"not-an-email"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", `{"email":"not-an-email"}`)
 
 	h.Register(c)
 
@@ -181,7 +175,7 @@ func TestAuthHandler_Register_WeakPassword(t *testing.T) {
 	}, &mockOTPSvc{})
 	body := `{"email":"buyer@example.com","password":"12345678","name":"张三","country":"CN","region_id":1,"language":"zh","public_key_pem":"KEY","code":"123456"}`
 
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", body)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", body)
 
 	h.Register(c)
 
@@ -201,7 +195,7 @@ func TestAuthHandler_Register_InvalidRole(t *testing.T) {
 	}, &mockOTPSvc{})
 	body := strings.Replace(validRegisterBody, `"code":"123456"}`, `"code":"123456","role":"admin"}`, 1)
 
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", body)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", body)
 
 	h.Register(c)
 
@@ -213,7 +207,7 @@ func TestAuthHandler_Register_OTPMissing(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{})
 	body := `{"email":"buyer@example.com","password":"pass1234","name":"张三","country":"CN","region_id":1,"language":"zh","public_key_pem":"KEY"}`
 
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", body)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", body)
 
 	h.Register(c)
 
@@ -228,7 +222,7 @@ func TestAuthHandler_Register_DuplicateEmail(t *testing.T) {
 			return nil, apperr.ErrFailedPrecondition.WithMessage("邮箱已注册")
 		},
 	}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
 
 	h.Register(c)
 
@@ -243,7 +237,7 @@ func TestAuthHandler_Register_CAFailure(t *testing.T) {
 			return nil, apperr.ErrServiceUnavailable.WithMessage("CA 签发失败")
 		},
 	}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/register", validRegisterBody)
 
 	h.Register(c)
 
@@ -258,7 +252,7 @@ func TestAuthHandler_Login_Success(t *testing.T) {
 			return &service.LoginTokens{AccessToken: "at", RefreshToken: "rt", MustChangePassword: true}, nil
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"pass1234"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"pass1234"}`)
 
 	h.Login(c)
 
@@ -276,7 +270,7 @@ func TestAuthHandler_Login_WrongPassword(t *testing.T) {
 			return nil, apperr.ErrUnauthorized.WithMessage("凭证错误")
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"wrong"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"wrong"}`)
 
 	h.Login(c)
 
@@ -287,7 +281,7 @@ func TestAuthHandler_Login_WrongPassword(t *testing.T) {
 
 func TestAuthHandler_Login_BindingInvalid(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"not-an-email","password":"x"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"not-an-email","password":"x"}`)
 
 	h.Login(c)
 
@@ -303,7 +297,7 @@ func TestAuthHandler_Refresh_Success(t *testing.T) {
 			return "new-at", "new-rt", nil
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/refresh", `{"refresh_token":"old-rt"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/refresh", `{"refresh_token":"old-rt"}`)
 
 	h.Refresh(c)
 
@@ -316,7 +310,7 @@ func TestAuthHandler_Refresh_Success(t *testing.T) {
 
 func TestAuthHandler_Refresh_MissingToken(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/refresh", `{}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/refresh", `{}`)
 
 	h.Refresh(c)
 
@@ -329,7 +323,7 @@ func TestAuthHandler_Refresh_ReusedToken(t *testing.T) {
 			return "", "", apperr.ErrUnauthorized.WithMessage("refresh token 复用，已吊销")
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/refresh", `{"refresh_token":"reused"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/refresh", `{"refresh_token":"reused"}`)
 
 	h.Refresh(c)
 
@@ -345,7 +339,7 @@ func TestAuthHandler_ChangePassword_Success(t *testing.T) {
 			return nil
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"old-pass","new_password":"new-pass1"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"old-pass","new_password":"new-pass1"}`)
 	c.Set("user_id", "u1")
 
 	h.ChangePassword(c)
@@ -360,7 +354,7 @@ func TestAuthHandler_ChangePassword_WrongOldPassword(t *testing.T) {
 			return apperr.ErrUnauthorized.WithMessage("旧密码错误")
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"wrong","new_password":"new-pass1"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"wrong","new_password":"new-pass1"}`)
 	c.Set("user_id", "u1")
 
 	h.ChangePassword(c)
@@ -370,7 +364,7 @@ func TestAuthHandler_ChangePassword_WrongOldPassword(t *testing.T) {
 
 func TestAuthHandler_ChangePassword_MissingIdentity(t *testing.T) {
 	h := newAuthHandler(&mockAuthSvc{}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"x","new_password":"new-pass1"}`)
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"x","new_password":"new-pass1"}`)
 
 	h.ChangePassword(c)
 
@@ -384,7 +378,7 @@ func TestAuthHandler_Logout_Success(t *testing.T) {
 			return nil
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/logout", "")
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/logout", "")
 	c.Set("user_id", "u1")
 
 	h.Logout(c)
@@ -399,7 +393,7 @@ func TestAuthHandler_Logout_RedisDown(t *testing.T) {
 			return apperr.ErrServiceUnavailable.WithMessage("Redis 不可用")
 		},
 	}, &mockRegisterSvc{}, &mockOTPSvc{})
-	c, w := newJSONContext(t, http.MethodPost, "/api/v1/auth/logout", "")
+	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/logout", "")
 	c.Set("user_id", "u1")
 
 	h.Logout(c)

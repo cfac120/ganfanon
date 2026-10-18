@@ -134,6 +134,17 @@ spec:
             - name: MYSQL_USER
               value: "{{ $name | replace "-" "_" }}"
             {{- end }}
+            {{- if $svc.kafka }}
+            # Kafka 仅注入 Kafka 客户端服务（kafka:true）：ca-svc / gateway 不接 Kafka
+            #（CT9 / GC43 归属列），共享 configmap 不下发 Kafka 键，改在本处逐服务注入；
+            # 注入而不消费即缺陷（C11）
+            - name: KAFKA_BROKERS
+              value: {{ tpl $.Values.global.kafka.brokers $ | quote }}
+            {{- range $topic, $topicName := $.Values.global.config.kafkaTopics }}
+            - name: KAFKA_TOPIC_{{ $topic | upper }}
+              value: "{{ $topicName }}"
+            {{- end }}
+            {{- end }}
           # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET。
           # 端口优先取独立 adminPort（GR100：探针与对外端口分离），未配置时回退业务端口
           {{- $probePort := $svc.adminPort | default $svc.port }}

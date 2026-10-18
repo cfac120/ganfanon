@@ -25,7 +25,7 @@ from collections import Counter, defaultdict
 SERIES = [
     # 多字母系列
     "GC", "AD", "CL", "SP", "FW", "FE", "GW", "PR", "OR", "PAY", "SE", "CT",
-    "CA", "EV", "DP", "FF", "OT", "CI", "LO", "OB", "CR", "ST",
+    "CA", "EV", "DP", "FF", "OT", "CI", "LO", "OB", "CR", "ST", "INF",
     # 单字母系列（噪声风险高，报告中单独标注）
     "N", "U", "S", "J", "L", "M", "P", "E", "H", "G", "D", "C", "B", "K", "O", "W",
 ]
@@ -380,7 +380,7 @@ def main():
         rows = [l for l in sec9.split('\n') if l.startswith('|') and not re.match(r'^\|\s*-+', l)]
         rows = [l for l in rows if len(l.split('|')[1:-1]) == 5 and l.split('|')[1].strip() not in ('方法', '')]
         bad_role = [l for l in rows if not l.split('|')[4].strip() or l.split('|')[4].strip() in ('—', '-')]
-        w(f"- **H4 §九 端点表结构：** 端点行 {len(rows)}（基线 112，仅供对照）；五列完整；角色列空值 {len(bad_role)} 行"
+        w(f"- **H4 §九 端点表结构：** 端点行 {len(rows)}（基线 111 = 2026-10-01 SPU-SKU 重构后校正，仅供对照）；五列完整；角色列空值 {len(bad_role)} 行"
           + (f" → **需查**" if len(bad_role) > 1 else " → 通过（允许 gateway 通配行）"))
     # H5 通道声明合计 = 通知数
     chan = 1

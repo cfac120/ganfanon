@@ -17,8 +17,13 @@ import (
 // ProcessedEvents 管理 Kafka 消费端幂等去重、重试与死信。
 // 封装 processed_events 表的查询与写入。
 //
+// 框架闭环入口为 Process：去重判定 → handler 逐次独立事务重试 →
+// 成功另起小事务 MarkProcessed / 耗尽另起小事务写 consumer_dead_letter，
+// commit 时序（仅两类终态返回 nil：已标记 / 已落死信）由调用方围绕
+// 单一返回值组织，各服务不再自行拼装。
+//
 // retryCfg、metrics、dlqTable 为 service 级别共享配置；
-// topic 和 consumerGroup 为消息级别参数，通过 Retry / MoveToDeadLetter 方法传入。
+// topic 和 consumerGroup 为消息级别参数，通过 Process / Retry / MoveToDeadLetter 传入。
 type ProcessedEvents struct {
 	db       *sql.DB
 	table    string
@@ -41,18 +46,18 @@ func WithDLQTable(name string) ProcessedEventsOption {
 }
 
 // WithConsumerRetryConfig 注入消费端重试配置。
-// 逐字段合并：cfg 中的零值字段保留默认配置（MaxAttempts=5, BaseDelay=1s, MaxDelay=30s），
+// 逐字段合并：cfg 中的零值字段保留默认配置（maxAttempts=5, baseDelay=1s, maxDelay=30s），
 // 非零字段覆盖默认值。传入零值 ConsumerRetryConfig{} 等价于不传此选项。
 func WithConsumerRetryConfig(cfg ConsumerRetryConfig) ProcessedEventsOption {
 	return func(pe *ProcessedEvents) {
-		if cfg.MaxAttempts > 0 {
-			pe.retryCfg.MaxAttempts = cfg.MaxAttempts
+		if cfg.maxAttempts > 0 {
+			pe.retryCfg.maxAttempts = cfg.maxAttempts
 		}
-		if cfg.BaseDelay > 0 {
-			pe.retryCfg.BaseDelay = cfg.BaseDelay
+		if cfg.baseDelay > 0 {
+			pe.retryCfg.baseDelay = cfg.baseDelay
 		}
-		if cfg.MaxDelay > 0 {
-			pe.retryCfg.MaxDelay = cfg.MaxDelay
+		if cfg.maxDelay > 0 {
+			pe.retryCfg.maxDelay = cfg.maxDelay
 		}
 	}
 }
@@ -63,35 +68,40 @@ func WithConsumerMetrics(m *ConsumerMetrics) ProcessedEventsOption {
 }
 
 // NewProcessedEvents 创建 ProcessedEvents 实例。
+// 装配期错误（nil db、非法表名、非法重试配置）fail-fast 返回 error，
+// 与 NewWorker 的口径一致。
 //
-//	pe := outbox.NewProcessedEvents(db,
+//	pe, err := outbox.NewProcessedEvents(db,
 //	    outbox.WithConsumerRetryConfig(cfg),
 //	    outbox.WithConsumerMetrics(cm),
 //	)
-func NewProcessedEvents(db *sql.DB, opts ...ProcessedEventsOption) *ProcessedEvents {
+func NewProcessedEvents(db *sql.DB, opts ...ProcessedEventsOption) (*ProcessedEvents, error) {
+	if db == nil {
+		return nil, fmt.Errorf("outbox: NewProcessedEvents: db is nil")
+	}
 	pe := &ProcessedEvents{
 		db:       db,
 		table:    "processed_events",
 		dlqTable: "consumer_dead_letter",
 		retryCfg: ConsumerRetryConfig{
-			MaxAttempts: 5,
-			BaseDelay:   1 * time.Second,
-			MaxDelay:    30 * time.Second,
+			maxAttempts: 5,
+			baseDelay:   1 * time.Second,
+			maxDelay:    30 * time.Second,
 		},
 	}
 	for _, opt := range opts {
 		opt(pe)
 	}
-	if !pkgdb.ValidTableName.MatchString(pe.table) {
-		panic("outbox: invalid processed_events table name: " + pe.table)
+	if !pkgdb.ValidTableName(pe.table) {
+		return nil, fmt.Errorf("outbox: invalid processed_events table name: %s", pe.table)
 	}
-	if !pkgdb.ValidTableName.MatchString(pe.dlqTable) {
-		panic("outbox: invalid dead letter table name: " + pe.dlqTable)
+	if !pkgdb.ValidTableName(pe.dlqTable) {
+		return nil, fmt.Errorf("outbox: invalid dead letter table name: %s", pe.dlqTable)
 	}
 	if err := pe.retryCfg.validate(); err != nil {
-		panic("outbox: invalid consumer retry config: " + err.Error())
+		return nil, fmt.Errorf("outbox: invalid consumer retry config: %w", err)
 	}
-	return pe
+	return pe, nil
 }
 
 // IsProcessed 检查事件是否已被成功处理。
@@ -128,12 +138,24 @@ func (pe *ProcessedEvents) MarkProcessed(ctx context.Context, tx *sql.Tx, eventI
 const cleanupBatchSize = 1000
 
 // CleanupProcessedEvents 分批删除超过 retention 的已处理事件记录，避免大表单次 DELETE 长时间持锁。
+//
+// 触发责任：消费端框架没有轮询循环，本方法**不由框架自动调用**——
+// 由各消费服务自行按周期调用（每批消费完成后或定时器，retention 传 7*24h 与
+// Kafka topic 保留期对齐）。幂等、无需 leader 选举，可多副本并发调用。
+//
+// 截止点由 **DB 侧时钟**折算（与 Worker.cleanupPublished 同构，即
+// `NOW() - INTERVAL 7 DAY` 口径）：processed_events 是消费端**幂等去重**表，
+// Pod 时钟快于 DB 会让去重标记提前消失，Kafka 保留期内的 at-least-once 重投
+// 将不再被去重、handler 二次执行（重复业务副作用）。
+// 单位取 MICROSECOND（与 DATETIME(3) 的毫秒精度对齐）。
 func (pe *ProcessedEvents) CleanupProcessedEvents(ctx context.Context, retention time.Duration) (int64, error) {
-	cutoff := time.Now().Add(-retention)
+	// query 循环外构造一次（与 Worker.cleanupPublished 同构），免每批一次 Sprintf 分配
+	query := fmt.Sprintf(
+		"DELETE FROM %s WHERE processed_at < DATE_SUB(NOW(3), INTERVAL ? MICROSECOND) LIMIT %d",
+		pe.table, cleanupBatchSize)
 	var totalAffected int64
 	for {
-		query := fmt.Sprintf("DELETE FROM %s WHERE processed_at < ? LIMIT %d", pe.table, cleanupBatchSize)
-		result, err := pe.db.ExecContext(ctx, query, cutoff)
+		result, err := pe.db.ExecContext(ctx, query, retention.Microseconds())
 		if err != nil {
 			return totalAffected, fmt.Errorf("outbox: cleanup processed events: %w", err)
 		}
@@ -149,28 +171,177 @@ func (pe *ProcessedEvents) CleanupProcessedEvents(ctx context.Context, retention
 	return totalAffected, nil
 }
 
-// Retry 按 service 级别的重试策略执行 fn（指数退避 + 日志 + 指标）。
-// topic 和 consumerGroup 为消息级别参数，用作 kafka_dlq_total 指标 label。
+// ProcessParams 描述一次消费闭环的消息元数据与事务载体。
 //
-// fn 返回 nil 视为成功；全部尝试失败后自动 WARN + 递增 kafka_dlq_total，
-// 返回 RetryExhaustedError。调用方应在拿到此错误后写入死信表。
+//   - EventID：事件 payload 顶层 event_id 字段
+//   - EventType：消费侧 Kafka header / payload 中的事件类型（dot.case）
+//   - RunTx：handler 的每次尝试拿到**本尝试专属事务**（失败尝试的事务随之
+//     回滚丢弃，MySQL 失败语句致事务隐式回滚、不可跨尝试复用）；入参 nil
+//     表示 handler 自管连接、不需要框架事务
+//   - Payload / TraceContext：耗尽时随死信行落库的内容，可 nil（表列允许 NULL）
+//   - Commit：框架驱动的 offset 提交闭包（「手动 commit」由框架提供的落点）——
+//     服务将 sarama session 的 MarkMessage + Commit 封装于此；非 nil 时框架仅在
+//     DB 终态（已标记 / 已落死信）落盘**之后**调用它，返回其 error；nil 则由调用方自行 commit
+type ProcessParams struct {
+	EventID       string
+	EventType     string
+	Topic         string
+	ConsumerGroup string
+	RunTx         func(ctx context.Context, tx *sql.Tx) error
+	Payload       json.RawMessage
+	TraceContext  json.RawMessage
+	Commit        func() error
+}
+
+// DirectTxRunner 把纯 handler（不接 tx）包装为 RunTx 形态，每次尝试收到 nil tx。
+func DirectTxRunner(fn func(ctx context.Context) error) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, _ *sql.Tx) error { return fn(ctx) }
+}
+
+// Process 执行消费端闭环：幂等去重 → 应用层重试 → 死信落库。
+//
+// 流程：IsProcessed 命中 → 直接返回 nil（重复投递，调用方应 commit）；
+// 否则按 ConsumerRetryConfig 指数退避重试 handler，**每次尝试一个独立事务**
+// （失败尝试回滚丢弃）：
+//   - 某次尝试成功 → 尝试事务提交，随后小事务 MarkProcessed（重复键幂等容忍）；
+//   - 重试耗尽 → 最后一个失败尝试事务回滚，小事务写 consumer_dead_letter，
+//     kafka_dlq_total 在死信行**落盘成功后**递增（计「写入
+//     consumer_dead_letter」次数）。
+//
+// 上述两类 DB 终态落盘后，若 p.Commit 非 nil 则由框架调用它提交 offset
+// （「手动 commit」的框架实现：去重/死信行与 offset 提交的先后由框架保证）。
+// 返回 error 时业务尝试未落盘且未写死信，框架**不会**调用 Commit
+// （handler 非瞬态错误、标记/死信写入失败、ctx 取消等）。
+// event_id / topic 缺失属入参错误，直接拒绝。
+func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) error {
+	if p.EventID == "" {
+		return fmt.Errorf("outbox: Process: EventID is empty")
+	}
+	if p.EventType == "" {
+		return fmt.Errorf("outbox: Process: EventType is empty")
+	}
+	if p.Topic == "" {
+		return fmt.Errorf("outbox: Process: Topic is empty")
+	}
+	// ConsumerGroup 必填校验：它是 consumer_dead_letter 的 NOT NULL 列，
+	// 更是 kafka_dlq_total{consumer_group,topic} 的标签维度。MySQL 的 NOT NULL
+	// 只挡 NULL、空串照样写入成功，故缺此校验不会有 DB 报错兜底——漏传会产出
+	// consumer_group 为空串的死信行（人工重放无法判断归属消费组）与一条混排指标序列。
+	if p.ConsumerGroup == "" {
+		return fmt.Errorf("outbox: Process: ConsumerGroup is empty")
+	}
+	if p.RunTx == nil {
+		return fmt.Errorf("outbox: Process: RunTx is nil")
+	}
+	processed, err := pe.IsProcessed(ctx, p.EventID)
+	if err != nil {
+		return err
+	}
+	if processed {
+		// 去重命中：消息已处于终态，框架直接提交 offset 续消费
+		return commitIfSet(p.Commit)
+	}
+
+	var attempts int
+	lastErr := retryWithBackoff(ctx, pe.retryCfg, func(ctx context.Context) error {
+		attempts++
+		// 每次尝试独立事务：失败即回滚，不跨尝试复用（MySQL 失败语句隐式回滚事务）
+		return pkgdb.WithTx(ctx, pe.db, func(tx *sql.Tx) error {
+			return p.RunTx(ctx, tx)
+		})
+	})
+
+	if lastErr == nil {
+		if err := pe.markProcessedTx(ctx, p); err != nil {
+			return err
+		}
+		return commitIfSet(p.Commit)
+	}
+
+	ree, exhausted := errors.AsType[RetryExhaustedError](lastErr)
+	if !exhausted {
+		// ctx 取消或事务层非 handler 错误：不写死信、不递增指标，调用方不 commit
+		return lastErr
+	}
+	if attempts < pe.retryCfg.maxAttempts {
+		// retryWithBackoff 同样用尽 maxAttempts 计数；保守守卫防未来改动引入部分重试即死信
+		return fmt.Errorf("outbox: Process: unexpected partial retry (%d/%d attempts): %w",
+			attempts, pe.retryCfg.maxAttempts, ree)
+	}
+
+	logger.LFromContext(ctx).Warn("kafka consume retry exhausted, moving to dead letter",
+		zap.String("event_id", p.EventID),
+		zap.String("topic", p.Topic),
+		zap.String("consumer_group", p.ConsumerGroup),
+		zap.Int("attempts", ree.RetryCount()),
+		zap.Error(ree.Unwrap()),
+	)
+	if err := pe.writeDLQTx(ctx, p, ree.RetryCount(), ree.Unwrap()); err != nil {
+		return err // 死信未落盘：不递增指标、不提交 offset（下轮重投再判定）
+	}
+	if pe.metrics != nil {
+		pe.metrics.KafkaDLQTotal.WithLabelValues(p.ConsumerGroup, p.Topic).Inc()
+	}
+	// 死信已落库 → 手动 commit 续消费，不阻塞后续消息
+	return commitIfSet(p.Commit)
+}
+
+// commitIfSet 在 DB 终态落盘后调用框架提供的提交闭包；未提供时返回 nil 交调用方处理。
+func commitIfSet(commit func() error) error {
+	if commit == nil {
+		return nil
+	}
+	if err := commit(); err != nil {
+		return fmt.Errorf("outbox: commit offset: %w", err)
+	}
+	return nil
+}
+
+// markProcessedTx 用独立小事务落幂等标记（与 handler 尝试事务解耦：标记丢失
+// 仅导致重投时多跑一次幂等 handler，不会丢业务变更）。
+func (pe *ProcessedEvents) markProcessedTx(ctx context.Context, p ProcessParams) error {
+	return pkgdb.WithTx(ctx, pe.db, func(tx *sql.Tx) error {
+		return pe.MarkProcessed(ctx, tx, p.EventID, p.EventType)
+	})
+}
+
+// writeDLQTx 用独立小事务落消费死信行。
+func (pe *ProcessedEvents) writeDLQTx(ctx context.Context, p ProcessParams, retryCount int, lastErr error) error {
+	return pkgdb.WithTx(ctx, pe.db, func(tx *sql.Tx) error {
+		return pe.MoveToDeadLetter(ctx, tx, p.EventID, p.EventType, p.Topic, p.ConsumerGroup,
+			p.Payload, p.TraceContext, retryCount, lastErr)
+	})
+}
+
+// Retry 按 service 级别的重试策略执行 fn（指数退避 + 日志）。
+// topic 和 consumerGroup 为消息级别参数，仅用于日志字段。
+//
+// Deprecated: 优先使用 Process（框架闭环：去重→重试→死信落库→指标）。
+// 本方法**不含死信落库**，故**不递增 kafka_dlq_total**——该指标以
+// 「写入 consumer_dead_letter 落盘成功」为唯一递增点（由 Process 在写库成功后执行），
+// 在此递增会让 DLQ 写失败时指标已增、告警误报为「已死信」。本方法只重试并在耗尽时
+// 返回 RetryExhaustedError，由调用方自行决定后续（并自行写库）。
 func (pe *ProcessedEvents) Retry(ctx context.Context, topic, consumerGroup string, fn func(context.Context) error) error {
-	err := retryWithBackoff(ctx, pe.retryCfg, fn)
+	err := retryWithBackoff(ctx, pe.retryCfg, func(ctx context.Context) error {
+		return fn(ctx)
+	})
 	if err != nil {
 		if ree, ok := errors.AsType[RetryExhaustedError](err); ok {
-			logger.L().Warn("kafka consume retry exhausted",
+			logger.LFromContext(ctx).Warn("kafka consume retry exhausted",
+				zap.String("topic", topic),
+				zap.String("consumer_group", consumerGroup),
 				zap.Int("attempts", ree.RetryCount()),
 				zap.Error(ree.Unwrap()),
 			)
-			if pe.metrics != nil {
-				pe.metrics.KafkaDLQTotal.WithLabelValues(consumerGroup, topic).Inc()
-			}
 		}
 	}
 	return err
 }
 
 // MoveToDeadLetter 将消费重试耗尽的消息写入 service 级别的死信表。
+// 重复 event_id（同一消息在写死信与 commit 之间崩溃后重投）幂等容忍：
+// 已有死信行即视为达成目标状态，返回 nil；其余写入失败正常返回 error
+// （Process 路径下事务整体回滚、指标不递增）。
 func (pe *ProcessedEvents) MoveToDeadLetter(
 	ctx context.Context, tx *sql.Tx,
 	eventID, eventType, topic, consumerGroup string,
@@ -193,6 +364,9 @@ func (pe *ProcessedEvents) MoveToDeadLetter(
 		payload, errMsg, traceContext, retryCount,
 	)
 	if err != nil {
+		if isDuplicateKeyError(err) {
+			return nil
+		}
 		return fmt.Errorf("outbox: move to consumer dead letter (event:%s): %w", eventID, err)
 	}
 	return nil
@@ -216,21 +390,26 @@ func (re RetryExhaustedError) Error() string {
 
 func (re RetryExhaustedError) Unwrap() error { return re.lastErr }
 
-// retryWithBackoff 按指数退避重试 fn，最多尝试 cfg.MaxAttempts 次。
+// retryWithBackoff 按指数退避重试 fn，最多尝试 cfg.maxAttempts 次。
 func retryWithBackoff(ctx context.Context, cfg ConsumerRetryConfig, fn func(context.Context) error) error {
 	var err error
-	for i := range cfg.MaxAttempts {
+	for i := range cfg.maxAttempts {
 		if err = fn(ctx); err == nil {
 			return nil
 		}
-		if i < cfg.MaxAttempts-1 {
-			delay := computeNextDelay(i+1, cfg.BaseDelay, cfg.MaxDelay)
+		if i < cfg.maxAttempts-1 {
+			delay := computeNextDelay(i+1, cfg.baseDelay, cfg.maxDelay)
+			// 不可停止的 time.After 会在取消后滞留至到期（≤ MaxDelay），
+			// 改用可 Stop 的 Timer
+			timer := time.NewTimer(delay)
 			select {
-			case <-time.After(delay):
+			case <-timer.C:
 			case <-ctx.Done():
-				return ctx.Err()
+				timer.Stop()
+				// 保留最后一次失败原因（%w 保住 errors.Is(err, context.Canceled)）
+				return fmt.Errorf("%w (last attempt: %v)", ctx.Err(), err)
 			}
 		}
 	}
-	return RetryExhaustedError{attempts: cfg.MaxAttempts, lastErr: err}
+	return RetryExhaustedError{attempts: cfg.maxAttempts, lastErr: err}
 }
