@@ -63,6 +63,12 @@ func logError(ctx context.Context, msg string, fields ...zap.Field) {
 	logger.LFromContext(ctx).Error(msg, fields...)
 }
 
+var (
+	initTracerOnce sync.Once
+	initTracerTP   trace.TracerProvider
+	initTracerStop func()
+)
+
 // InitTracer 创建并注册全局 TracerProvider（OTLP/HTTP exporter，endpoint 经
 // OTEL_EXPORTER_OTLP_* 标准 env 下发）。serviceName 写入 resource 的
 // service.name——trace 后端按服务区分的必需字段（裸 otlptracehttp.New 不设
@@ -80,12 +86,6 @@ func InitTracer(ctx context.Context, serviceName string) (trace.TracerProvider, 
 	})
 	return initTracerTP, initTracerStop
 }
-
-var (
-	initTracerOnce sync.Once
-	initTracerTP   trace.TracerProvider
-	initTracerStop func()
-)
 
 // newTracer 执行一次真实装配（一次性守卫保证进程内只跑一次）；降级分支负责回收
 // 已建资源——拿到 exporter 后走失败路径不得留下未关停的 client。
