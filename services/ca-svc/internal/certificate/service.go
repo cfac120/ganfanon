@@ -115,6 +115,9 @@ func (s *Service) IssueCertificate(ctx context.Context, req *ca.IssueCertificate
 		SerialNumber:   serial.String(),
 		Status:         "active",
 		IssuedAt:       now,
+		// CA7 / CA3 ④ / CA9 as-of：X.509 模板有效期即落库口径（CA2「1 年、NotBefore 回拨 5 分钟」）
+		NotBefore:      plate.NotBefore,
+		NotAfter:       plate.NotAfter,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -167,6 +170,12 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 		return nil, status.Error(codes.FailedPrecondition, "certificate not found")
 	}
 
+	// CA9：显式传入 verify_at 即历史签章重验（as-of 判定），走四点修正分支；
+	// 缺省（nil）= 当前时刻，实时判定走 CA3 四段无条件递进、现状不变。
+	if req.VerifyAt != nil {
+		return s.verifyAsOf(log, req, record)
+	}
+
 	// Redis CRL 优先：快速路径，Redis 不可用时降级到 MySQL。
 	isRevoked, crlErr := s.cache.IsRevoked(ctx, record.SerialNumber)
 	if crlErr != nil {
@@ -207,7 +216,16 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 		return response, nil
 	}
 
-	// 公钥解析 + 签名验证：各分支保留独立的操作日志，审计收敛为单次调用。
+	s.verifyWithStoredKey(log, req, record, response)
+	return response, nil
+}
+
+// verifyWithStoredKey 解析证书记录内的公钥并执行验签——公式不变（CA3 ④ / CT3 ③：
+// 签名覆盖 SHA256(document_hash)，服务端先对 document_hash 做一次 SHA-256 再验签），
+// 并负责写 verify_cert 审计与 ca_signature_verifications_total 指标。
+// 实时（CA3）与 as-of（CA9）两条判定路径共用本段。
+func (s *Service) verifyWithStoredKey(log *zap.Logger, req *ca.VerifySignatureRequest, record *CertRecord, response *ca.VerifySignatureResponse) {
+	// 各分支保留独立的操作日志，审计收敛为单次调用。
 	// result 口径（CA3）：通过 success；签名与哈希不匹配 signature_invalid；其余拒绝类 rejected。
 	auditResult := "success"
 	pubKey, parseErr := parsePublicKeyPEM(log, []byte(record.PublicKeyPEM))
@@ -225,10 +243,8 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 		response.Reason = "public key is not RSA"
 		auditResult = "rejected"
 	} else {
-		// CA3 ④ / CT3 ③：签名覆盖 SHA256(document_hash)（浏览器 WebCrypto RSASSA 的 hash
-		// 参数必填、只能对 message 再哈希），服务端先对 document_hash 做一次 SHA-256 再验签
 		digest := sha256.Sum256(req.DocumentHash)
-		if err = rsa.VerifyPKCS1v15(rsaPubKey, crypto.SHA256, digest[:], req.Signature); err != nil {
+		if err := rsa.VerifyPKCS1v15(rsaPubKey, crypto.SHA256, digest[:], req.Signature); err != nil {
 			log.Warn("VerifySignature: signature verification failed",
 				zap.String("cert_id", req.CertId),
 			)
@@ -242,7 +258,68 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 
 	logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, auditResult)
 	CASignatureVerificationsTotal.WithLabelValues(auditResult).Inc()
+}
+
+// verifyAsOf 执行 CA9 历史签章重验（as-of 判定）：显式传入 verify_at 时对 CA3 四段做四点修正。
+// ① 跳过第 ② 段 Redis CRL（CRL 无时间维度，命中只代表「当前已吊销」，不代表 verify_at 时刻已吊销）；
+// ② 第 ③ 段改判 revoked_at 列（revoked_at ≤ verify_at → 拒；缺失或晚于 verify_at → 放行，不看当前 status）；
+// ③ 第 ④ 段有效期以 not_before ≤ verify_at ≤ not_after 判（读 000003 新增两列），验签公式不变；
+// ④ 两列为零值（存量未回填）→ FailedPrecondition + WARN，绝不按零值判「尚未生效 / 已过期」。
+func (s *Service) verifyAsOf(log *zap.Logger, req *ca.VerifySignatureRequest, record *CertRecord) (*ca.VerifySignatureResponse, error) {
+	verifyAt := req.VerifyAt.AsTime()
+	response := &ca.VerifySignatureResponse{}
+
+	// ② 第 ③ 段改判：吊销时间不晚于 verify_at 才构成「该时刻已吊销」
+	if record.RevokedAt != nil && !record.RevokedAt.After(verifyAt) {
+		log.Info("VerifySignature (as-of): certificate revoked at verify_at",
+			zap.String("cert_id", req.CertId),
+			zap.Time("verify_at", verifyAt),
+			zap.Time("revoked_at", *record.RevokedAt),
+		)
+		logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected")
+		CASignatureVerificationsTotal.WithLabelValues("rejected").Inc()
+		response.Reason = "certificate revoked"
+		return response, nil
+	}
+
+	// ④ 存量未回填兜底：先于有效期判定，未回填行一律 FailedPrecondition（CA9 明定）
+	if record.NotBefore.IsZero() || record.NotAfter.IsZero() {
+		log.Warn("VerifySignature (as-of): certificate validity not recorded",
+			zap.String("cert_id", req.CertId),
+		)
+		logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected")
+		CASignatureVerificationsTotal.WithLabelValues("rejected").Inc()
+		return nil, status.Error(codes.FailedPrecondition, "certificate validity not recorded")
+	}
+
+	// ③ 第 ④ 段有效期以 verify_at 为准（读列，不解析 PEM）
+	if reason := asOfValidity(record, verifyAt); reason != "" {
+		log.Info("VerifySignature (as-of): "+reason,
+			zap.String("cert_id", req.CertId),
+			zap.Time("verify_at", verifyAt),
+		)
+		logger.AuditWithFields(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected",
+			zap.String("validity_check", reason))
+		CASignatureVerificationsTotal.WithLabelValues("rejected").Inc()
+		response.Reason = formatCertValidityReason(reason)
+		return response, nil
+	}
+
+	s.verifyWithStoredKey(log, req, record, response)
 	return response, nil
+}
+
+// asOfValidity 按 verify_at 判定证书记录有效期（读 not_before / not_after 列，CA9 ③）。
+// 返回内部 key（not_yet_valid / expired）供 formatCertValidityReason 映射，有效返回空串。
+func asOfValidity(record *CertRecord, verifyAt time.Time) string {
+	switch {
+	case verifyAt.Before(record.NotBefore):
+		return "not_yet_valid"
+	case verifyAt.After(record.NotAfter):
+		return "expired"
+	default:
+		return ""
+	}
 }
 
 func (s *Service) RevokeCertificate(ctx context.Context, req *ca.RevokeCertificateRequest) (*ca.RevokeCertificateResponse, error) {

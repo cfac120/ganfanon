@@ -57,6 +57,8 @@ var sensitiveKeyExact = map[string]struct{}{
 	// 私钥 / 证书 PEM
 	"private_key": {}, "privkey": {}, "privatekey": {},
 	"key_pem": {}, "cert_pem": {},
+	// 客户数字签名值（含 base64 / hex 形态；可被重放于同一 document_hash，GC46 / CT1 / CT4）
+	"signature": {},
 	// API / S3 / SMTP 凭据
 	"api_key": {}, "apikey": {},
 	"access_key": {}, "secret_key": {},
@@ -80,6 +82,7 @@ var sensitiveKeySuffixes = []string{
 	"_pem",
 	"_credential", "_credentials",
 	"_bearer",
+	"_signature",
 }
 
 // MaskEmail 对字符串中的邮箱做脱敏：保留 local 首字符与完整域名（a***@b.com）。

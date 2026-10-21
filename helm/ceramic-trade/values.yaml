@@ -274,7 +274,7 @@ migration:
     order-svc: 0
     sourcing-svc: 0
     payment-svc: 0
-    ca-svc: 2        # 000001_create_certificates + 000002_create_ca_root
+    ca-svc: 5        # 000001_create_certificates + 000002_create_ca_root + 000003_alter_certificates_as_of + 000004_create_contracts + 000005_create_signatures
   # batch 1: 无跨服务 schema 依赖，并行迁移（权重 0，Helm 不保证执行顺序即并行语义）
   # DP3：user_db / product_db（含优惠券模板 / 实例 / 核销表）/ payment_db / ca_db（含合同与签名表）
   batch1:

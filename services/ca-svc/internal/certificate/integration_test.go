@@ -48,6 +48,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // =============================================================================
@@ -173,11 +174,18 @@ func integrationDB(t *testing.T) *sql.DB {
 	})
 
 	dsn := db.MySQLDSN("root", "test", mysqlHost, mysqlPort, dbName)
-	testDB, err := db.NewMySQL(dsn)
+
+	// 迁移专用连接：000003_alter_certificates_as_of 单文件含多条 DDL，
+	// 需 multiStatements；应用连接不开该参数，避免多语句干扰业务查询（同 user-svc 集成样板）。
+	migrateDB, err := sql.Open("mysql", dsn+"&multiStatements=true")
+	require.NoError(t, err, "connect for migrations")
+	runMigrations(t, migrateDB)
+	require.NoError(t, migrateDB.Close())
+
+	testDB, err := db.NewMySQL(context.Background(), dsn)
 	require.NoError(t, err, "connect to test database")
 	t.Cleanup(func() { testDB.Close() })
 
-	runMigrations(t, testDB)
 	return testDB
 }
 
@@ -225,6 +233,7 @@ func runMigrations(t *testing.T, database *sql.DB) {
 	migrations := []string{
 		"../../migrations/000001_create_certificates.up.sql",
 		"../../migrations/000002_create_ca_root.up.sql",
+		"../../migrations/000003_alter_certificates_as_of.up.sql",
 	}
 	for _, path := range migrations {
 		sqlBytes, err := os.ReadFile(path)
@@ -278,6 +287,8 @@ func TestIntegration_CertificateInsertAndFind(t *testing.T) {
 		Reason:         nil,
 		IssuedAt:       now,
 		RevokedAt:      nil,
+		NotBefore:      now,
+		NotAfter:       now.AddDate(1, 0, 0),
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -292,6 +303,9 @@ func TestIntegration_CertificateInsertAndFind(t *testing.T) {
 	assert.Nil(t, found.Reason, "NULL reason must be nil pointer")
 	assert.Nil(t, found.RevokedAt, "NULL revoked_at must be nil pointer")
 	assert.WithinDuration(t, now, found.IssuedAt, time.Second)
+	// 000003 后 not_before / not_after 为 NOT NULL 列，非零且逐值往返（CA7 / CA9 as-of 判据）
+	assert.WithinDuration(t, now, found.NotBefore, time.Second)
+	assert.WithinDuration(t, now.AddDate(1, 0, 0), found.NotAfter, time.Second)
 }
 
 func TestIntegration_CertificateUpdateStatus(t *testing.T) {
@@ -301,10 +315,14 @@ func TestIntegration_CertificateUpdateStatus(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Now().Truncate(time.Second)
+	// UpdatedAt 刻意取 1 小时前：000003 后 UpdateStatus 须显式写 updated_at = NOW()，
+	// 若该列未随吊销更新，下面 After 断言恒失败（与插入时刻同秒也不影响判定）。
 	record := &certpkg.CertRecord{
 		CertID: "CERT-intupd-001", UserID: "user-upd-001", Email: "upd@example.com",
 		PublicKeyPEM: "pk", CertificatePEM: "cert", SerialNumber: "sn-upd-001",
-		Status: "active", IssuedAt: now, CreatedAt: now, UpdatedAt: now,
+		Status: "active", IssuedAt: now, RevokedAt: nil,
+		NotBefore: now, NotAfter: now.AddDate(1, 0, 0),
+		CreatedAt: now, UpdatedAt: now.Add(-time.Hour),
 	}
 	require.NoError(t, store.Insert(ctx, record))
 
@@ -318,6 +336,8 @@ func TestIntegration_CertificateUpdateStatus(t *testing.T) {
 	assert.Equal(t, "key compromised", *found.Reason)
 	require.NotNil(t, found.RevokedAt)
 	assert.WithinDuration(t, time.Now(), *found.RevokedAt, 5*time.Second)
+	// updated_at 随吊销被应用侧显式刷新（GC56 ③ / 000003 去 ON UPDATE）
+	assert.True(t, found.UpdatedAt.After(record.UpdatedAt), "updated_at must be refreshed by UpdateStatus")
 
 	// 再次吊销：WHERE status='active' 不命中 → ErrStatusNotChanged
 	err = store.UpdateStatus(ctx, "CERT-intupd-001", "revoked", "duplicate")
@@ -344,14 +364,18 @@ func TestIntegration_CertificateInsert_DuplicateCertID(t *testing.T) {
 	rec := &certpkg.CertRecord{
 		CertID: "CERT-dup", UserID: "user-dup", Email: "dup@example.com",
 		PublicKeyPEM: "pk", CertificatePEM: "cert", SerialNumber: "sn-dup-1",
-		Status: "active", IssuedAt: now, CreatedAt: now, UpdatedAt: now,
+		Status: "active", IssuedAt: now,
+		NotBefore: now, NotAfter: now.AddDate(1, 0, 0),
+		CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, store.Insert(ctx, rec))
 
 	rec2 := &certpkg.CertRecord{
 		CertID: "CERT-dup", UserID: "user-dup2", Email: "dup2@example.com",
 		PublicKeyPEM: "pk2", CertificatePEM: "cert2", SerialNumber: "sn-dup-2",
-		Status: "active", IssuedAt: now, CreatedAt: now, UpdatedAt: now,
+		Status: "active", IssuedAt: now,
+		NotBefore: now, NotAfter: now.AddDate(1, 0, 0),
+		CreatedAt: now, UpdatedAt: now,
 	}
 	err := store.Insert(ctx, rec2)
 	assert.Error(t, err)
@@ -384,6 +408,9 @@ func TestIntegration_InitCA_FirstBootAndRestart(t *testing.T) {
 	assert.NotEmpty(t, rootRec.CertPEM)
 	assert.NotEmpty(t, rootRec.PrivateKeyEnc)
 	assert.NotContains(t, rootRec.PrivateKeyEnc, "PRIVATE KEY")
+	// 000003 后 created_at / updated_at 无 DEFAULT、由应用显式写入，须非零
+	assert.False(t, rootRec.CreatedAt.IsZero(), "created_at must be written explicitly")
+	assert.False(t, rootRec.UpdatedAt.IsZero(), "updated_at must be written explicitly")
 
 	caCert, err := x509.ParseCertificate(rootCert1.Raw)
 	require.NoError(t, err)
@@ -474,4 +501,75 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, verifyAfter.Valid)
 	assert.Equal(t, "certificate revoked", verifyAfter.Reason)
+}
+
+// TestIntegration_VerifySignatureAsOf 回归 CA9 as-of 判定：not_before / not_after 经
+// 真实 MySQL 列往返；显式 verify_at 跳过 Redis CRL、以 revoked_at 列判定吊销时刻；
+// 不传 verify_at 的实时判定现状不变（CRL 命中即拒）。
+func TestIntegration_VerifySignatureAsOf(t *testing.T) {
+	skipIfShort(t)
+	svc, database, _, _ := integrationService(t)
+	ctx := context.Background()
+
+	// 签发 + 签名（CA3 ④：签名覆盖 SHA256(document_hash)）
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	publicDER, err := x509.MarshalPKIXPublicKey(&privKey.PublicKey)
+	require.NoError(t, err)
+	publicPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
+
+	issueRes, err := svc.IssueCertificate(ctx, &ca.IssueCertificateRequest{
+		UserId: "user-asof-int", Email: "asof-int@example.com", PublicKeyPem: publicPEM,
+	})
+	require.NoError(t, err)
+
+	docHash := sha256.Sum256([]byte("asof-integration-doc"))
+	digest := sha256.Sum256(docHash[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, privKey, crypto.SHA256, digest[:])
+	require.NoError(t, err)
+
+	// 000003 两列经 MySQL 往返非零（CA7 / CA9 判据）
+	stored, err := certpkg.NewMySQLStore(database).FindByCertID(ctx, issueRes.CertId)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.False(t, stored.NotBefore.IsZero(), "not_before must round-trip from DB")
+	assert.False(t, stored.NotAfter.IsZero(), "not_after must round-trip from DB")
+
+	// 吊销：写 revoked_at 列 + Redis CRL
+	revokeRes, err := svc.RevokeCertificate(ctx, &ca.RevokeCertificateRequest{
+		CertId: issueRes.CertId, Reason: "as-of integration test",
+	})
+	require.NoError(t, err)
+	assert.True(t, revokeRes.Success)
+
+	// ① CRL 已含该 serial（实时判定必拒）；as-of 跳过 CRL、
+	// ② 吊销时刻晚于 verify_at → 该历史时刻仍有效
+	verifyAtBefore := time.Now().Add(-2 * time.Minute)
+	resBefore, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
+		CertId:       issueRes.CertId,
+		DocumentHash: docHash[:],
+		Signature:    sig,
+		VerifyAt:     timestamppb.New(verifyAtBefore),
+	})
+	require.NoError(t, err)
+	assert.True(t, resBefore.Valid)
+
+	// 吊销时刻早于 verify_at → 该历史时刻已吊销
+	verifyAtAfter := time.Now().Add(2 * time.Minute)
+	resAfter, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
+		CertId:       issueRes.CertId,
+		DocumentHash: docHash[:],
+		Signature:    sig,
+		VerifyAt:     timestamppb.New(verifyAtAfter),
+	})
+	require.NoError(t, err)
+	assert.False(t, resAfter.Valid)
+	assert.Equal(t, "certificate revoked", resAfter.Reason)
+
+	// 实时判定（不传 verify_at）仍拒——CA3 现状不变回归
+	resRealTime, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
+		CertId: issueRes.CertId, DocumentHash: docHash[:], Signature: sig,
+	})
+	require.NoError(t, err)
+	assert.False(t, resRealTime.Valid)
 }

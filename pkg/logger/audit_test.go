@@ -277,6 +277,7 @@ func TestAudit_DenyListNoFalsePositives(t *testing.T) {
 		zap.String("operator_id", "admin-1"),
 		zap.String("sales_id", "S-1"),
 		zap.String("cert_serial", "01:23:45"),
+		zap.String("signature_id", "sig-uuid-123"), // 标识符（同 token_id 先例），不得被 signature 精确键误伤
 	)
 	_ = l.Sync()
 
@@ -295,6 +296,7 @@ func TestAudit_DenyListNoFalsePositives(t *testing.T) {
 	assert.Equal(t, "admin-1", row["operator_id"])
 	assert.Equal(t, "S-1", row["sales_id"])
 	assert.Equal(t, "01:23:45", row["cert_serial"], "cert_serial 不在 deny-list，不得误伤")
+	assert.Equal(t, "sig-uuid-123", row["signature_id"], "signature_id 是标识符不得被 signature 精确键误伤")
 }
 
 // TestAudit_RedactsSensitiveKeys verifies deny-list 兜底：调用方误传 password / token /
@@ -320,6 +322,8 @@ func TestAudit_RedactsSensitiveKeys(t *testing.T) {
 		zap.String("client_secret", "sec-abc"),
 		zap.String("api_key", "ak-xxx"),
 		zap.String("private_key", "-----BEGIN RSA-----"),
+		zap.String("signature", "MEUCIQDfoo+base64signature"),  // 精确匹配（GC46 / CT1 / CT4）
+		zap.String("client_signature", "MEUCIQDbar"),           // _signature 后缀匹配
 		zap.String("aws_secret_key", "aws-xxx"),
 		zap.String("smtp_password", "smtp-xxx"),
 		zap.String("authorization", "Bearer eyJhbGciOi"), // JWT 载体，最常见误传
@@ -339,7 +343,8 @@ func TestAudit_RedactsSensitiveKeys(t *testing.T) {
 
 	for _, k := range []string{
 		"password", "user_password", "ACCESS_TOKEN", "otp_code",
-		"client_secret", "api_key", "private_key", "aws_secret_key", "smtp_password",
+		"client_secret", "api_key", "private_key", "signature", "client_signature",
+		"aws_secret_key", "smtp_password",
 		"authorization", "cookie", "set_cookie", "x_api_key",
 		"user_otp_code", "email_verification_code",
 	} {

@@ -12,6 +12,7 @@ lint:
     - STANDARD
   except:
     - PACKAGE_DIRECTORY_MATCH
+    - ENUM_ZERO_VALUE_SUFFIX  # P1 登记例外：QualityStandard 零值按 P3 为 QUALITY_STANDARD_NONE=0（合法等级值、非「未设置」）
 breaking:
   use:
     - FILE

@@ -30,8 +30,17 @@ proto-docs:
 	cd proto && buf generate --template buf.gen.docs.yaml
 	@echo "gRPC docs generated to docs/grpc"
 
-lint: ## 运行 lint
-	golangci-lint run ./...
+lint: ## 运行 lint（各服务在自身模块上下文执行——根目录 ./... 在 go.work 布局下仅 golangci-lint v2 支持）
+	@set -e; \
+	for svc in services/*/; do \
+		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
+			echo "Skipping $$svc (no Go code yet)"; continue; \
+		fi; \
+		echo "Linting $$svc..."; \
+		(cd $$svc && golangci-lint run ./...) || exit 1; \
+	done
+	@echo "Linting pkg/..."
+	cd pkg && golangci-lint run ./...
 
 test: ## 运行所有测试（各服务在自身模块上下文执行；无 Go 代码的服务自动跳过）
 	@set -e; \
@@ -54,7 +63,7 @@ build: ## 构建所有服务（本地 Go 编译；cmd/ 尚无 Go 代码的服务
 			echo "Skipping $$svc (no Go code in cmd/ yet)"; continue; \
 		fi; \
 		echo "Building $$svc..."; \
-		(cd $$svc && go build ./cmd/...) || exit 1; \
+		(cd $$svc && go build -o /dev/null ./cmd/...) || exit 1; \
 	done
 
 clean: ## 清理构建产物

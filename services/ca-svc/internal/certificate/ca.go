@@ -65,6 +65,7 @@ func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certifica
 		CertPEM:       string(certPEM),
 		PrivateKeyEnc: encryptedB64,
 		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 	inserted, err := store.InsertRootCAIgnore(ctx, r)
 	if err != nil {

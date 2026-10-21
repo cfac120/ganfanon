@@ -7,7 +7,7 @@
 // 设计原则：
 //   1. 仅定义真正跨服务复用的消息——服务专属类型在各服务 proto 中定义
 //   2. proto3 语法，标量字段默认值为零值（语义上等价于"未设置"）
-//   3. 金额使用 string 类型保证精度（配合 Go 侧 shopspring/decimal）
+//   3. 金额使用 string 类型保证精度（配合 Go 侧 math/big——全仓无 decimal 类第三方库，CT2）
 //   4. 不定义 Error 消息——gRPC 错误通过 grpc/status 标准机制传递
 //   5. 不定义 SortOrder/SortField——各服务排序需求不同，在各自 proto 中定义
 //   6. 不定义 Address——订单 / 合同地址一律为单行字符串快照
@@ -66,8 +66,8 @@ message Pagination {
 // ---------------------------------------------------------------------------
 //
 // 使用 string 而非 double/float 存储金额，避免 IEEE 754 浮点误差。
-// 配合 Go 侧 shopspring/decimal 库使用，proto 序列化/反序列化时做
-// string ↔ decimal 转换。
+// 配合 Go 侧标准库 math/big 做精确十进制运算与 half-up 到分（全仓无 decimal
+// 类第三方库，CT2 / 本文件头注同口径）；wire 形态即十进制字符串本身，无中间转换。
 //
 // 选择 string 而非 int64 "分" 的理由：
 //   与 GC26 的 DECIMAL(12,2) 口径直接对齐，wire 上不存在任何「分」中间形态，
@@ -98,6 +98,27 @@ message Money {
   // 6 个服务包 import），须同步 GC26 / PAY18 与 DB 列口径。
   // 命名口径：GC26 唯一命名 currency_code，禁止 currency 别名
   string currency_code = 2 [(buf.validate.field).string = {in: ["USD"]}];
+}
+
+// ---------------------------------------------------------------------------
+// QualityStandard — 质量等级共享枚举（数值↔名称映射的唯一源，P3，2026-10-17 登记）
+// ---------------------------------------------------------------------------
+//
+// 六值号与 U9 的 0–5 数值字段逐一对应（0 NONE / 1 SGS / 2 ISO9001 / 3 CE / 4 FDA /
+// 5 LFGB），供各服务渲染与取名（如 ca-svc 合同模块渲染合同条款中的质量等级名，CT2——
+// 不得在 internal/contract 自建词汇表形成第三副本）。
+// 分工（P3）：值域与可比较语义权威 = U9；系数表唯一定义处 = PR23；本枚举不重复二者。
+// 各服务现有 quality_standard 数值字段（uint32 / int32 / TINYINT）不因本枚举改类型
+// （改类型即 wire 级 breaking）；值名一经登记不得改写（对外契约，同 E10 精神）。
+// 零值名 = QUALITY_STANDARD_NONE（0 = NONE 是 U9 的合法质量等级值、非「未设置」），
+// 与 buf STANDARD 的 ENUM_ZERO_VALUE_SUFFIX 冲突——该规则已在 proto/buf.yaml 登记例外（P1）。
+enum QualityStandard {
+  QUALITY_STANDARD_NONE = 0;     // 0 = NONE（U9；合法质量等级值，非「未设置」）
+  QUALITY_STANDARD_SGS = 1;      // 1 = SGS
+  QUALITY_STANDARD_ISO9001 = 2;  // 2 = ISO9001
+  QUALITY_STANDARD_CE = 3;       // 3 = CE
+  QUALITY_STANDARD_FDA = 4;      // 4 = FDA
+  QUALITY_STANDARD_LFGB = 5;     // 5 = LFGB
 }
 
 // ---------------------------------------------------------------------------

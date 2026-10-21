@@ -36,6 +36,8 @@ type CertRecord struct {
 	Reason         *string    `db:"reason"`
 	IssuedAt       time.Time  `db:"issued_at"`
 	RevokedAt      *time.Time `db:"revoked_at"`
+	NotBefore      time.Time  `db:"not_before"`
+	NotAfter       time.Time  `db:"not_after"`
 	CreatedAt      time.Time  `db:"created_at"`
 	UpdatedAt      time.Time  `db:"updated_at"`
 }
@@ -116,9 +118,10 @@ func (s *mysqlStore) UpdateStatus(ctx context.Context, certID string, status str
 	}
 
 	// NULLIF(?, '') 将空字符串 reason 转为 NULL
+	// updated_at = NOW()：000003 去 DEFAULT / ON UPDATE 后由应用侧显式更新（GC56 ③）
 	result, err := s.db.ExecContext(ctx,
 		`UPDATE certificates
-		 SET status = ?, revoked_at = NOW(), reason = NULLIF(?, '')
+		 SET status = ?, revoked_at = NOW(), reason = NULLIF(?, ''), updated_at = NOW()
 		 WHERE cert_id = ? AND status = 'active'`,
 		status, reason, certID,
 	)
@@ -163,10 +166,11 @@ func (s *mysqlStore) InsertRootCAIgnore(ctx context.Context, r *RootCARecord) (b
 		return false, fmt.Errorf("store: InsertRootCAIgnore: record is nil")
 	}
 
+	// created_at / updated_at 显式写入：000003 去掉列 DEFAULT 后 strict mode 下依赖默认值必失败
 	result, err := s.db.ExecContext(ctx,
-		`INSERT IGNORE INTO ca_root (id, cert_pem, private_key_enc)
-		 VALUES (?, ?, ?)`,
-		r.ID, r.CertPEM, r.PrivateKeyEnc,
+		`INSERT IGNORE INTO ca_root (id, cert_pem, private_key_enc, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		r.ID, r.CertPEM, r.PrivateKeyEnc, r.CreatedAt, r.UpdatedAt,
 	)
 	if err != nil {
 		return false, fmt.Errorf("store: insert root ca ignore: %w", err)

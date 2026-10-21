@@ -418,7 +418,7 @@ jobs:
             [ -n "$v" ] && [ "$v" -ge "$2" ]
           }
           check user_db 5
-          check ca_db 2
+          check ca_db 5
 
       - name: Run integration tests (services)
         run: |

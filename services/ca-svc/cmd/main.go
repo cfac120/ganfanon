@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/cfac120/ganfanon/pkg/otelx"
 	"github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
+	"github.com/cfac120/ganfanon/services/ca-svc/internal/contract"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.uber.org/zap"
@@ -121,7 +123,23 @@ func main() {
 		),
 	)
 
-	ca.RegisterCertificateServiceServer(server, certificate.NewService(store, cache, rootCert, rootKey))
+	certSvc := certificate.NewService(store, cache, rootCert, rootKey)
+	ca.RegisterCertificateServiceServer(server, certSvc)
+
+	// 合同模块与证书模块同 server 同拦截器链（§4.5 抬头）；零新 env / 零新指标 / 零 Kafka（CT9）。
+	// 五参：合同 Store（新实例、同 *sql.DB）；证书 Store 作 CertFinder、*certificate.Service 作
+	// SignatureVerifier（进程内本地调用，验签自动落 verify_cert 审计与指标，CT7）；
+	// svcCfg.MasterKey 作 CT4 ③ 的 IP 摘要 HKDF 密钥源；withTx = pkg/db.WithTx 闭包
+	// （签章状态迁移与签名插入同事务，CT3——PL100 事务注入，对齐 user-svc service 层惯例）。
+	ca.RegisterContractServiceServer(server, contract.NewService(
+		contract.NewMySQLStore(database),
+		store,
+		certSvc,
+		svcCfg.MasterKey,
+		func(ctx context.Context, fn func(*sql.Tx) error) error {
+			return db.WithTx(ctx, database, fn)
+		},
+	))
 
 	// gRPC Health Checking Protocol — K8s gRPC 健康探针（liveness + readiness 共用）。
 	// 仅 MySQL 为硬依赖：CA5 允许 Redis 故障时降级为纯 MySQL status 检查继续服务，
