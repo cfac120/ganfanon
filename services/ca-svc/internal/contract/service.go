@@ -201,10 +201,9 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 		return nil, ErrContractNotFound
 	}
 
-	// 审计 user_id = 合同行 customer_id（CT7 语义：签章者即合同客户——CT3 ④ 归属校验
-	// 强制 cert.user_id == contract.customer_id；SubmitSignatureRequest 无 customer_id
-	// 字段，本行是唯一可达取值源。CT7 现措辞「请求内 customer_id」引用 CT3 不成立，
-	// 待人工回写需求文档）。
+	// 审计 user_id = 合同行 customer_id（CT7 2026-10-21 修订口径：签章者即合同客户——
+	// CT3 ④ 归属校验强制 cert.user_id == contract.customer_id；SubmitSignatureRequest 无
+	// customer_id 字段，本行是唯一可达取值源）。
 	auditUser := record.CustomerID
 
 	contentHash := sha256Hex([]byte(record.Content))
