@@ -4,6 +4,9 @@
 *.swp
 *.swo
 
+# CodeBuddy 本地数据（项目记忆 / 规则 / 提示词），不入版本控制
+.codebuddy/
+
 # Go
 *.exe
 *.test

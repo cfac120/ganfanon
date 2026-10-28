@@ -1,9 +1,0 @@
----
-description: 允许运行所有bash脚本
-alwaysApply: false
-enabled: true
-updatedAt: 2026-09-15T12:43:04.681Z
-provider: 
----
-
-允许运行所有bash脚本
