@@ -5,6 +5,7 @@ package integration_test
 
 import (
 	"database/sql"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"testing"
 	"time"
 
@@ -38,6 +39,32 @@ func TestIntegration_SchemaStructAlignment(t *testing.T) {
 	})
 }
 
+// TestIntegration_SupplierSnapshotRunUnique 每日唯一执行记录：首次插入成功，
+// 同日再次插入返回 false（U22 至多一次），且 up/down 迁移包含该表。
+func TestIntegration_SupplierSnapshotRunUnique(t *testing.T) {
+	skipIfShort(t)
+	database := integrationDB(t)
+	st := store.NewMySQLStore(database)
+	ctx := t.Context()
+	const day = "2099-12-31"
+	_, _ = database.ExecContext(ctx, "DELETE FROM supplier_snapshot_runs WHERE run_date = ?", day)
+	t.Cleanup(func() { _, _ = database.ExecContext(ctx, "DELETE FROM supplier_snapshot_runs WHERE run_date = ?", day) })
+
+	var first, second bool
+	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
+		var err error
+		first, err = st.MarkSupplierSnapshotRunTx(ctx, tx, day, time.Now())
+		return err
+	}))
+	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
+		var err error
+		second, err = st.MarkSupplierSnapshotRunTx(ctx, tx, day, time.Now())
+		return err
+	}))
+	assert.True(t, first)
+	assert.False(t, second)
+}
+
 // =============================================================================
 // users 表 CRUD — NULL 扫描 / DB 默认值 / 唯一键 1062 映射
 // =============================================================================
@@ -48,7 +75,7 @@ func TestIntegration_UserCreateAndGetRoundtrip(t *testing.T) {
 	st := store.NewMySQLStore(database)
 	ctx := t.Context()
 
-	u := baseUser(model.RoleCustomer, "roundtrip@example.com")
+	u := baseUser(jwtx.RoleCustomer, "roundtrip@example.com")
 	u.ID = mustUUID(t)
 	u.PasswordHash = "$2a$10$hashhashhash"
 	seedUser(t, database, st, u)
@@ -58,9 +85,9 @@ func TestIntegration_UserCreateAndGetRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, u.ID, got.ID)
 	assert.Equal(t, "Test customer", got.Name)
-	assert.Equal(t, int8(1), got.RegionID)
+	assert.Equal(t, int16(1), got.RegionID)
 	assert.Equal(t, "CN", got.Country)
-	assert.Equal(t, model.RoleCustomer, got.Role)
+	assert.Equal(t, jwtx.RoleCustomer, got.Role)
 	assert.Equal(t, model.UserStatusActive, got.Status)
 	assert.Nil(t, got.SalesID, "NULL sales_id must scan to nil")
 	assert.Nil(t, got.EmployeeNo, "NULL employee_no must scan to nil")
@@ -87,13 +114,13 @@ func TestIntegration_DuplicateEmail_MapsSentinel(t *testing.T) {
 	database := integrationDB(t)
 	st := store.NewMySQLStore(database)
 
-	u1 := baseUser(model.RoleCustomer, "dup@example.com")
+	u1 := baseUser(jwtx.RoleCustomer, "dup@example.com")
 	u1.ID = mustUUID(t)
 	u1.PasswordHash = "h1"
 	seedUser(t, database, st, u1)
 
 	// 大小写不同的邮箱经 NormalizeEmail 同值，撞 uk_email → 1062 映射哨兵
-	u2 := baseUser(model.RoleCustomer, model.NormalizeEmail("DUP@Example.com"))
+	u2 := baseUser(jwtx.RoleCustomer, model.NormalizeEmail("DUP@Example.com"))
 	u2.ID = mustUUID(t)
 	u2.PasswordHash = "h2"
 	err := db.WithTx(t.Context(), database, func(tx *sql.Tx) error {
@@ -109,13 +136,17 @@ func TestIntegration_GetUserByCertID(t *testing.T) {
 	st := store.NewMySQLStore(database)
 	ctx := t.Context()
 
-	u := baseUser(model.RoleSupplier, "certuser@example.com")
+	u := baseUser(jwtx.RoleSupplier, "certuser@example.com")
 	u.ID = mustUUID(t)
 	u.PasswordHash = "h"
+	oldCert, oldStatus, oldIssuedAt := "CERT-old", "active", time.Now().Add(-time.Hour)
+	u.CertID, u.CertStatus, u.CertIssuedAt = &oldCert, &oldStatus, &oldIssuedAt
 	seedUser(t, database, st, u)
 
 	issuedAt := time.Now().Truncate(time.Second)
-	require.NoError(t, st.UpdateCertFields(ctx, u.ID, "CERT-int-001", "active", &issuedAt))
+	updated, err := st.SetCertFields(ctx, u.ID, oldCert, "CERT-int-001", "active", &issuedAt, time.Now())
+	require.NoError(t, err)
+	assert.True(t, updated)
 
 	got, err := st.GetUserByCertID(ctx, "CERT-int-001")
 	require.NoError(t, err)
@@ -135,7 +166,7 @@ func TestIntegration_UpdateStatusTx_CAS(t *testing.T) {
 	st := store.NewMySQLStore(database)
 	ctx := t.Context()
 
-	u := baseUser(model.RoleCustomer, "cas@example.com")
+	u := baseUser(jwtx.RoleCustomer, "cas@example.com")
 	u.ID = mustUUID(t)
 	u.PasswordHash = "h"
 	seedUser(t, database, st, u)
@@ -144,7 +175,7 @@ func TestIntegration_UpdateStatusTx_CAS(t *testing.T) {
 	var ok bool
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
 		var err error
-		ok, err = st.UpdateStatusTx(ctx, tx, u.ID, model.UserStatusActive, model.UserStatusDisabled)
+		ok, err = st.UpdateStatusTx(ctx, tx, u.ID, model.UserStatusActive, model.UserStatusDisabled, time.Now())
 		return err
 	}))
 	assert.True(t, ok)
@@ -157,7 +188,7 @@ func TestIntegration_UpdateStatusTx_CAS(t *testing.T) {
 	// 重复同向变更：fromStatus=active 已不命中 → CAS 失败（幂等闸门）
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
 		var err error
-		ok, err = st.UpdateStatusTx(ctx, tx, u.ID, model.UserStatusActive, model.UserStatusDisabled)
+		ok, err = st.UpdateStatusTx(ctx, tx, u.ID, model.UserStatusActive, model.UserStatusDisabled, time.Now())
 		return err
 	}))
 	assert.False(t, ok)
@@ -174,7 +205,7 @@ func TestIntegration_ListCustomers_SearchFilterPaging(t *testing.T) {
 	ctx := t.Context()
 
 	salesID := mustUUID(t)
-	sales := baseUser(model.RoleSales, "sales@example.com")
+	sales := baseUser(jwtx.RoleSales, "sales@example.com")
 	sales.ID = salesID
 	sales.PasswordHash = "h"
 	seedUser(t, database, st, sales)
@@ -188,7 +219,7 @@ func TestIntegration_ListCustomers_SearchFilterPaging(t *testing.T) {
 		{"dave@corp.com", "Dave Chen", &salesID},
 		{"carol@other.com", "Carol Wang", nil},
 	} {
-		u := baseUser(model.RoleCustomer, spec.email)
+		u := baseUser(jwtx.RoleCustomer, spec.email)
 		u.ID = mustUUID(t)
 		u.Name = spec.name
 		u.PasswordHash = "h"
@@ -197,7 +228,7 @@ func TestIntegration_ListCustomers_SearchFilterPaging(t *testing.T) {
 		seedUser(t, database, st, u)
 	}
 	// 干扰行：员工角色不得出现在客户列表
-	staff := baseUser(model.RoleAdmin, "admin@corp.com")
+	staff := baseUser(jwtx.RoleAdmin, "admin@corp.com")
 	staff.ID = mustUUID(t)
 	staff.PasswordHash = "h"
 	seedUser(t, database, st, staff)
@@ -236,20 +267,58 @@ func TestIntegration_ListCustomers_SearchFilterPaging(t *testing.T) {
 	assert.NotEqual(t, page1[1].ID, page2[0].ID)
 }
 
+// TestIntegration_ListCustomers_EqualTimestampsStablePaging 相同 created_at 时
+// 必须由 id 兜底排序，跨页无重复/遗漏且重复查询顺序稳定。
+func TestIntegration_ListCustomers_EqualTimestampsStablePaging(t *testing.T) {
+	skipIfShort(t)
+	database := integrationDB(t)
+	st := store.NewMySQLStore(database)
+	ctx := t.Context()
+	createdAt := time.Now().Add(-time.Hour)
+
+	for range 5 {
+		u := baseUser(jwtx.RoleCustomer, mustUUID(t)+"@example.com")
+		u.ID = mustUUID(t)
+		u.PasswordHash = "h"
+		u.CreatedAt = createdAt
+		seedUser(t, database, st, u)
+	}
+
+	collect := func() []string {
+		var ids []string
+		for page := 1; page <= 3; page++ {
+			rows, _, err := st.ListCustomers(ctx, store.CustomerQuery{Page: page, PageSize: 2})
+			require.NoError(t, err)
+			for _, row := range rows {
+				ids = append(ids, row.ID)
+			}
+		}
+		return ids
+	}
+	first, second := collect(), collect()
+	require.Len(t, first, 5)
+	assert.Equal(t, first, second, "相同时间戳的排序必须稳定")
+	seen := make(map[string]struct{}, len(first))
+	for _, id := range first {
+		seen[id] = struct{}{}
+	}
+	assert.Len(t, seen, 5, "跨页不得重复或遗漏")
+}
+
 func TestIntegration_ListStaff_RoleFilter(t *testing.T) {
 	skipIfShort(t)
 	database := integrationDB(t)
 	st := store.NewMySQLStore(database)
 	ctx := t.Context()
 
-	for _, role := range []string{model.RoleSales, model.RoleSales, model.RoleAdmin} {
+	for _, role := range []string{jwtx.RoleSales, jwtx.RoleSales, jwtx.RoleAdmin} {
 		u := baseUser(role, mustUUID(t)+"@staff.com")
 		u.ID = mustUUID(t)
 		u.PasswordHash = "h"
 		seedUser(t, database, st, u)
 	}
 	// 干扰行：客户不属于员工列表
-	cust := baseUser(model.RoleCustomer, "cust@staff.com")
+	cust := baseUser(jwtx.RoleCustomer, "cust@staff.com")
 	cust.ID = mustUUID(t)
 	cust.PasswordHash = "h"
 	seedUser(t, database, st, cust)
@@ -261,12 +330,12 @@ func TestIntegration_ListStaff_RoleFilter(t *testing.T) {
 	assert.Equal(t, int64(3), total)
 
 	// role=sales 精确过滤
-	sales, total, err := st.ListStaff(ctx, store.StaffQuery{Role: model.RoleSales, Page: 1, PageSize: 10})
+	sales, total, err := st.ListStaff(ctx, store.StaffQuery{Role: jwtx.RoleSales, Page: 1, PageSize: 10})
 	require.NoError(t, err)
 	assert.Len(t, sales, 2)
 	assert.Equal(t, int64(2), total)
 	for _, u := range sales {
-		assert.Equal(t, model.RoleSales, u.Role)
+		assert.Equal(t, jwtx.RoleSales, u.Role)
 	}
 }
 
@@ -277,7 +346,7 @@ func TestIntegration_ListSuppliers_StatusAndTagFilter(t *testing.T) {
 	ctx := t.Context()
 
 	mkSupplier := func(email, status string) string {
-		u := baseUser(model.RoleSupplier, email)
+		u := baseUser(jwtx.RoleSupplier, email)
 		u.ID = mustUUID(t)
 		u.Status = status
 		u.PasswordHash = "h"
@@ -291,9 +360,7 @@ func TestIntegration_ListSuppliers_StatusAndTagFilter(t *testing.T) {
 	// 给前两家供应商打 bone-china 标签
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
 		for _, sid := range []string{activeID, pendingID} {
-			if _, err := st.UpsertSupplierTagTx(ctx, tx, &model.SupplierTag{
-				ID: mustUUID(t), SupplierID: sid, Category: "bone-china", QualityStandard: 2,
-			}); err != nil {
+			if err := st.UpsertSupplierTagTx(ctx, tx, sid, "bone-china", 2, time.Now()); err != nil {
 				return err
 			}
 		}
@@ -336,12 +403,12 @@ func TestIntegration_GetUserIDsByRoles_ActiveOnly(t *testing.T) {
 		u.PasswordHash = "h"
 		seedUser(t, database, st, u)
 	}
-	mk(model.RoleAdmin, model.UserStatusActive)
-	mk(model.RoleAdmin, model.UserStatusDisabled) // 禁用管理员不得入选
-	mk(model.RoleSeniorAdmin, model.UserStatusActive)
-	mk(model.RoleCustomer, model.UserStatusActive) // 角色不符不得入选
+	mk(jwtx.RoleAdmin, model.UserStatusActive)
+	mk(jwtx.RoleAdmin, model.UserStatusDisabled) // 禁用管理员不得入选
+	mk(jwtx.RoleSeniorAdmin, model.UserStatusActive)
+	mk(jwtx.RoleCustomer, model.UserStatusActive) // 角色不符不得入选
 
-	roles := []string{model.RoleAdmin, model.RoleSeniorAdmin}
+	roles := []string{jwtx.RoleAdmin, jwtx.RoleSeniorAdmin}
 
 	active, err := st.GetUserIDsByRoles(ctx, roles, true)
 	require.NoError(t, err)
@@ -364,33 +431,19 @@ func TestIntegration_SupplierTags_UpsertGetDelete(t *testing.T) {
 
 	supplierID := mustUUID(t)
 
-	// INSERT 分支：首次写入 created=true
-	var created bool
+	// 单条 INSERT ... ON DUPLICATE KEY UPDATE 原子 upsert（自然键 PK，U9）
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
-		var err error
-		created, err = st.UpsertSupplierTagTx(ctx, tx, &model.SupplierTag{
-			ID: mustUUID(t), SupplierID: supplierID, Category: "porcelain", QualityStandard: 1,
-		})
-		return err
+		return st.UpsertSupplierTagTx(ctx, tx, supplierID, "porcelain", 1, time.Now())
 	}))
-	assert.True(t, created)
 
-	// UPDATE 分支：同自然键再写 created=false，quality_standard 覆盖
+	// 同自然键再写：quality_standard 覆盖为 4
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
-		var err error
-		created, err = st.UpsertSupplierTagTx(ctx, tx, &model.SupplierTag{
-			ID: mustUUID(t), SupplierID: supplierID, Category: "porcelain", QualityStandard: 4,
-		})
-		return err
+		return st.UpsertSupplierTagTx(ctx, tx, supplierID, "porcelain", 4, time.Now())
 	}))
-	assert.False(t, created)
 
-	// 零值 quality_standard 由列 DEFAULT 0 兜底（InsertRow 零值跳过与 DDL 联动）
+	// NONE=0 是合法质量等级值（自然键表直接落列，无零值跳过语义）
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
-		_, err := st.UpsertSupplierTagTx(ctx, tx, &model.SupplierTag{
-			ID: mustUUID(t), SupplierID: supplierID, Category: "glass",
-		})
-		return err
+		return st.UpsertSupplierTagTx(ctx, tx, supplierID, "glass", 0, time.Now())
 	}))
 
 	tags, err := st.GetSupplierTags(ctx, supplierID)
@@ -401,9 +454,17 @@ func TestIntegration_SupplierTags_UpsertGetDelete(t *testing.T) {
 	assert.Equal(t, "porcelain", tags[1].Category)
 	assert.Equal(t, 4, tags[1].QualityStandard, "upsert 覆盖旧等级")
 
-	// 删除后查询不再返回
+	// 删除后查询不再返回；affected>0 → deleted=true
 	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
-		return st.DeleteSupplierTagTx(ctx, tx, supplierID, "porcelain")
+		deleted, err := st.DeleteSupplierTagTx(ctx, tx, supplierID, "porcelain")
+		require.True(t, deleted)
+		return err
+	}))
+	// 幂等：重复删除 affected=0 → false
+	require.NoError(t, db.WithTx(ctx, database, func(tx *sql.Tx) error {
+		deleted, err := st.DeleteSupplierTagTx(ctx, tx, supplierID, "porcelain")
+		require.False(t, deleted, "重复删除幂等")
+		return err
 	}))
 	tags, err = st.GetSupplierTags(ctx, supplierID)
 	require.NoError(t, err)

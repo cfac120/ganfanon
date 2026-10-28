@@ -54,6 +54,10 @@ type fakeContractStore struct {
 	voidDisappear bool // VoidContract 删除行并返 ErrStatusNotChanged（并发删除竞态）
 	findSigErr    error
 
+	// createDuplicateWinner 非空时 CreateContract 预置该胜者行后返 ErrDuplicateKey
+	//（真实 1062 竞态：首查与插入之间的并发窗口内胜者已落库——TestRender_Concurrent* 系列）
+	createDuplicateWinner *ContractRecord
+
 	// MarkSignedTx 模拟并发窗口（预检查读到 generated、CAS 时状态已变——测试 ⑪ 等竞态形态）：
 	voidOnMarkSigned    bool  // 翻为 voided + ErrStatusNotChanged（并发作废）
 	markSignedToSigned  bool  // 翻为 signed + 预置签名行 + ErrStatusNotChanged（并发签章）
@@ -73,6 +77,14 @@ func (f *fakeContractStore) CreateContract(_ context.Context, r *ContractRecord)
 	if f.createErr != nil {
 		return f.createErr
 	}
+	if f.createDuplicateWinner != nil {
+		// 模拟真实 1062 竞态：胜者的合同行已落库，本请求 INSERT 命中唯一索引
+		if f.contracts == nil {
+			f.contracts = make(map[string]*ContractRecord)
+		}
+		f.contracts[r.OrderID] = f.createDuplicateWinner
+		return fmt.Errorf("%w: %v", ErrDuplicateKey, ErrDuplicateKey)
+	}
 	if f.contracts == nil {
 		f.contracts = make(map[string]*ContractRecord)
 	}
@@ -87,6 +99,32 @@ func (f *fakeContractStore) FindContractByOrderID(_ context.Context, orderID str
 	return f.contracts[orderID], nil
 }
 
+// FindContractMetaByOrderID 与真实 store 同语义（只读投影、不取 content）：fake 把全行折成投影。
+func (f *fakeContractStore) FindContractMetaByOrderID(_ context.Context, orderID string) (*ContractMeta, error) {
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
+	return metaOf(f.contracts[orderID]), nil
+}
+
+// metaOf 构造 ContractRecord 的只读投影（nil 入参返回 nil，对齐 store 的 (nil, nil) 语义）。
+func metaOf(c *ContractRecord) *ContractMeta {
+	if c == nil {
+		return nil
+	}
+	return &ContractMeta{
+		ID:           c.ID,
+		OrderID:      c.OrderID,
+		CustomerID:   c.CustomerID,
+		Status:       c.Status,
+		DocumentHash: c.DocumentHash,
+		CreatedAt:    c.CreatedAt,
+		SignedAt:     c.SignedAt,
+		VoidedAt:     c.VoidedAt,
+		UpdatedAt:    c.UpdatedAt,
+	}
+}
+
 func (f *fakeContractStore) VoidContract(_ context.Context, orderID string, voidedAt time.Time) error {
 	f.voidCalls++
 	if f.voidErr != nil {
@@ -98,10 +136,10 @@ func (f *fakeContractStore) VoidContract(_ context.Context, orderID string, void
 		return ErrStatusNotChanged
 	}
 	c := f.contracts[orderID]
-	if c == nil || c.Status == StatusVoided {
+	if c == nil || c.Status == statusVoided {
 		return ErrStatusNotChanged
 	}
-	c.Status = StatusVoided
+	c.Status = statusVoided
 	c.VoidedAt = &voidedAt
 	return nil
 }
@@ -129,12 +167,12 @@ func (f *fakeContractStore) MarkSignedTx(_ context.Context, _ *sql.Tx, orderID s
 	switch {
 	case f.voidOnMarkSigned:
 		if c := f.contracts[orderID]; c != nil {
-			c.Status = StatusVoided
+			c.Status = statusVoided
 		}
 		return ErrStatusNotChanged
 	case f.markSignedToSigned:
 		if c := f.contracts[orderID]; c != nil {
-			c.Status = StatusSigned
+			c.Status = statusSigned
 		}
 		if f.signatures == nil {
 			f.signatures = make(map[string]*SignatureRecord)
@@ -146,10 +184,10 @@ func (f *fakeContractStore) MarkSignedTx(_ context.Context, _ *sql.Tx, orderID s
 		return ErrStatusNotChanged
 	}
 	c := f.contracts[orderID]
-	if c == nil || c.Status != StatusGenerated {
+	if c == nil || c.Status != statusGenerated {
 		return ErrStatusNotChanged
 	}
-	c.Status = StatusSigned
+	c.Status = statusSigned
 	c.SignedAt = &signedAt
 	return nil
 }
@@ -304,7 +342,7 @@ func presetContract(store *fakeContractStore, orderID, customerID string) *Contr
 		ID:           "contract-" + orderID,
 		OrderID:      orderID,
 		CustomerID:   customerID,
-		Status:       StatusGenerated,
+		Status:       statusGenerated,
 		Content:      "canonical-content-" + orderID,
 		DocumentHash: sha256Hex([]byte("canonical-content-" + orderID)),
 		CreatedAt:    time.Now(),
@@ -352,7 +390,7 @@ func TestRender_Success(t *testing.T) {
 	// 落库行 generated（CT2）
 	c := store.contracts["order-1"]
 	require.NotNil(t, c)
-	assert.Equal(t, StatusGenerated, c.Status)
+	assert.Equal(t, statusGenerated, c.Status)
 	assert.Equal(t, res.DocumentHash, c.DocumentHash)
 	assert.Equal(t, res.HtmlContent, c.Content)
 	// 审计四元组（CT7）：contract_render / success / contract:{id} / user_id=customer_id
@@ -383,7 +421,7 @@ func TestRender_VoidedHit(t *testing.T) {
 	recorded := testutil.ObserverLogger(t)
 	store := &fakeContractStore{}
 	preset := presetContract(store, "order-voided", "cust-v")
-	preset.Status = StatusVoided
+	preset.Status = statusVoided
 	svc := testService(store, nil, nil)
 
 	res, err := svc.ContractRender(context.Background(), renderReq("order-voided", "cust-v", []string{"1.00"}, "1.00"))
@@ -418,10 +456,9 @@ func TestRender_ContentTooLarge(t *testing.T) {
 	store := &fakeContractStore{}
 	svc := testService(store, nil, nil)
 
-	// 注入 4 字节闸门覆盖 2MB 分支（包级变量，测试后还原）
-	prev := maxContractContentBytes
-	maxContractContentBytes = 4
-	t.Cleanup(func() { maxContractContentBytes = prev })
+	// 阀值注入到实例字段（登记值 2MB 不变）：覆盖超限分支而不动包级状态，
+	// 也不会因后续用例并行而互相干扰。
+	svc.maxContentBytes = 4
 
 	res, err := svc.ContractRender(context.Background(), renderReq("order-big", "cust-b", []string{"1.00"}, "1.00"))
 	require.Error(t, err)
@@ -446,6 +483,77 @@ func TestRender_StoreError(t *testing.T) {
 
 	a := requireAudit(t, collectAudits(recorded), "contract_render", "failed")
 	assert.Equal(t, "order:order-err", a.resource)
+}
+
+// =============================================================================
+// ContractRender 并发首渲竞态（CT2 幂等的 1062 数据库层判据）
+// =============================================================================
+
+// TestRender_ConcurrentDuplicateKeyIdempotent 两并发首渲的败者（uk_contracts_order_id 1062）
+// 回读胜者行按幂等命中返回：不报 Unavailable、不落审计（CT2「命中既有合同行直接返回既有值」）。
+func TestRender_ConcurrentDuplicateKeyIdempotent(t *testing.T) {
+	recorded := testutil.ObserverLogger(t)
+	store := &fakeContractStore{createDuplicateWinner: &ContractRecord{
+		ID:           "contract-dup-race",
+		OrderID:      "order-dup",
+		CustomerID:   "cust-dup",
+		Status:       statusGenerated,
+		Content:      "winner-content",
+		DocumentHash: sha256Hex([]byte("winner-content")),
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}}
+	svc := testService(store, nil, nil)
+
+	res, err := svc.ContractRender(context.Background(), renderReq("order-dup", "cust-dup", []string{"1.00"}, "1.00"))
+	require.NoError(t, err)
+
+	assert.Equal(t, "contract-dup-race", res.ContractId)
+	assert.Equal(t, "winner-content", res.HtmlContent)
+	assert.Equal(t, sha256Hex([]byte("winner-content")), res.DocumentHash)
+	assert.Empty(t, collectAudits(recorded), "幂等命中不落 contract_render 审计（CT2 / CT7）")
+}
+
+// TestRender_ConcurrentDuplicateKeyVoidedWinner 胜者行已 voided：与前置命中分支同口径
+// FailedPrecondition + 审计 rejected / contract:{id}（CT7 2026-10-20 登记①）。
+func TestRender_ConcurrentDuplicateKeyVoidedWinner(t *testing.T) {
+	recorded := testutil.ObserverLogger(t)
+	winner := &ContractRecord{
+		ID:           "contract-dup-voided",
+		OrderID:      "order-dupv",
+		CustomerID:   "cust-dupv",
+		Status:       statusVoided,
+		Content:      "winner-voided-content",
+		DocumentHash: sha256Hex([]byte("winner-voided-content")),
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	store := &fakeContractStore{createDuplicateWinner: winner}
+	svc := testService(store, nil, nil)
+
+	res, err := svc.ContractRender(context.Background(), renderReq("order-dupv", "cust-dupv", []string{"1.00"}, "1.00"))
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	a := requireAudit(t, collectAudits(recorded), "contract_render", "rejected")
+	assert.Equal(t, "contract:"+winner.ID, a.resource)
+}
+
+// TestRender_ConcurrentDuplicateKeyMissing 1062 后回读无行（数据不一致，正常不可达）：
+// 按依赖故障 Unavailable + 审计 failed / order:{order_id}。
+func TestRender_ConcurrentDuplicateKeyMissing(t *testing.T) {
+	recorded := testutil.ObserverLogger(t)
+	store := &fakeContractStore{createErr: fmt.Errorf("%w: %v", ErrDuplicateKey, ErrDuplicateKey)}
+	svc := testService(store, nil, nil)
+
+	res, err := svc.ContractRender(context.Background(), renderReq("order-dupm", "cust-dupm", []string{"1.00"}, "1.00"))
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+
+	a := requireAudit(t, collectAudits(recorded), "contract_render", "failed")
+	assert.Equal(t, "order:order-dupm", a.resource)
 }
 
 // =============================================================================
@@ -520,7 +628,7 @@ func TestSubmit_ContractAbsentOrVoided(t *testing.T) {
 		recorded := testutil.ObserverLogger(t)
 		store := &fakeContractStore{}
 		c := presetContract(store, "order-vd", "cust-vd")
-		c.Status = StatusVoided
+		c.Status = statusVoided
 		verifier := &fakeVerifier{resp: &ca.VerifySignatureResponse{Valid: true}}
 		svc := testService(store, nil, verifier)
 
@@ -540,7 +648,7 @@ func TestSubmit_SignedWithoutSignature(t *testing.T) {
 	recorded := testutil.ObserverLogger(t)
 	store := &fakeContractStore{}
 	c := presetContract(store, "order-sns", "cust-sns")
-	c.Status = StatusSigned // CT3 ①：signed 但无签名行（外部篡改形态）
+	c.Status = statusSigned // CT3 ①：signed 但无签名行（外部篡改形态）
 	verifier := &fakeVerifier{resp: &ca.VerifySignatureResponse{Valid: true}}
 	svc := testService(store, nil, verifier)
 
@@ -574,6 +682,28 @@ func TestSubmit_StoredHashMismatch(t *testing.T) {
 
 	a := requireAudit(t, collectAudits(recorded), "sign_contract", "failed")
 	assert.Equal(t, "order:order-shm", a.resource)
+	assert.Zero(t, verifier.calls)
+	assert.Greater(t, recorded.FilterMessage("submit: stored document_hash mismatch").Len(), 0)
+}
+
+func TestSubmit_StoredHashMismatchPrecedesClientHash(t *testing.T) {
+	recorded := testutil.ObserverLogger(t)
+	store := &fakeContractStore{}
+	c := presetContract(store, "order-shm2", "cust-shm2")
+	c.DocumentHash = strings.Repeat("f", 64) // 服务端列损坏
+	verifier := &fakeVerifier{resp: &ca.VerifySignatureResponse{Valid: true}}
+	svc := testService(store, nil, verifier)
+
+	req := submitReq(t, "order-shm2", "CERT-x", c.Content, []byte("sig"))
+	req.DocumentHash = make([]byte, 32) // 客户端哈希同时不符
+	res, err := svc.SubmitSignature(context.Background(), req)
+	require.Error(t, err)
+	assert.Nil(t, res)
+	// 服务端数据损坏优先：不得因客户端哈希也不符而降级成 InvalidArgument
+	assert.Equal(t, codes.Internal, status.Code(err))
+
+	a := requireAudit(t, collectAudits(recorded), "sign_contract", "failed")
+	assert.Equal(t, "order:order-shm2", a.resource)
 	assert.Zero(t, verifier.calls)
 	assert.Greater(t, recorded.FilterMessage("submit: stored document_hash mismatch").Len(), 0)
 }
@@ -683,7 +813,7 @@ func TestSubmit_Success(t *testing.T) {
 
 	// 同一事务：contracts → signed + signatures 一行
 	signed := store.contracts["order-ok"]
-	assert.Equal(t, StatusSigned, signed.Status)
+	assert.Equal(t, statusSigned, signed.Status)
 	sig := store.signatures["order-ok"]
 	require.NotNil(t, sig)
 	assert.Equal(t, res.SignatureId, sig.ID)
@@ -754,7 +884,7 @@ func TestVoid_Success(t *testing.T) {
 	res, err := svc.VoidContract(context.Background(), &ca.VoidContractRequest{OrderId: "order-vok"})
 	require.NoError(t, err)
 	assert.True(t, res.Success)
-	assert.Equal(t, StatusVoided, store.contracts["order-vok"].Status)
+	assert.Equal(t, statusVoided, store.contracts["order-vok"].Status)
 
 	a := requireAudit(t, collectAudits(recorded), "void_contract", "success")
 	assert.Equal(t, "contract:"+preset.ID, a.resource)
@@ -765,7 +895,7 @@ func TestVoid_ReplayIdempotent(t *testing.T) {
 	recorded := testutil.ObserverLogger(t)
 	store := &fakeContractStore{}
 	c := presetContract(store, "order-vrp", "cust-vrp")
-	c.Status = StatusVoided
+	c.Status = statusVoided
 	svc := testService(store, nil, nil)
 
 	res, err := svc.VoidContract(context.Background(), &ca.VoidContractRequest{OrderId: "order-vrp"})
@@ -818,9 +948,9 @@ func TestGetStatus_Hit(t *testing.T) {
 		voidedAt   *time.Time
 		wantStatus ca.ContractStatus
 	}{
-		{"generated 无时间戳", StatusGenerated, nil, nil, ca.ContractStatus_CONTRACT_STATUS_GENERATED},
-		{"signed 带 signed_at", StatusSigned, &signedAt, nil, ca.ContractStatus_CONTRACT_STATUS_SIGNED},
-		{"voided 带 voided_at", StatusVoided, &signedAt, &voidedAt, ca.ContractStatus_CONTRACT_STATUS_VOIDED},
+		{"generated 无时间戳", statusGenerated, nil, nil, ca.ContractStatus_CONTRACT_STATUS_GENERATED},
+		{"signed 带 signed_at", statusSigned, &signedAt, nil, ca.ContractStatus_CONTRACT_STATUS_SIGNED},
+		{"voided 带 voided_at", statusVoided, &signedAt, &voidedAt, ca.ContractStatus_CONTRACT_STATUS_VOIDED},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1021,6 +1151,17 @@ func TestRender_InvalidAmounts(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 		requireAudit(t, collectAudits(recorded), "contract_render", "failed")
+	})
+
+	t.Run("行小计非法（与 total / unit 同口径 Unavailable + failed）", func(t *testing.T) {
+		recorded := testutil.ObserverLogger(t)
+		req3 := renderReq("order-badsub", "cust-bs", []string{"1.00"}, "1.00")
+		req3.Items[0].Subtotal = money("xyz")
+		_, err := svc.ContractRender(context.Background(), req3)
+		require.Error(t, err)
+		assert.Equal(t, codes.Unavailable, status.Code(err))
+		a := requireAudit(t, collectAudits(recorded), "contract_render", "failed")
+		assert.Equal(t, "order:order-badsub", a.resource)
 	})
 }
 

@@ -45,6 +45,16 @@ func TestIPDigestHMAC(t *testing.T) {
 		assert.Equal(t, d1, d2)
 	})
 
+	// v4-mapped 与纯 v4 必须同摘要：netip 对 "::ffff:192.0.2.1" 报 Is4()=false，
+	// 不加 Unmap 则两形态各走 4 / 16 字节分支、摘要不等，CT4 的等值比对失效。
+	t.Run("IPv4-mapped 与纯 IPv4 同摘要", func(t *testing.T) {
+		plain, err := ipDigestHMAC(masterKey, "192.0.2.1")
+		require.NoError(t, err)
+		mapped, err := ipDigestHMAC(masterKey, "::ffff:192.0.2.1")
+		require.NoError(t, err)
+		assert.Equal(t, plain, mapped, "同一 IPv4 地址不得因书写形态不同得出两个摘要")
+	})
+
 	t.Run("不同 IP 不同摘要", func(t *testing.T) {
 		d1, err := ipDigestHMAC(masterKey, "192.0.2.1")
 		require.NoError(t, err)

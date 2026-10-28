@@ -2,6 +2,8 @@
 -- 逐字复制 pkg/outbox/ddl.go 的 OutboxTableDDL / DeadLetterTableDDL 常量。
 -- 列与索引（next_retry_at、idx_poll_pending、idx_poll_retry）与 Worker poll 逻辑
 -- 严格对齐，勿自行增删列。
+-- outbox_dead_letter 索引为 OB5 权威源 (moved_at) / (event_type)：管理后台
+-- 「待人工处理」按事件类型筛选死信与人工重放（OR20）走 idx_event_type。
 
 CREATE TABLE outbox (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层生成',
@@ -30,5 +32,13 @@ CREATE TABLE outbox_dead_letter (
 	error_message TEXT DEFAULT NULL COMMENT '最后一次错误信息',
 	original_created_at DATETIME(3) NOT NULL COMMENT '原始 outbox 记录创建时间',
 	moved_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '移入死信时间',
-	INDEX idx_moved_at (moved_at)
+	INDEX idx_moved_at (moved_at),
+	INDEX idx_event_type (event_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- 每日供应商全量快照执行记录：run_date 主键保证跨副本 / 崩溃恢复后每日至多成功一次；
+-- 与全量 outbox 写入同一事务，插入成功才发布，事务回滚则当日后续 tick 可安全重试。
+CREATE TABLE supplier_snapshot_runs (
+	run_date DATE NOT NULL PRIMARY KEY COMMENT 'Asia/Shanghai 自然日',
+	created_at DATETIME(3) NOT NULL COMMENT '应用侧完成时刻（GC56 ③）'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

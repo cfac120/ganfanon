@@ -63,10 +63,9 @@ var bindMu sync.Mutex
 // a .env file. It must be called once at startup; repeated calls overwrite
 // previous state.
 //
-// Prerequisite（非强制）：建议 pkg/logger 先于 Load 初始化（bootstrap 顺序 logger →
-// config），以保留 Load 写出的 WARN/INFO（config loaded / config file not found）。
-// 但 pkg/logger 未初始化时 logger.L() 回退为 no-op（不再 panic），故错序调用只会静默
-// 丢日志，不会升级为 panic。
+// Prerequisite：pkg/logger 必须先于 Load 初始化（ST8 bootstrap 顺序 logger →
+// config，以保留 Load 写出的 WARN/INFO；config loaded / config file not found）。
+// 未初始化时 logger.L() 按 L13 panic——错序属装配错误，fail-fast 暴露，不静默丢日志。
 func Load(path string) error {
 	// 全程持锁：viper 的 SetConfigFile / ReadInConfig 与下面 18 次回填若与并发 BindEnv
 	// 交错，default 层可能残留另一份 .env 的回填值（config 层与 default 层来自不同文件）。
@@ -192,6 +191,28 @@ func Validate(keys []string) error {
 		return &ValidationError{Missing: missing}
 	}
 	return nil
+}
+
+// serviceRequiredKeys 是 GC43-B「各服务启动必需配置键」的唯一代码目录。
+// 各服务 cmd/config.go 只按服务名取用，不得自行复制键清单。
+var serviceRequiredKeys = map[string][]string{
+	"gateway":      {"redis.addr", "jwt.secret"},
+	"user-svc":     {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers"},
+	"product-svc":  {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers", "s3.endpoint", "s3.access_key", "s3.secret_key"},
+	"order-svc":    {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers", "s3.endpoint", "s3.access_key", "s3.secret_key"},
+	"sourcing-svc": {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers"},
+	"payment-svc":  {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers"},
+	"ca-svc":       {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr"},
+	"notify-svc":   {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers", "mongodb.uri"},
+}
+
+// RequiredKeys 返回某服务在 GC43-B 登记的必需键副本；未知服务返回错误。
+func RequiredKeys(service string) ([]string, error) {
+	keys, ok := serviceRequiredKeys[service]
+	if !ok {
+		return nil, fmt.Errorf("unknown service %q", service)
+	}
+	return append([]string(nil), keys...), nil
 }
 
 // BaseConfig holds the shared configuration every service needs.

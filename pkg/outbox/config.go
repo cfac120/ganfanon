@@ -24,16 +24,20 @@ type WorkerConfig struct {
 	tableName           string
 	deadLetterTableName string
 	metricsReg          prometheus.Registerer
+
 	// maxConsecutiveSendFailures 批内连续投递失败的熔断阈值：达到即放弃本批剩余记录，
 	// 留待下一轮 poll，避免 Kafka 故障期 BatchSize × Producer.Timeout 的串行阻塞
 	// 拖垮优雅关闭。
 	maxConsecutiveSendFailures int
+
 	// dlqFallbackDelay 是移入死信失败后的兜底延迟：持久化 delivery_attempts 后
 	// 把 next_retry_at 推迟该时长，防止 Worker 立即重试死信移入。
 	dlqFallbackDelay time.Duration
+
 	// publishedRetention 是已发布行（published_at IS NOT NULL）的保留期，
 	// 到期由 Worker 每轮顺带批量删除（与 Kafka topic 保留期对齐，默认 7 天）。
 	publishedRetention time.Duration
+
 	// cleanupBatchSize 是每轮已发布行清理的单批删除上限（LIMIT N，分批幂等）。
 	cleanupBatchSize int
 }

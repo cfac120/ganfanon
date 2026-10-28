@@ -152,6 +152,34 @@ func TestRetryInterceptor_CtxDeadlineExceeded(t *testing.T) {
 	assert.Equal(t, 0, invokeN, "deadline 已过不得调用下游")
 }
 
+// TestRetryInterceptor_CtxCancelledMidRetry 验证 G10：重试期间（首次调用失败后、
+// 进入重试前）ctx 终止，返回值必须保留 Canceled 状态码，不得泄漏旧下游错误
+// （如 Unavailable）的 GRPCStatus。
+func TestRetryInterceptor_CtxCancelledMidRetry(t *testing.T) {
+	testutil.BubbleSafeLogger(t) // 重试中止路径会写 WARN，bubble 内用 nop logger
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = grpcx.WithRetryable(ctx)
+
+	invokeN := 0
+	invoker := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, opts ...grpc.CallOption) error {
+		invokeN++
+		cancel() // 首次下游调用返回前终止 ctx（模拟客户端取消）
+		return status.Error(codes.Unavailable, "transient")
+	}
+
+	conn, err := grpc.NewClient("test", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	err = grpcx.RetryInterceptor("test", 2)(ctx, "", nil, nil, conn, invoker)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, codes.Canceled, status.Code(err),
+		"ctx 终止后必须返回 ctx 状态码，不得泄漏旧下游 Unavailable（G10）")
+	assert.Equal(t, 1, invokeN, "ctx 已终止不得再发起重试调用")
+}
+
 // TestRetryInterceptor_ExhaustionLogs verifies that when all retries are
 // exhausted (initial attempt + maxRetries all fail), a WARN-level log is
 // emitted. Uses a generous timeout to avoid timing races.
@@ -292,14 +320,14 @@ func TestRetryInterceptor_ZeroMaxRetries(t *testing.T) {
 }
 
 // TestRetryInterceptor_MaxRetriesLimit 验证重试次数上限守卫：
-// 项目口径最多 5 次、上限 10——超过上限退避必然 clamp 到 5s 且位移溢出，
-// 构造期 panic 拦截。
+// 上限与项目口径同值（G8：最多 2 次重试，retry.go maxRetriesLimit）；
+// 超过上限构造期 panic 拦截，公共拦截器不得放行超口径配置。
 func TestRetryInterceptor_MaxRetriesLimit(t *testing.T) {
 	assert.NotPanics(t, func() {
-		grpcx.RetryInterceptor("test", 10)
-	}, "maxRetries=10 是允许的上限")
+		grpcx.RetryInterceptor("test", 2)
+	}, "maxRetries=2 是 G8 允许的上限")
 
 	assert.Panics(t, func() {
-		grpcx.RetryInterceptor("test", 11)
-	}, "maxRetries>10 应 panic（退避位移溢出风险）")
+		grpcx.RetryInterceptor("test", 3)
+	}, "maxRetries>2 应 panic（G8 项目口径）")
 }

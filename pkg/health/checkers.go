@@ -3,17 +3,9 @@ package health
 import (
 	"context"
 	"database/sql"
-	"fmt"
 
-	"github.com/IBM/sarama"
 	"github.com/redis/go-redis/v9"
 )
-
-// KafkaClient 窄接口：仅暴露 Brokers() 方法用于检查 broker 连接状态。
-// sarama.Client 自动满足此接口，无需额外适配器。
-type KafkaClient interface {
-	Brokers() []*sarama.Broker
-}
 
 // --- MySQLChecker ---
 
@@ -53,44 +45,4 @@ func (c *redisChecker) Name() string { return "redis" }
 // 传 nil 的后果同 NewMySQLChecker：经 checkWithRecover 收敛为「redis: panic: …」并置 NOT_SERVING。
 func NewRedisChecker(client *redis.Client) NamedChecker {
 	return &redisChecker{client: client}
-}
-
-// --- KafkaChecker ---
-
-// kafkaChecker Kafka 健康检查器。通过 Brokers() 获取 broker 列表，
-// 检查至少有一个 broker 处于已连接状态。
-type kafkaChecker struct{ client KafkaClient }
-
-// Check 遍历 Kafka broker 列表，检查至少有一个 broker 处于已连接状态。
-// 全部未连接时保留首个 broker 的底层错误（sarama Broker.Connected 的 connErr，
-// 含 dial 失败原因），避免只报 "no connected brokers" 而丢失排障根因。
-func (c *kafkaChecker) Check(ctx context.Context) error {
-	brokers := c.client.Brokers()
-	if len(brokers) == 0 {
-		return fmt.Errorf("kafka: no brokers")
-	}
-	var firstErr error
-	for _, b := range brokers {
-		ok, err := b.Connected()
-		if ok {
-			return nil
-		}
-		if firstErr == nil && err != nil {
-			firstErr = err
-		}
-	}
-	if firstErr != nil {
-		return fmt.Errorf("kafka: no connected brokers: %w", firstErr)
-	}
-	return fmt.Errorf("kafka: no connected brokers")
-}
-
-// Name 返回依赖标识名称 "kafka"。
-func (c *kafkaChecker) Name() string { return "kafka" }
-
-// NewKafkaChecker 创建 Kafka 健康检查器。client 通常为 sarama.Client 实例。
-// 传 nil 的后果同 NewMySQLChecker：Brokers() 的 nil 解引用 panic 被 checkWithRecover
-// 收敛为「kafka: panic: …」并置 NOT_SERVING。
-func NewKafkaChecker(client KafkaClient) NamedChecker {
-	return &kafkaChecker{client: client}
 }

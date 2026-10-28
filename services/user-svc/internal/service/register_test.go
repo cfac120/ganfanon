@@ -2,24 +2,30 @@ package service_test
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/db"
-	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
@@ -39,6 +45,9 @@ type fakeCA struct {
 	verifyErr    error
 	verifyValid  bool
 	verifyReason string
+	getStatus    string
+	// lastVerifyAt 记录 Verify 收到的 as-of 入参（U21 ② 透传断言）。
+	lastVerifyAt *time.Time
 	issueCalls   int
 	revokeCalls  int
 	seq          *[]string
@@ -60,11 +69,21 @@ func (f *fakeCA) Issue(context.Context, string, string, string) (string, string,
 	return f.certID, status, nil
 }
 
-func (f *fakeCA) Verify(context.Context, string, []byte, []byte) (bool, string, error) {
+func (f *fakeCA) Verify(_ context.Context, _ string, _, _ []byte, verifyAt *time.Time) (bool, string, error) {
+	f.lastVerifyAt = verifyAt
 	if f.verifyErr != nil {
 		return false, "", f.verifyErr
 	}
 	return f.verifyValid, f.verifyReason, nil
+}
+
+// GetCertificate 默认返 active（compensateRevoke 分类：仍 active → 补偿失败路径）；
+// getStatus 非空时以其为准（已 revoked → 幂等跳过路径）。
+func (f *fakeCA) GetCertificate(context.Context, string) (string, error) {
+	if f.getStatus != "" {
+		return f.getStatus, nil
+	}
+	return "active", nil
 }
 
 func (f *fakeCA) Revoke(_ context.Context, certID, _ string) (bool, error) {
@@ -79,15 +98,34 @@ func (f *fakeCA) Revoke(_ context.Context, certID, _ string) (bool, error) {
 	return true, nil
 }
 
-// fakeOTP 实现注册 Saga 的 otpVerifier 窄接口。
+// fakeOTP 实现注册 Saga 的 otpService 窄接口。
 type fakeOTP struct {
 	err         error
 	verifyCalls int
+	lastPurpose string
+	gateErr     error // AcquireMailGate 失败注入（模拟闸门命中 429）
+	gateCalls   int
 }
 
-func (f *fakeOTP) VerifyOTP(context.Context, string, string) error {
+// AcquireMailGate 闸门 mock（SendRegisterOTP 的「账号已存在」分支用）：
+// gateErr 非 nil 时按错误返回（命中闸门不发邮件）；否则返回空回滚关包。
+func (f *fakeOTP) AcquireMailGate(context.Context, string) (func(), error) {
+	f.gateCalls++
+	if f.gateErr != nil {
+		return nil, f.gateErr
+	}
+	return func() {}, nil
+}
+
+func (f *fakeOTP) VerifyOTP(_ context.Context, _, _, purpose string) error {
 	f.verifyCalls++
+	f.lastPurpose = purpose
 	return f.err
+}
+
+// SendOTP 注册 OTP 发送 mock（SendRegisterOTP 编排用；register 域用例不触发送路径）。
+func (f *fakeOTP) SendOTP(_ context.Context, _, _ string) (string, error) {
+	return "123456", f.err
 }
 
 // fakeAssigner 实现注册 Saga 的 salesAssigner 窄接口。
@@ -101,6 +139,62 @@ type fakeAssigner struct {
 func (f *fakeAssigner) Assign(context.Context, string, string, string) (string, bool, error) {
 	f.calls++
 	return f.salesID, f.fallback, f.err
+}
+
+// fakeChallenge 实现注册/补发的 challengeConsumer 窄接口：
+// 默认返回 testNonce 且命中（单次消耗语义由真实现保证，此处只供取数）。
+type fakeChallenge struct {
+	nonce string
+	ok    bool
+	err   error
+}
+
+func newChallenge() *fakeChallenge { return &fakeChallenge{nonce: testNonce, ok: true} }
+
+func (f *fakeChallenge) Consume(context.Context, string) (string, bool, error) {
+	if f.err != nil {
+		return "", false, f.err
+	}
+	return f.nonce, f.ok, nil
+}
+
+// PoP 测试材料：真实 RSA-2048 密钥对 + 双重哈希签名（U2/CT3 同款 digest 口径）。
+const testNonce = "test-pop-nonce"
+
+var (
+	testRSAKey *rsa.PrivateKey
+	testPubPEM string
+)
+
+func init() {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	testRSAKey = key
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		panic(err)
+	}
+	testPubPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+// popSigFor 按邮箱计算 PoP 签名（sign(SHA-256(email ‖ pem ‖ nonce))）。
+func popSigFor(email string) []byte {
+	digest := sha256.Sum256([]byte(email + testPubPEM + testNonce))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, testRSAKey, crypto.SHA256, digest[:])
+	if err != nil {
+		panic(err)
+	}
+	return sig
+}
+
+// withPop 为请求补齐 PoP 材料（公钥/nonce_id/签名——按请求 email 现算）。
+func withPop(req service.RegisterReq) service.RegisterReq {
+	req.PublicKeyPem = testPubPEM
+	req.NonceID = "nonce-1"
+	req.PopSignature = popSigFor(req.Email)
+	return req
 }
 
 // --- mock store ---
@@ -126,6 +220,10 @@ func (m *registerStore) GetUserByEmail(_ context.Context, _ string) (*model.User
 	return nil, model.ErrUserNotFound
 }
 
+func (m *registerStore) EnsureActiveSalesTx(_ context.Context, _ *sql.Tx, _ string) (bool, error) {
+	return true, nil
+}
+
 func (m *registerStore) CreateUserTx(_ context.Context, _ *sql.Tx, u *model.User) error {
 	if m.createErr != nil {
 		return m.createErr
@@ -143,19 +241,18 @@ func (m *registerStore) GetUserIDsByRoles(_ context.Context, _ []string, _ bool)
 
 // --- 测试助手 ---
 
-// validRegisterReq 构造全合法的 customer 注册请求。
+// validRegisterReq 构造全合法的 customer 注册请求（含 PoP 材料，U2）。
 func validRegisterReq() service.RegisterReq {
-	return service.RegisterReq{
-		Email:        "buyer@example.com",
-		Password:     "Passw0rd123",
-		Name:         "Buyer",
-		Country:      "CN",
-		RegionID:     1,
-		Language:     "fr",
-		PublicKeyPem: "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
-		Role:         model.RoleCustomer,
-		Code:         "123456",
-	}
+	return withPop(service.RegisterReq{
+		Email:    "buyer@example.com",
+		Password: "Passw0rd123",
+		Name:     "Buyer",
+		Country:  "CN",
+		RegionID: 1,
+		Language: "fr",
+		Role:     jwtx.RoleCustomer,
+		Code:     "123456",
+	})
 }
 
 // fakeWithTx 单元测试事务桩：直接执行事务闭包（tx 为 nil，配合 registerStore 无真实 SQL）。
@@ -209,25 +306,24 @@ func TestRegister_FullFlow(t *testing.T) {
 	recorded := newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{salesID: "S-9"}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{salesID: "S-9"}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, ms.created.ID, resp.UserID)
-	assert.Equal(t, validRegisterReq().Email, resp.Email)
 	assert.Equal(t, "CERT-1", resp.CertID)
 	assert.Equal(t, "S-9", resp.SalesID)
 	assert.False(t, resp.SalesBindFallBack)
 
 	u := ms.created
 	require.NotNil(t, u)
-	assert.Equal(t, model.RoleCustomer, u.Role)
+	assert.Equal(t, jwtx.RoleCustomer, u.Role)
 	assert.Equal(t, model.UserStatusActive, u.Status)
 	assert.Equal(t, "Buyer", u.Name)
 	assert.Equal(t, "CN", u.Country)
-	assert.Equal(t, int8(1), u.RegionID)
-	assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("Passw0rd123")))
+	assert.Equal(t, int16(1), u.RegionID)
+	assert.True(t, model.VerifyPassword(u.PasswordHash, "Passw0rd123"))
 	require.NotNil(t, u.CertID)
 	assert.Equal(t, "CERT-1", *u.CertID)
 	require.NotNil(t, u.CertStatus)
@@ -244,8 +340,7 @@ func TestRegister_FullFlow(t *testing.T) {
 	assert.Equal(t, "success", fields["result"])
 	assert.Equal(t, "user:"+u.ID, fields["resource"])
 	assert.Equal(t, u.ID, fields["user_id"])
-	assert.Equal(t, logger.MaskEmail(u.Email), fields["field"],
-		"extra 字段经审计侧 GC46 脱敏，原始邮箱不落审计")
+	assert.Equal(t, jwtx.RoleCustomer, fields["role"], "附加字段承载注册角色")
 }
 
 // TestRegister_SalesAutoAssigned 无 sales_no 时调 assigner 自动分配，
@@ -255,7 +350,7 @@ func TestRegister_SalesAutoAssigned(t *testing.T) {
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
 	as := &fakeAssigner{salesID: "S-AUTO"}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	require.NoError(t, err)
@@ -272,7 +367,7 @@ func TestRegister_OTPMissing(t *testing.T) {
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
 	otp := &fakeOTP{err: apperr.ErrInvalidParam.WithMessage("验证码已过期或未发送")}
-	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	assertAppErr(t, err, apperr.ErrInvalidParam.Code)
@@ -288,9 +383,9 @@ func TestRegister_InvalidRole(t *testing.T) {
 	newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
-	for _, role := range []string{model.RoleAdmin, model.RoleSeniorAdmin, model.RoleSales} {
+	for _, role := range []string{jwtx.RoleAdmin, jwtx.RoleSeniorAdmin, jwtx.RoleSales} {
 		t.Run(role, func(t *testing.T) {
 			req := validRegisterReq()
 			req.Role = role
@@ -310,7 +405,7 @@ func TestRegister_EmailDuplicate(t *testing.T) {
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{emailUser: &model.User{ID: "U-EXIST", Email: validRegisterReq().Email}}
 	otp := &fakeOTP{}
-	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
@@ -322,7 +417,7 @@ func TestRegister_EmailDuplicate(t *testing.T) {
 	audits := recorded.FilterMessage("audit_failure").All()
 	require.Len(t, audits, 1)
 	assert.Equal(t, "register", audits[0].ContextMap()["action"])
-	assert.Equal(t, "email_already_exists", audits[0].ContextMap()["result"])
+	assert.Equal(t, "rejected", audits[0].ContextMap()["result"])
 }
 
 // TestRegister_InvalidRegion 非法 region_id → 400，无任何副作用。
@@ -330,7 +425,7 @@ func TestRegister_InvalidRegion(t *testing.T) {
 	newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	for _, regionID := range []int{0, 10} {
 		req := validRegisterReq()
@@ -348,7 +443,7 @@ func TestRegister_InvalidCountry(t *testing.T) {
 	newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	req := validRegisterReq()
 	req.Country = "XX"
@@ -365,7 +460,7 @@ func TestRegister_CAIssueFails_NoUserWritten(t *testing.T) {
 	recorded := newObserverLogger(t)
 	ca := &fakeCA{issueErr: errors.New("ca down")}
 	ms := &registerStore{}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	require.Error(t, err)
@@ -377,7 +472,7 @@ func TestRegister_CAIssueFails_NoUserWritten(t *testing.T) {
 	audits := recorded.FilterMessage("audit_failure").All()
 	require.Len(t, audits, 1)
 	assert.Equal(t, "register", audits[0].ContextMap()["action"])
-	assert.Equal(t, "issue_certificate_failed", audits[0].ContextMap()["result"])
+	assert.Equal(t, "failed", audits[0].ContextMap()["result"])
 }
 
 // TestRegister_UserWriteFails_CertRevoked 签发成功但事务写入失败 →
@@ -386,7 +481,7 @@ func TestRegister_UserWriteFails_CertRevoked(t *testing.T) {
 	newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{createErr: errors.New("insert fail")}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code)
@@ -402,7 +497,7 @@ func TestRegister_EmailConflictRace_RevokeThen409(t *testing.T) {
 	newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{createErr: fmt.Errorf("store: create user: %w", model.ErrEmailDuplicate)}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	assertAppErr(t, err, apperr.ErrFailedPrecondition.Code)
@@ -418,7 +513,7 @@ func TestRegister_OTPInfraError(t *testing.T) {
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
 	otp := &fakeOTP{err: errors.New("redis down")}
-	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	resp, err := svc.Register(t.Context(), validRegisterReq())
 	require.Error(t, err)
@@ -435,10 +530,10 @@ func TestRegister_ResolveTargetFails_Compensates(t *testing.T) {
 	recorded := newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{adminsErr: errors.New("db down")}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	req := validRegisterReq()
-	req.Role = model.RoleSupplier
+	req.Role = jwtx.RoleSupplier
 
 	resp, err := svc.Register(t.Context(), req)
 	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code)
@@ -448,7 +543,7 @@ func TestRegister_ResolveTargetFails_Compensates(t *testing.T) {
 
 	audits := recorded.FilterMessage("audit_failure").All()
 	require.Len(t, audits, 1)
-	assert.Equal(t, "resolve_target_failed", audits[0].ContextMap()["result"])
+	assert.Equal(t, "failed", audits[0].ContextMap()["result"])
 }
 
 // TestRegister_SalesFallbackPassthrough 分配回退标志随响应透传（前端 CL62 提示）；
@@ -460,7 +555,7 @@ func TestRegister_SalesFallbackPassthrough(t *testing.T) {
 	t.Run("回退标志透传", func(t *testing.T) {
 		ms := &registerStore{}
 		as := &fakeAssigner{salesID: "S-AUTO", fallback: true}
-		svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, fakeWithTx())
+		svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, newChallenge(), nil, fakeWithTx())
 
 		resp, err := svc.Register(t.Context(), validRegisterReq())
 		require.NoError(t, err)
@@ -471,7 +566,7 @@ func TestRegister_SalesFallbackPassthrough(t *testing.T) {
 	t.Run("无候选留空", func(t *testing.T) {
 		ms := &registerStore{}
 		as := &fakeAssigner{}
-		svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, fakeWithTx())
+		svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, newChallenge(), nil, fakeWithTx())
 
 		resp, err := svc.Register(t.Context(), validRegisterReq())
 		require.NoError(t, err)
@@ -487,7 +582,7 @@ func TestRegister_PasswordTooLong(t *testing.T) {
 	newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	ms := &registerStore{}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	req := validRegisterReq()
 	req.Password = strings.Repeat("a", 73)
@@ -505,7 +600,7 @@ func TestRegister_CompensationFails_MetricInc(t *testing.T) {
 	recorded := newObserverLogger(t)
 	ca := &fakeCA{certID: "CERT-1", revokeErr: errors.New("revoke down")}
 	ms := &registerStore{createErr: errors.New("insert fail")}
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, fakeWithTx())
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	before := testutil.ToFloat64(service.UserCACompensationFailureTotal)
 	resp, err := svc.Register(t.Context(), validRegisterReq())
@@ -520,7 +615,7 @@ func TestRegister_CompensationFails_MetricInc(t *testing.T) {
 
 	audits := recorded.FilterMessage("audit_failure").All()
 	require.Len(t, audits, 1)
-	assert.Equal(t, "compensation_revoke_failed", audits[0].ContextMap()["result"])
+	assert.Equal(t, "failed", audits[0].ContextMap()["result"])
 }
 
 // TestRegister_Supplier_PendingReview supplier 注册（同 Saga 含 CA 签发）：
@@ -528,7 +623,7 @@ func TestRegister_CompensationFails_MetricInc(t *testing.T) {
 // 同事务 outbox SupplierRegistrationSubmitted（target_user_ids 含全部 admin/senior_admin）；
 // sales_id 恒 NULL（assigner 不被调用）。
 func TestRegister_Supplier_PendingReview(t *testing.T) {
-	newObserverLogger(t)
+	recorded := newObserverLogger(t)
 	ms, sqlDB, mock := newSQLStore(t)
 	ca := &fakeCA{certID: "CERT-1"}
 	as := &fakeAssigner{}
@@ -544,7 +639,7 @@ func TestRegister_Supplier_PendingReview(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO users (id, email, name, password_hash, region_id, country, language, role, status, cert_id, cert_status, cert_issued_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")).
 		WithArgs(sqlmock.AnyArg(), "supplier@example.com", "Supplier Co", sqlmock.AnyArg(),
-			int8(2), "US", "en", model.RoleSupplier, model.UserStatusPendingReview,
+			int8(2), "US", "en", jwtx.RoleSupplier, model.UserStatusPendingReview,
 			"CERT-1", "active", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	pa := &payloadArg{}
@@ -552,12 +647,12 @@ func TestRegister_Supplier_PendingReview(t *testing.T) {
 	// 实际参数 5 个（delivery_attempts 是 SQL 字面量 0，created_at 是 NOW(3)，均非占位符）；
 	// event_type 硬编码双轨制契约字面量（表内 PascalCase 名），独立于实现常量防漂移。
 	mock.ExpectExec("INSERT INTO outbox").
-		WithArgs(sqlmock.AnyArg(), aggArg, "SupplierRegistrationSubmitted", pa, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), aggArg, "UserSupplierRegistrationSubmitted", pa, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
 	withTx := func(ctx context.Context, fn func(*sql.Tx) error) error { return db.WithTx(ctx, sqlDB, fn) }
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, withTx)
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, as, newChallenge(), nil, withTx)
 
 	req := validRegisterReq()
 	req.Email = "supplier@example.com"
@@ -565,7 +660,8 @@ func TestRegister_Supplier_PendingReview(t *testing.T) {
 	req.Country = "US"
 	req.RegionID = 2
 	req.Language = "en"
-	req.Role = model.RoleSupplier
+	req.Role = jwtx.RoleSupplier
+	req = withPop(req) // PoP 签名按请求 email 现算（U2）
 
 	resp, err := svc.Register(t.Context(), req)
 	require.NoError(t, err)
@@ -581,6 +677,15 @@ func TestRegister_Supplier_PendingReview(t *testing.T) {
 	assert.Equal(t, "supplier@example.com", pa.parsed.Email)
 	assert.Equal(t, "Supplier Co", pa.parsed.Name)
 	assert.Equal(t, []string{"A-1", "A-2"}, pa.parsed.TargetUserIDs)
+
+	// U11 / L18：供应商注册提交另落一行审计（与 register 行并存）。
+	audits := recorded.FilterMessage("audit").All()
+	require.Len(t, audits, 2, "register + supplier_registration_submitted 各一行")
+	supFields := audits[1].ContextMap()
+	assert.Equal(t, "supplier_registration_submitted", supFields["action"])
+	assert.Equal(t, "supplier:"+resp.UserID, supFields["resource"])
+	assert.Equal(t, "success", supFields["result"])
+	assert.Equal(t, resp.UserID, supFields["user_id"], "有内部 UUID 一律传 UUID（L26）")
 }
 
 // TestRegister_Supplier_CAIssueFails_NoOutbox CA 先行：签发失败 →
@@ -595,10 +700,10 @@ func TestRegister_Supplier_CAIssueFails_NoOutbox(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	withTx := func(ctx context.Context, fn func(*sql.Tx) error) error { return db.WithTx(ctx, sqlDB, fn) }
-	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, withTx)
+	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, withTx)
 
 	req := validRegisterReq()
-	req.Role = model.RoleSupplier
+	req.Role = jwtx.RoleSupplier
 
 	resp, err := svc.Register(t.Context(), req)
 	require.Error(t, err)
@@ -606,4 +711,38 @@ func TestRegister_Supplier_CAIssueFails_NoOutbox(t *testing.T) {
 	assert.Equal(t, 1, ca.issueCalls)
 	assert.Zero(t, ca.revokeCalls)
 	require.NoError(t, mock.ExpectationsWereMet(), "签发失败不得写 users 与 outbox")
+}
+
+// TestRegister_SendOTP_ExistingEmailAppliesGates 已注册邮箱的「账号已存在」提示邮件
+// 同样受 U2 两道闸门约束（§9.1 otp/send 行「重复提交由 60s 冷却 / 每日 10 次两道闸门
+// 拦为 429」未按分支豁免）：第二次调用即 429，不得二次投递。
+func TestRegister_SendOTP_ExistingEmailAppliesGates(t *testing.T) {
+	newObserverLogger(t)
+	sender := &testSMTPSender{dst: make(map[string][]string, 1)}
+	rdb := newTestRDB(t)
+	ms := &registerStore{emailUser: &model.User{ID: "U-1", Email: "taken@example.com", Role: jwtx.RoleCustomer}}
+	svc := service.NewRegisterService(ms, &fakeCA{}, service.NewOTPService(rdb, sender),
+		&fakeAssigner{}, newChallenge(), sender, fakeWithTx())
+
+	require.NoError(t, svc.SendRegisterOTP(t.Context(), "taken@example.com"))
+	assert.Len(t, sender.dst["taken@example.com"], 1, "已注册邮箱发账号已存在提示邮件")
+
+	err := svc.SendRegisterOTP(t.Context(), "taken@example.com")
+	assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "please try again later")
+	assert.Len(t, sender.dst["taken@example.com"], 1, "闸门命中不得二次投递")
+}
+
+// TestRegister_SendOTP_ExistingEmailGateHitNoMail 闸门命中时（如日配额耗尽）不发邮件：
+// 经 fakeOTP 的 gateErr 注入验证“闸门优先于投递”的频道。
+func TestRegister_SendOTP_ExistingEmailGateHitNoMail(t *testing.T) {
+	newObserverLogger(t)
+	sender := &testSMTPSender{dst: make(map[string][]string, 1)}
+	ms := &registerStore{emailUser: &model.User{ID: "U-1", Email: "taken@example.com", Role: jwtx.RoleCustomer}}
+	otp := &fakeOTP{gateErr: apperr.ErrRateLimitExceeded.WithMessage("daily send limit reached")}
+	svc := service.NewRegisterService(ms, &fakeCA{}, otp, &fakeAssigner{}, newChallenge(), sender, fakeWithTx())
+
+	err := svc.SendRegisterOTP(t.Context(), "taken@example.com")
+	assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "daily send limit reached")
+	assert.Equal(t, 1, otp.gateCalls)
+	assert.Empty(t, sender.dst["taken@example.com"], "闸门命中不得投递任何邮件")
 }

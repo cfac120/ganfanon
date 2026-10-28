@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
+	"sync"
 )
 
 // =============================================================================
@@ -260,11 +261,24 @@ func TestWorker_HandlePublishError_DLQMoveFailureFallback(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestMoveToDeadLetter_InsertsAndDeletes(t *testing.T) {
-	initTestLogger(t)
-	sqlDB, mock := newMockDB(t)
-	w := newTestWorker(t, sqlDB)
+// dlqRecord 构造一枚 DeliveryAttempts=10（已耗尽）的待死信记录，
+// 供 moveToDeadLetter 的三个用例共用（同款 fixture）。
+func dlqRecord() OutboxRecord {
+	return OutboxRecord{
+		ID:               "evt-1",
+		AggregateID:      "agg-1",
+		EventType:        "OrderConfirmed",
+		Payload:          json.RawMessage(`{"k":"v"}`),
+		DeliveryAttempts: 10,
+		TraceContext:     json.RawMessage(`{}`),
+		CreatedAt:        time.Now(),
+	}
+}
 
+// expectDLQInsertAndDelete 注册 moveToDeadLetter 事务的两个 Exec 期望：
+// INSERT INTO outbox_dead_letter（9 个占位符；id 与 moved_at 由 SQL 侧生成/
+// 为 NOW(3) 字面量、非绑定参）+ DELETE FROM outbox WHERE id。
+func expectDLQInsertAndDelete(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO outbox_dead_letter").
 		WithArgs(
@@ -276,24 +290,21 @@ func TestMoveToDeadLetter_InsertsAndDeletes(t *testing.T) {
 			10,                           // delivery_attempts
 			json.RawMessage(`{}`),        // trace_context
 			"kafka timeout",              // error_message
-			sqlmock.AnyArg(),             // original_created_at（moved_at 为 NOW(3) 字面量、非绑定参，共 9 个占位符）
+			sqlmock.AnyArg(),             // original_created_at
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("DELETE FROM outbox WHERE id").WithArgs("evt-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
+}
 
-	record := OutboxRecord{
-		ID:               "evt-1",
-		AggregateID:      "agg-1",
-		EventType:        "OrderConfirmed",
-		Payload:          json.RawMessage(`{"k":"v"}`),
-		DeliveryAttempts: 10,
-		TraceContext:     json.RawMessage(`{}`),
-		CreatedAt:        time.Now(),
-	}
+func TestMoveToDeadLetter_InsertsAndDeletes(t *testing.T) {
+	initTestLogger(t)
+	sqlDB, mock := newMockDB(t)
+	w := newTestWorker(t, sqlDB)
+	expectDLQInsertAndDelete(mock)
 
-	err := w.moveToDeadLetter(context.Background(), record, errors.New("kafka timeout"))
+	err := w.moveToDeadLetter(context.Background(), dlqRecord(), errors.New("kafka timeout"))
 	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
@@ -302,31 +313,10 @@ func TestMoveToDeadLetter_IncrementsMetric(t *testing.T) {
 	initTestLogger(t)
 	sqlDB, mock := newMockDB(t)
 	w := newTestWorker(t, sqlDB)
-
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO outbox_dead_letter").
-		WithArgs(
-			sqlmock.AnyArg(), "evt-1", "agg-1", "OrderConfirmed",
-			json.RawMessage(`{"k":"v"}`), 10, json.RawMessage(`{}`),
-			"kafka timeout", sqlmock.AnyArg(),
-		).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("DELETE FROM outbox WHERE id").WithArgs("evt-1").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
-	record := OutboxRecord{
-		ID:               "evt-1",
-		AggregateID:      "agg-1",
-		EventType:        "OrderConfirmed",
-		Payload:          json.RawMessage(`{"k":"v"}`),
-		DeliveryAttempts: 10,
-		TraceContext:     json.RawMessage(`{}`),
-		CreatedAt:        time.Now(),
-	}
+	expectDLQInsertAndDelete(mock)
 
 	// helper 注入独立 registry，无需增量比较（见 newTestWorkerWithProducer 注释）
-	err := w.moveToDeadLetter(context.Background(), record, errors.New("kafka timeout"))
+	err := w.moveToDeadLetter(context.Background(), dlqRecord(), errors.New("kafka timeout"))
 	require.NoError(t, err)
 
 	assert.Equal(t, float64(1),
@@ -340,28 +330,9 @@ func TestMoveToDeadLetter_LogsWarning(t *testing.T) {
 	recorded := testutil.ObserverLogger(t)
 	sqlDB, mock := newMockDB(t)
 	w := newTestWorker(t, sqlDB)
+	expectDLQInsertAndDelete(mock)
 
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO outbox_dead_letter").
-		WithArgs(sqlmock.AnyArg(), "evt-1", "agg-1", "OrderConfirmed",
-			json.RawMessage(`{"k":"v"}`), 10, json.RawMessage(`{}`),
-			"kafka timeout", sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("DELETE FROM outbox WHERE id").WithArgs("evt-1").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
-	record := OutboxRecord{
-		ID:               "evt-1",
-		AggregateID:      "agg-1",
-		EventType:        "OrderConfirmed",
-		Payload:          json.RawMessage(`{"k":"v"}`),
-		DeliveryAttempts: 10,
-		TraceContext:     json.RawMessage(`{}`),
-		CreatedAt:        time.Now(),
-	}
-
-	err := w.moveToDeadLetter(context.Background(), record, errors.New("kafka timeout"))
+	err := w.moveToDeadLetter(context.Background(), dlqRecord(), errors.New("kafka timeout"))
 	require.NoError(t, err)
 
 	var found bool
@@ -522,4 +493,45 @@ func TestStart_Idempotent(t *testing.T) {
 	require.NotNil(t, third)
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, stopped, w.pollCycle.Load(), "关停后再次 Start 不得重开循环")
+}
+
+// TestStart_ConcurrentReturnsSameShutdown 锁 PK105：并发 Start 必须只启动一次
+// 轮询循环、恒复用同一 shutdown 闭包——atomic.Bool 只保证单次读写原子性，
+// 「检查→启动→发布 shutdown」三步须由 startMu 串行化；-race 兜底数据竞争。
+func TestStart_ConcurrentReturnsSameShutdown(t *testing.T) {
+	initTestLogger(t)
+	sqlDB, _ := newMockDB(t)
+	stub := newStubProducer()
+	w := newTestWorkerWithProducer(t, sqlDB, stub)
+	w.cfg.pollInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	const n = 8
+	closures := make([]func(time.Duration), n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			closures[i] = w.Start(ctx)
+		}(i)
+	}
+	wg.Wait()
+
+	require.True(t, w.started.Load(), "并发 Start 后 started 必须为 true")
+	require.NotNil(t, w.shutdown, "shutdown 闭包必须已发布")
+	for i, c := range closures {
+		require.NotNil(t, c, "每个并发调用方都必须拿到非 nil shutdown（i=%d）", i)
+	}
+
+	// 用首个闭包关停：若并发 Start 曾启动第二个循环，pollCycle 仍会继续推进。
+	closures[0](shutdownWaitBudget)
+	stopped := w.pollCycle.Load()
+	time.Sleep(200 * time.Millisecond)
+	assert.Equal(t, stopped, w.pollCycle.Load(),
+		"shutdown 后不得继续轮询（并发 Start 是否启动了第二个循环？）")
+	assert.True(t, stub.Closed(), "循环退出后必须关闭 producer")
+	assert.True(t, w.shutdownDone.Load(), "shutdown 已被触发")
 }

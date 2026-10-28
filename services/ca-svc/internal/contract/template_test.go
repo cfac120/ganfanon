@@ -12,9 +12,9 @@ import (
 // testView 构造一份覆盖全部版面要素的视图。
 func testView() contractView {
 	return contractView{
-		SellerLegalName: template.HTML(SellerLegalName),
-		PaymentTerms:    template.HTML(PaymentTerms),
-		DeliveryTerms:   template.HTML(DeliveryTerms),
+		SellerLegalName: template.HTML(sellerLegalName),
+		PaymentTerms:    template.HTML(paymentTerms),
+		DeliveryTerms:   template.HTML(deliveryTerms),
 		BuyerName:       "Acme Ceramics Ltd.",
 		BuyerAddress:    "123 Harbor Road, Rotterdam",
 		SalesName:       "Zhang Sales",
@@ -50,9 +50,9 @@ func TestExecuteContractTemplate_FixedTexts(t *testing.T) {
 	out, err := executeContractTemplate(testView())
 	require.NoError(t, err)
 
-	assert.Contains(t, out, SellerLegalName)
-	assert.Contains(t, out, PaymentTerms)
-	assert.Contains(t, out, DeliveryTerms)
+	assert.Contains(t, out, sellerLegalName)
+	assert.Contains(t, out, paymentTerms)
+	assert.Contains(t, out, deliveryTerms)
 }
 
 // TestExecuteContractTemplate_QualityStandardName 覆盖质量等级名称渲染

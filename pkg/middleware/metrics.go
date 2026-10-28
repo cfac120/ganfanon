@@ -16,25 +16,20 @@ var (
 )
 
 func init() {
-	// 具名切片 + 同序下标（而非 `for range []prometheus.Collector`）：后者在
-	// AlreadyRegisteredError 分支里无法把「已注册的那个实例」写回包变量——包变量仍
-	// 指向自己那个从未被注册的 collector，Inc() 全部打进无人暴露的计数器，
-	// /metrics 上永远看不到该指标，「Redis 不可用降级」告警静默失效
-	//（fail-silent）。且测试与生产读同一个包变量，回归网也发现不了这个分叉。
-	counters := []*prometheus.Counter{
-		&AuthRevocationCheckUnavailableTotal,
-	}
-	for i, c := range counters {
-		if err := prometheus.Register(*c); err != nil {
-			are, ok := errors.AsType[prometheus.AlreadyRegisteredError](err)
-			if !ok {
-				panic("middleware: failed to register metric: " + err.Error())
-			}
-			existing, ok := are.ExistingCollector.(prometheus.Counter)
-			if !ok {
-				panic("middleware: registered collector is not a prometheus.Counter")
-			}
-			*counters[i] = existing
+	// 直接注册（勿套「切片 + 循环」）：AlreadyRegisteredError 分支里必须能把
+	// 「已注册的那个实例」写回包变量——否则包变量仍指向自己那个从未被注册的
+	// collector，Inc() 全部打进无人暴露的计数器，/metrics 上永远看不到该指标，
+	// 「Redis 不可用降级」告警静默失效（fail-silent）。且测试与生产读同一个
+	// 包变量，回归网也发现不了这个分叉。
+	if err := prometheus.Register(AuthRevocationCheckUnavailableTotal); err != nil {
+		are, ok := errors.AsType[prometheus.AlreadyRegisteredError](err)
+		if !ok {
+			panic("middleware: failed to register metric: " + err.Error())
 		}
+		existing, ok := are.ExistingCollector.(prometheus.Counter)
+		if !ok {
+			panic("middleware: registered collector is not a prometheus.Counter")
+		}
+		AuthRevocationCheckUnavailableTotal = existing
 	}
 }

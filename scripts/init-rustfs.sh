@@ -14,8 +14,8 @@
 #                    柜号/航次，且会随 #16 通知邮件外发；只读一律经后端签发的
 #                    短时效预签名 URL（1h），禁止匿名直链。
 #
-# ⚠️ 待验证：RustFS 对 bucket policy 的支持程度。若 put-bucket-policy 返回未实现，
-#    脚本仅 WARN 不失败（bucket 已创建），此时需改用 RustFS 控制台或配置文件设置匿名读。
+# ⚠️ RustFS 对 bucket policy / CORS 的支持必须可用：任一配置写入失败即非零退出，
+#    不得以「bucket 已创建」为由宣告初始化成功（GC29 / GC47）。
 
 set -e
 
@@ -45,15 +45,11 @@ for b in product-media promotion-media order-media; do
   create_bucket "$b"
 done
 
-# 应用 bucket policy。失败只 WARN 不退出：bucket 已创建比策略更重要，
-# 不应因策略 API 未实现而阻塞整个基础设施栈启动。
+# 应用 bucket policy。失败必须退出，避免公开读权限未落地却继续启动。
 apply_policy() {
-  if aws --endpoint-url "${ENDPOINT}" s3api put-bucket-policy \
-      --bucket "$1" --policy "file:///tmp/policy-$1.json" >/dev/null 2>&1; then
-    echo "  $1: policy applied"
-  else
-    echo "  $1: WARN — put-bucket-policy 失败（RustFS 可能未实现该 API），请手动配置访问权限" >&2
-  fi
+  aws --endpoint-url "${ENDPOINT}" s3api put-bucket-policy \
+    --bucket "$1" --policy "file:///tmp/policy-$1.json" >/dev/null
+  echo "  $1: policy applied"
 }
 
 PUBLIC_READ_TMPL='{
@@ -77,14 +73,11 @@ for b in product-media promotion-media; do
 done
 
 # bucket CORS（GC47：上传为浏览器直传——预签名 PUT 必须经浏览器同源策略放行，缺 CORS 直传会被拦；
-# 方案 §13.13）。失败只 WARN 不退出（与 put-bucket-policy 同款兜底：bucket 已创建优先）。
+# 方案 §13.13）。失败必须退出，避免浏览器直传配置未落地却继续启动。
 apply_cors() {
-  if aws --endpoint-url "${ENDPOINT}" s3api put-bucket-cors \
-      --bucket "$1" --cors-configuration "file:///tmp/cors-$1.json" >/dev/null 2>&1; then
-    echo "  $1: CORS applied"
-  else
-    echo "  $1: WARN — put-bucket-cors 失败（RustFS 可能未实现该 API），浏览器直传需手动配置 CORS" >&2
-  fi
+  aws --endpoint-url "${ENDPOINT}" s3api put-bucket-cors \
+    --bucket "$1" --cors-configuration "file:///tmp/cors-$1.json" >/dev/null
+  echo "  $1: CORS applied"
 }
 
 # 3 个 bucket 统一：允许浏览器（任意来源）GET/PUT/POST 与预检，暴露 ETag（预签名直传校验常见要求）

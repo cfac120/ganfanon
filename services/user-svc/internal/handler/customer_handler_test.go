@@ -81,7 +81,7 @@ func TestCustomerHandler_Detail_BasicOnly(t *testing.T) {
 	h := newCustomerHandler(&mockCustomerSvc{
 		getFn: func(ctx context.Context, customerID, operatorID, operatorRole string) (*service.CustomerItem, error) {
 			assert.Equal(t, "c1", customerID)
-			return &service.CustomerItem{ID: "c1", Email: "a@b.com", Name: "张三", Status: "active", Country: "CN", RegionID: 1}, nil
+			return &service.CustomerItem{UserID: "c1", Email: "a@b.com", Name: "张三", Status: "active", Country: "CN", RegionID: 1}, nil
 		},
 	})
 	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/customers/c1")
@@ -94,7 +94,7 @@ func TestCustomerHandler_Detail_BasicOnly(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	var resp map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, "c1", resp["id"])
+	assert.Equal(t, "c1", resp["user_id"])
 	assert.Equal(t, "a@b.com", resp["email"])
 	// 基础信息 + sales_id/country/region，不含订单统计字段
 	assert.Contains(t, resp, "sales_id")
@@ -139,12 +139,12 @@ func TestCustomerHandler_Detail_SalesForbidden(t *testing.T) {
 
 func TestCustomerHandler_BindSales_Success(t *testing.T) {
 	h := newCustomerHandler(&mockCustomerSvc{
-		bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) error {
+		bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) (*service.CustomerItem, error) {
 			assert.Equal(t, "c1", customerID)
 			assert.Equal(t, "sales9", salesID)
 			assert.Equal(t, "admin1", operatorID)
 			assert.Equal(t, "admin", operatorRole)
-			return nil
+			return &service.CustomerItem{UserID: customerID, SalesID: &salesID}, nil
 		},
 	})
 	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"sales9"}`)
@@ -153,16 +153,18 @@ func TestCustomerHandler_BindSales_Success(t *testing.T) {
 	c.Set("role", "admin")
 
 	h.BindSales(c)
-	c.Writer.WriteHeaderNow()
 
-	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, http.StatusOK, w.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "sales9", body["sales_id"], "成功 200 必须携带 U16 客户详情响应体")
 }
 
 func TestCustomerHandler_BindSales_SalesForbidden(t *testing.T) {
 	// 换绑仅 admin/senior_admin：sales 角色在 service 层被拒（含本人名下客户，U17 修订口径）
 	h := newCustomerHandler(&mockCustomerSvc{
-		bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) error {
-			return apperr.ErrForbidden.WithMessage("销售无权换绑")
+		bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) (*service.CustomerItem, error) {
+			return nil, apperr.ErrForbidden.WithMessage("销售无权换绑")
 		},
 	})
 	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"sales9"}`)
@@ -177,8 +179,8 @@ func TestCustomerHandler_BindSales_SalesForbidden(t *testing.T) {
 
 func TestCustomerHandler_BindSales_InvalidTarget(t *testing.T) {
 	h := newCustomerHandler(&mockCustomerSvc{
-		bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) error {
-			return apperr.ErrInvalidParam.WithMessage("目标销售非启用状态")
+		bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) (*service.CustomerItem, error) {
+			return nil, apperr.ErrInvalidParam.WithMessage("目标销售非启用状态")
 		},
 	})
 	c, w := testutil.JSONContext(t, http.MethodPut, "/api/v1/admin/customers/c1/sales", `{"sales_id":"ghost"}`)

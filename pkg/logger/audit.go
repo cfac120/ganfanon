@@ -279,6 +279,13 @@ func AuditFailure(l *zap.Logger, userID, action, resource, result string) {
 	l.Warn(auditFailureMessage, auditFields(userID, action, resource, result, nil)...)
 }
 
+// AuditFailureWithFields logs a failed audit event at warn level with additional
+// structured fields（E11：gRPC 出站未登记码兜底处的 WARN 审计须携带原始 error；
+// 与 AuditWithFields 同一条 auditFields 装配链，附加字段先 deny-list redact 再脱敏）。
+func AuditFailureWithFields(l *zap.Logger, userID, action, resource, result string, fields ...zap.Field) {
+	l.Warn(auditFailureMessage, auditFields(userID, action, resource, result, fields)...)
+}
+
 // AuditWithFields logs an audit event with additional structured fields.
 // extra 字段先按 deny-list 兜底遮蔽，再对字符串形态做邮箱脱敏（覆盖
 // StringType / StringerType / ErrorType / ByteStringType / BinaryType 与

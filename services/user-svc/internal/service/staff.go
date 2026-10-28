@@ -2,16 +2,19 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/cfac120/ganfanon/pkg/jwtx"
+
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/logger"
@@ -19,23 +22,25 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 )
 
+// 审计 action（L18 user-svc 组：员工账号管理各动作统一 staff_manage，
+// 角色变更独立 role_changed；result 收敛 L19）。
 const (
-	auditActionStaffCreated  = "staff_created"
-	auditActionStaffUpdated  = "staff_updated"
-	auditActionStaffDisabled = "staff_disabled"
-	auditActionStaffEnabled  = "staff_enabled"
-	auditActionRoleChanged   = "role_changed"
+	auditActionStaffManage = "staff_manage"
+	auditActionRoleChanged = "role_changed"
+
+	// auditActionEmployeePasswordReset U18b 重置口令（L18；result=reset_by_admin，L19）。
+	auditActionEmployeePasswordReset = "employee_password_reset"
 
 	maxEmployeeNoLen = 32 // users.employee_no VARCHAR(32)
 )
 
-// staffRoles 5 内部员工角色白名单（创建/角色变更入口校验，
+// staffRoles 4 内部员工角色白名单（创建/角色变更入口校验，U7「内部员工角色为 4 个」；
 // 禁止创建或变更为 customer/supplier）。
 var staffRoles = map[string]struct{}{
-	model.RoleSales:       {},
-	model.RoleInspector:   {},
-	model.RoleAdmin:       {},
-	model.RoleSeniorAdmin: {},
+	jwtx.RoleSales:       {},
+	jwtx.RoleInspector:   {},
+	jwtx.RoleAdmin:       {},
+	jwtx.RoleSeniorAdmin: {},
 }
 
 func validStaffRole(role string) bool {
@@ -43,39 +48,44 @@ func validStaffRole(role string) bool {
 	return ok
 }
 
-// validPassword 密码强度校验：委托 model.ValidPassword（单一事实源，注册/员工创建/前端 CL1 同款）。
+// validPassword 密码强度校验：委托 model.ValidPassword（单一事实源，U25：
+// 注册/员工创建/改密/重置五处共用，min 10 且含字母+数字）。
 func validPassword(pw string) bool {
 	return model.ValidPassword(pw)
 }
 
-// StaffService 编排员工管理（U18 列表/详情/创建/编辑/禁用启用 + seed-admin
-// 引导）。tokenStore 用于角色变更/禁用时吊销全部会话（fail-closed）；
-// seed-admin 最小装配可传 nil——SeedAdmin 不触碰 tokenStore。
+// StaffService 编排员工管理（U18 列表/详情/创建/编辑/禁用启用/重置口令 + seed-admin
+// 引导）。tokenStore 用于角色/区域变更与禁用时吊销全部会话（fail-closed）、
+// 重置口令时吊销全部会话（U18b）；mailer 为一次性口令邮件通道（U18b：user-svc
+// 自身 SMTP 直发，不经 notify-svc）；seed-admin 最小装配可传 nil——SeedAdmin
+// 不触碰二者。
 type StaffService struct {
 	store      store.Store
 	tokenStore store.TokenStore
+	mailer     Mailer
 	withTx     TxFunc
 }
 
-func NewStaffService(store store.Store, tokenStore store.TokenStore, withTx TxFunc) *StaffService {
-	return &StaffService{store: store, tokenStore: tokenStore, withTx: withTx}
+func NewStaffService(store store.Store, tokenStore store.TokenStore, mailer Mailer, withTx TxFunc) *StaffService {
+	return &StaffService{store: store, tokenStore: tokenStore, mailer: mailer, withTx: withTx}
 }
 
-// StaffItem 员工列表/详情项（密码哈希/证书字段不外露）。
-// StaffItem 员工列表/详情行。json tag 即 REST 响应契约
-// （不含 password_hash——service 层组装时已剔除敏感字段）。
+// StaffItem 员工列表/详情项（§9.1 L982/L987 响应字段权威清单：
+// {user_id, email, name, role, employee_no, region_id, country, language, status,
+// must_change_password, disabled_at, created_at}——不含口令哈希与任何 token）。
 type StaffItem struct {
-	ID                 string    `json:"id"`
-	Email              string    `json:"email"`
-	Name               string    `json:"name"`
-	Role               string    `json:"role"`
-	Status             string    `json:"status"`
-	EmployeeNo         *string   `json:"employee_no"`
-	Country            string    `json:"country"`
-	RegionID           int8      `json:"region_id"`
-	Language           string    `json:"language"`
-	MustChangePassword bool      `json:"must_change_password"`
-	CreatedAt          time.Time `json:"created_at"`
+	UserID             string     `json:"user_id"`
+	Email              string     `json:"email"`
+	Name               string     `json:"name"`
+	Role               string     `json:"role"`
+	Status             string     `json:"status"`
+	EmployeeNo         *string    `json:"employee_no"`
+	RegionID           int16      `json:"region_id"`
+	Country            string     `json:"country"`
+	Language           string     `json:"language"`
+	MustChangePassword bool       `json:"must_change_password"`
+	DisabledAt         *time.Time `json:"disabled_at"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 // StaffListResponse 员工分页列表响应（GC23）。
@@ -86,7 +96,9 @@ type StaffListResponse struct {
 	PageSize int         `json:"page_size"`
 }
 
-// StaffCreateReq 员工创建请求（handler 层 binding 后传入）。
+// StaffCreateReq 员工创建请求（U18 请求体字段权威源：{email, name, employee_no,
+// role, language, region_id, country, password}——除 language/region_id/country 外
+// 均必填，此处由 handler binding 承载必填性；服务层做值域校验）。
 type StaffCreateReq struct {
 	Email      string
 	Password   string
@@ -98,12 +110,21 @@ type StaffCreateReq struct {
 	Role       string
 }
 
-// StaffUpdateReq 员工编辑请求：Name/Language 必填整体更新，
-// Role 非空表示角色变更（AD65 角色分配经编辑端点承载，无独立端点）。
+// StaffUpdateReq 员工编辑请求（U18：含 name/language/role/region_id/country；
+// nil 指针 / 空值 = 不变更，§九 通用约定 ⑧② 覆盖语义——重复提交同值幂等且不写审计）。
 type StaffUpdateReq struct {
-	Name     string
-	Language string
+	Name     *string
+	Language *string
 	Role     string
+	RegionID *int
+	Country  *string
+}
+
+// EmployeeOptionItem 员工选项行（U18 options 端点 minimal 结构）。
+type EmployeeOptionItem struct {
+	UserID     string  `json:"user_id"`
+	Name       string  `json:"name"`
+	EmployeeNo *string `json:"employee_no"`
 }
 
 // SeedAdminConfig 首个 senior_admin 引导配置（对应 BOOTSTRAP_ADMIN_* 7 个
@@ -118,7 +139,8 @@ type SeedAdminConfig struct {
 	Language   string
 }
 
-// ListStaff 分页查询员工（GC23 服务端分页；LIKE 通配符转义在 store 层）。
+// ListStaff 分页查询员工（GC23 服务端分页；LIKE 通配符转义在 store 层；
+// 查询参数 q/role/status，§9.1 L982）。
 func (s *StaffService) ListStaff(ctx context.Context, q store.StaffQuery) (*StaffListResponse, error) {
 	page, pageSize, err := normalizeListPaging(q.Page, q.PageSize)
 	if err != nil {
@@ -149,12 +171,30 @@ func (s *StaffService) GetStaff(ctx context.Context, userID string) (*StaffItem,
 	return &item, nil
 }
 
-// Create 创建员工：密码强度/姓名/工号/区域/国家/语言校验 → 角色限定 5 内部
-// 角色（禁止 customer/supplier）→ bcrypt + must_change_password=1（初始密码
-// 由创建者指定故首登必换，requirements.md U18/U6）→ 事务内 CreateUserTx
-// （role 随行写入，单角色模型无独立角色行）。
+// ListEmployeeOptions 员工选项（U18 options 端点：查询参数 role 必填、仅
+// inspector——OR15 指派驻场监造的下拉数据源；按 name 升序返回 minimal 结构）。
+func (s *StaffService) ListEmployeeOptions(ctx context.Context, role string) ([]EmployeeOptionItem, error) {
+	if role != jwtx.RoleInspector {
+		return nil, apperr.ErrInvalidParam.WithMessage("role must be inspector")
+	}
+	rows, err := s.store.ListEmployeeOptions(ctx, role)
+	if err != nil {
+		return nil, fmt.Errorf("staff: list employee options: %w", err)
+	}
+	items := make([]EmployeeOptionItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, EmployeeOptionItem{UserID: r.ID, Name: r.Name, EmployeeNo: r.EmployeeNo})
+	}
+	return items, nil
+}
+
+// Create 创建员工（U18）：密码强度/姓名/工号/区域/国家/语言校验 → 角色限定 4 内部
+// 角色（禁止 customer/supplier）→ argon2id + must_change_password=1（初始密码
+// 由创建者带外交付故首登必换，U6）→ 事务内 CreateUserTx（role 随行写入，
+// 单角色模型无独立角色行）。成功 200、响应体 = 详情结构且 must_change_password=1
+// （AD1 强制改密跳转依赖此字段随创建响应返回）。
 //
-// 审计：action=staff_created，resource=user:{userID}，附 role/operator_id 字段。
+// 审计：action=staff_manage，resource=user:{userID}，附 role/operator_id 字段。
 func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorID string) (*StaffItem, error) {
 	l := logger.LFromContext(ctx)
 
@@ -163,7 +203,7 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 	}
 	req.Email = model.NormalizeEmail(req.Email) // 与注册/登录同口径，大小写变体不得绕过 uk_email
 	if !validPassword(req.Password) {
-		return nil, apperr.ErrInvalidParam.WithMessage("password must be at least 8 characters and contain letters and digits")
+		return nil, apperr.ErrInvalidParam.WithMessage("password must be at least 10 characters and contain letters and digits")
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
@@ -184,17 +224,17 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 	if !model.ValidLanguage(req.Language) {
 		return nil, apperr.ErrInvalidParam.WithMessage("invalid language")
 	}
-	newHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	newHash, err := model.HashPassword(req.Password)
 	if err != nil {
-		return nil, apperr.ErrInvalidParam.WithMessage("password is too long (72 bytes max)")
+		return nil, fmt.Errorf("staff: hash password: %w", err)
 	}
 
 	u := &model.User{
 		ID:                 uuid.NewString(),
 		Email:              req.Email,
 		Name:               name,
-		PasswordHash:       string(newHash),
-		RegionID:           int8(req.RegionID),
+		PasswordHash:       newHash,
+		RegionID:           int16(req.RegionID),
 		Country:            req.Country,
 		Language:           req.Language,
 		Role:               req.Role,
@@ -211,124 +251,263 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 		if errors.Is(err, model.ErrEmployeeNoDuplicate) {
 			return nil, apperr.ErrFailedPrecondition.WithMessage("employee_no already exists")
 		}
-		l.Error("staff: create failed", zap.String("email", req.Email), zap.Error(err))
+		l.Error("staff: create failed", zap.String("email", logger.MaskEmail(req.Email)), zap.Error(err))
 		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to create staff member, please try again later")
 	}
 
-	logger.AuditWithFields(l, operatorID, auditActionStaffCreated, "user:"+u.ID, "success",
+	logger.AuditWithFields(l, operatorID, auditActionStaffManage, "user:"+u.ID, "success",
 		zap.String("role", req.Role), zap.String("operator_id", operatorID))
-	item := staffItemFromUser(u)
-	return &item, nil
+	// 创建响应体 = 详情结构（U18），含 created_at：该列由 DB DEFAULT CURRENT_TIMESTAMP(3)
+	// 填充（db.InsertRow 跳过零值时间列，D7），内存对象上不存值，故必须回读权威行
+	//（与 Update / SetStatus 的同款口径）。
+	return s.GetStaff(ctx, u.ID)
 }
 
-// Update 编辑员工（name/language 整体更新；role 非空时角色变更，AD65）：
-//   - 角色变更先 `tokenStore.RevokeAll`（fail-closed 先吊销后落库，对齐改密
-//     时序）——吊销写 `user:revoked_at`（TTL 900s）并由 M4 拒绝旧 access token
-//     （access 只带签发时的 role，有效期 15min，不吊销则旧角色在窗口内仍生效），
-//     同时删除该用户全部 refresh 条目（refresh 每次刷新都按 user_id 重读权威
-//     role，不存在"沿用旧 role 存活 7d"的路径）；吊销失败 → 503 且角色不变更。
-//     吊销成功后落库失败为混合状态（会话已吊销但角色未变），重试可恢复。
-//   - 事务内 UpdateUserTx；name 变更时同事务写 UserNameChanged outbox（审计
-//     账——订单冗余名称列为下单时一次性快照，不随事件回写，ganfanon.md S4/S5
-//     快照口径，与 U16 本人改名同口径）；角色变更同事务 UpdateRoleTx。
+// Update 编辑员工（U18：name/language/role/region_id/country 局部更新；nil = 不变更）：
+//   - 角色或 region_id 变更先 `tokenStore.RevokeAll`（fail-closed 先吊销后落库，对齐
+//     改密时序）——吊销写 `user:revoked_at`（TTL 900s）并由 M4 拒绝旧 access token
+//     （access 只带签发时的 role/region_id，有效期 15min，不吊销则旧值在窗口内仍生效），
+//     同时删除该用户全部 refresh 条目（refresh 每次刷新都按 user_id 重读权威行，
+//     不存在"沿用旧 role 存活 7d"的路径）；吊销失败 → 503 且不变更；
+//   - 事务内 UpdateProfileTx +（角色变更）UpdateRoleTx；name 变更时同事务写
+//     UserNameChanged outbox（审计账——订单冗余名称列为下单时一次性快照，不随
+//     事件回写，与 U16 本人改名同口径）；员工亦可经 U16 端点自助改名，两路径并存；
+//   - 同值重复提交幂等：无实际变更时不写审计不发事件（§九 通用约定 ⑧②）。
 //
-// 审计：role 变更 action=role_changed（U11 角色变更口径），否则 staff_updated。
-func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdateReq, operatorID string) error {
+// 审计：role 变更 action=role_changed（U11 角色变更口径），否则 staff_manage。
+// 返回变更后的详情结构（U18：编辑成功 200、响应体 = 变更后详情）。
+func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdateReq, operatorID string) (*StaffItem, error) {
+	l := logger.LFromContext(ctx)
+
+	u, err := s.getStaffUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	// 值域校验 + 实际变更集计算（同值 → 不变更，幂等口径）
+	var namePtr, langPtr, countryPtr *string
+	var regionPtr *int8
+	if req.Name != nil {
+		t := strings.TrimSpace(*req.Name)
+		if t == "" || utf8.RuneCountInString(t) > maxNameLen {
+			return nil, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
+		}
+		if t != u.Name {
+			namePtr = &t
+		}
+	}
+	if req.Language != nil {
+		if !model.ValidLanguage(*req.Language) {
+			return nil, apperr.ErrInvalidParam.WithMessage("invalid language")
+		}
+		if *req.Language != u.Language {
+			langPtr = req.Language
+		}
+	}
+	if req.Country != nil {
+		if !model.ValidCountry(*req.Country) {
+			return nil, apperr.ErrInvalidParam.WithMessage("invalid country code")
+		}
+		if *req.Country != u.Country {
+			countryPtr = req.Country
+		}
+	}
+	if req.RegionID != nil {
+		if !model.ValidRegionIDInt(*req.RegionID) {
+			return nil, apperr.ErrInvalidParam.WithMessage("invalid region_id")
+		}
+		if int16(*req.RegionID) != u.RegionID {
+			r := int8(*req.RegionID)
+			regionPtr = &r
+		}
+	}
+	roleChanged := false
+	if req.Role != "" {
+		if !validStaffRole(req.Role) {
+			return nil, apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
+		}
+		roleChanged = req.Role != u.Role
+	}
+
+	if namePtr == nil && langPtr == nil && countryPtr == nil && regionPtr == nil && !roleChanged {
+		// 幂等：无实际变更，返回当前详情，不写审计不发事件
+		item := staffItemFromUser(u)
+		return &item, nil
+	}
+
+	// 角色或区域变更先吊销全部会话（fail-closed，U18；JWT role/region_id claim 需失效）
+	if roleChanged || regionPtr != nil {
+		// U24：吊销受 2s store 调用预算约束（与 M4 同值），超时按 store 不可用 fail-closed
+		lctx, cancel := storeCtx(ctx)
+		err := s.tokenStore.RevokeAll(lctx, userID)
+		cancel()
+		if err != nil {
+			l.Error("staff: revoke sessions failed", zap.String("user_id", userID), zap.Error(err))
+			return nil, apperr.ErrServiceUnavailable.WithMessage("failed to update staff member, please try again later")
+		}
+	}
+
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := s.store.UpdateProfileTx(ctx, tx, userID, namePtr, langPtr, countryPtr, regionPtr, time.Now()); err != nil {
+			return err
+		}
+		if namePtr != nil {
+			if err := appendUserNameChanged(ctx, tx, userID, *namePtr); err != nil {
+				return err
+			}
+		}
+		if roleChanged {
+			return s.store.UpdateRoleTx(ctx, tx, userID, req.Role, time.Now())
+		}
+		return nil
+	}); err != nil {
+		l.Error("staff: update failed", zap.String("user_id", userID), zap.Error(err))
+		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to update staff member, please try again later")
+	}
+
+	if namePtr != nil {
+		logger.AuditWithFields(l, operatorID, auditActionUserNameChanged, "user:"+userID, "success",
+			zap.String("operator_id", operatorID))
+	}
+	if roleChanged {
+		logger.AuditWithFields(l, operatorID, auditActionRoleChanged, "user:"+userID, "success",
+			zap.String("role", req.Role), zap.String("operator_id", operatorID))
+	}
+	if namePtr == nil && !roleChanged {
+		logger.AuditWithFields(l, operatorID, auditActionStaffManage, "user:"+userID, "success",
+			zap.String("operator_id", operatorID))
+	}
+	return s.GetStaff(ctx, userID)
+}
+
+// SetStatus 禁用/启用员工（U18：请求体 {status}，枚举 active/disabled 二值）。
+// 禁用先吊销全部会话再落库（fail-closed：refresh 不校验 status，不吊销则被禁用者
+// 既有 refresh 可持续续期 7d；M4 只查 user:revoked_at 不查 status）；落库同语句写
+// disabled_at = NOW()。启用不涉及吊销，同语句置 disabled_at = NULL。
+// 同值重复提交幂等（不写审计）。返回变更后的详情结构（成功 200）。
+func (s *StaffService) SetStatus(ctx context.Context, userID, status, operatorID string) (*StaffItem, error) {
+	l := logger.LFromContext(ctx)
+
+	u, err := s.getStaffUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if status != model.UserStatusActive && status != model.UserStatusDisabled {
+		return nil, apperr.ErrInvalidParam.WithMessage("status must be active or disabled")
+	}
+	if u.Status == status {
+		// 幂等：状态未变（含员工本就 active 的 enable 重复提交），不写审计
+		item := staffItemFromUser(u)
+		return &item, nil
+	}
+
+	switch status {
+	case model.UserStatusDisabled:
+		// U24：吊销受 2s store 调用预算约束（与 M4 同值），超时按 store 不可用 fail-closed
+		lctx, cancel := storeCtx(ctx)
+		err := s.tokenStore.RevokeAll(lctx, userID)
+		cancel()
+		if err != nil {
+			l.Error("staff: revoke sessions failed", zap.String("user_id", userID), zap.Error(err))
+			return nil, apperr.ErrServiceUnavailable.WithMessage("failed to disable account, please try again later")
+		}
+		if err := s.store.UpdateStatus(ctx, userID, model.UserStatusDisabled, time.Now()); err != nil {
+			l.Error("staff: disable failed", zap.String("user_id", userID), zap.Error(err))
+			return nil, apperr.ErrServiceUnavailable.WithMessage("failed to disable account, please try again later")
+		}
+		logger.AuditWithFields(l, operatorID, auditActionStaffManage, "user:"+userID, "success",
+			zap.String("operator_id", operatorID))
+	case model.UserStatusActive:
+		if err := s.store.UpdateStatus(ctx, userID, model.UserStatusActive, time.Now()); err != nil {
+			l.Error("staff: enable failed", zap.String("user_id", userID), zap.Error(err))
+			return nil, apperr.ErrServiceUnavailable.WithMessage("failed to enable account, please try again later")
+		}
+		logger.AuditWithFields(l, operatorID, auditActionStaffManage, "user:"+userID, "success",
+			zap.String("operator_id", operatorID))
+	}
+	return s.GetStaff(ctx, userID)
+}
+
+var errResetTargetChanged = errors.New("service: staff reset target changed")
+
+// ResetPassword 重置员工口令（U18b，落地 GC33「管理员重置生成一次性口令」）：
+// 服务端生成满足 U25 强度的一次性口令 → 经 user-svc 自身 SMTP 直发该员工邮箱
+// （不经 notify-svc）→ RevokeAll 吊销该员工全部会话（fail-closed：吊销失败返 503
+// 且不落新 hash、不改标记）→ 同事务置 must_change_password=1 + 新 hash。
+// 响应不返回口令明文（204 由 handler 承载）。
+//
+// 重复调用语义：以最后一次为准——每次调用生成新一次性口令并使前一次口令立即
+// 失效（旧 hash 被覆盖），每次调用均 RevokeAll 并写审计（result=reset_by_admin），
+// 不静默跳过。
+// 目标须存在且 status='active'（否则 404 / FailedPrecondition）、仅 4 内部员工
+// 角色适用（getStaffUser 已限定）。
+func (s *StaffService) ResetPassword(ctx context.Context, userID, operatorID string) error {
 	l := logger.LFromContext(ctx)
 
 	u, err := s.getStaffUser(ctx, userID)
 	if err != nil {
 		return err
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
-		return apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
-	}
-	if !model.ValidLanguage(req.Language) {
-		return apperr.ErrInvalidParam.WithMessage("invalid language")
-	}
-	roleChanged := req.Role != ""
-	if roleChanged && !validStaffRole(req.Role) {
-		return apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
+	if u.Status != model.UserStatusActive {
+		return apperr.ErrFailedPrecondition.WithMessage("target staff member is not active")
 	}
 
-	if roleChanged {
-		if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
-			l.Error("staff: revoke sessions failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to change role, please try again later")
-		}
+	password, err := generateOneTimePassword()
+	if err != nil {
+		return fmt.Errorf("staff: generate one-time password: %w", err)
+	}
+	newHash, err := model.HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("staff: hash one-time password: %w", err)
 	}
 
+	// fail-closed：先吊销全部会话，失败 503 且不落新 hash、不改标记（U18b 同款时序）
+	// U24：吊销受 2s store 调用预算约束（与 M4 同值）
+	lctx, cancel := storeCtx(ctx)
+	err = s.tokenStore.RevokeAll(lctx, userID)
+	cancel()
+	if err != nil {
+		l.Error("staff: revoke sessions for password reset failed", zap.String("user_id", userID), zap.Error(err))
+		return apperr.ErrServiceUnavailable.WithMessage("failed to reset password, please try again later")
+	}
+
+	// 行锁覆盖“落库 + 发信 + 提交”：并发重置按锁获取顺序串行，最后一次提交对应
+	// 最后一封邮件；发送失败则回滚，不使旧口令失效。
 	if err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := s.store.UpdateUserTx(ctx, tx, userID, name, req.Language); err != nil {
+		locked, err := s.store.GetUserByIDTx(ctx, tx, userID, true)
+		if err != nil {
 			return err
 		}
-		if name != u.Name {
-			if err := appendUserNameChanged(ctx, tx, userID, name); err != nil {
-				return err
-			}
+		if locked.Status != model.UserStatusActive || !validStaffRole(locked.Role) {
+			return errResetTargetChanged
 		}
-		if roleChanged {
-			return s.store.UpdateRoleTx(ctx, tx, userID, req.Role)
+		subject := "Your one-time password"
+		body := "Your administrator has reset your password. Your one-time password is: " + password + "\nYou must change it at first sign-in."
+		if err := s.mailer.Send(ctx, locked.Email, subject, body); err != nil {
+			return fmt.Errorf("staff: send one-time password: %w", err)
 		}
-		return nil
+		return s.store.UpdatePasswordTx(ctx, tx, userID, newHash, true, time.Now())
 	}); err != nil {
-		l.Error("staff: update failed", zap.String("user_id", userID), zap.Error(err))
-		return apperr.ErrServiceUnavailable.WithMessage("failed to update staff member, please try again later")
+		if errors.Is(err, errResetTargetChanged) {
+			return apperr.ErrFailedPrecondition.WithMessage("target staff member is no longer active")
+		}
+		l.Error("staff: reset password failed", zap.String("user_id", userID), zap.Error(err))
+		return apperr.ErrServiceUnavailable.WithMessage("failed to reset password, please try again later")
 	}
 
-	if roleChanged {
-		logger.AuditWithFields(l, operatorID, auditActionRoleChanged, "user:"+userID, "success",
-			zap.String("role", req.Role), zap.String("operator_id", operatorID))
-	} else {
-		logger.AuditWithFields(l, operatorID, auditActionStaffUpdated, "user:"+userID, "success",
-			zap.String("operator_id", operatorID))
-	}
+	logger.AuditWithFields(l, operatorID, auditActionEmployeePasswordReset, "user:"+userID, "reset_by_admin",
+		zap.String("operator_id", operatorID))
 	return nil
 }
 
-// SetStatus 禁用/启用员工。禁用先吊销全部会话再置 disabled（fail-closed：
-// refresh 不校验 status，不吊销则被禁用者既有 refresh 可持续续期 7d；
-// 吊销失败 → 503 且状态不变）；启用不吊销。
-// 审计：staff_disabled / staff_enabled。
-func (s *StaffService) SetStatus(ctx context.Context, userID, action, operatorID string) error {
-	l := logger.LFromContext(ctx)
-
-	if _, err := s.getStaffUser(ctx, userID); err != nil {
-		return err
-	}
-
-	switch action {
-	case "disable":
-		if err := s.tokenStore.RevokeAll(ctx, userID); err != nil {
-			l.Error("staff: revoke sessions failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to disable account, please try again later")
-		}
-		if err := s.store.UpdateStatus(ctx, userID, model.UserStatusDisabled); err != nil {
-			l.Error("staff: disable failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to disable account, please try again later")
-		}
-		logger.Audit(l, operatorID, auditActionStaffDisabled, "user:"+userID, "success")
-	case "enable":
-		if err := s.store.UpdateStatus(ctx, userID, model.UserStatusActive); err != nil {
-			l.Error("staff: enable failed", zap.String("user_id", userID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to enable account, please try again later")
-		}
-		logger.Audit(l, operatorID, auditActionStaffEnabled, "user:"+userID, "success")
-	default:
-		return apperr.ErrInvalidParam.WithMessage("invalid operation")
-	}
-	return nil
-}
-
-// SeedAdmin 首个 senior_admin 引导（requirements.md U18/DP3）：
+// SeedAdmin 首个 senior_admin 引导（U18a / DP3）：
 //   - 任一引导凭证缺失/非法 → fail-fast（env 读取在 cmd 层，不落仓库）；
 //   - 已存在 senior_admin → 记 INFO 直接返回（幂等，不覆盖不报错）；
-//   - 否则事务创建：bcrypt、must_change_password=1（初始密码带外交付首登必换）、
+//   - 否则事务创建：argon2id、must_change_password=1（初始密码带外交付首登必换）、
 //     cert 三字段 NULL（员工无 CA 证书）、role=senior_admin 随行写入。
 //
-// 不触碰 tokenStore（seed-admin 最小装配可传 nil）。
-// 审计：action=staff_created，field=bootstrap。
+// 不触碰 tokenStore / mailer（seed-admin 最小装配可传 nil）。
+// 审计：action=staff_manage，field=bootstrap。
 func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error {
 	l := logger.LFromContext(ctx)
 
@@ -337,7 +516,7 @@ func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error
 	}
 	cfg.Email = model.NormalizeEmail(cfg.Email) // 与注册/登录同口径
 	if !validPassword(cfg.Password) {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_PASSWORD 须至少 8 位且包含字母和数字")
+		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_PASSWORD 须至少 10 位且包含字母和数字")
 	}
 	name := strings.TrimSpace(cfg.Name)
 	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
@@ -358,7 +537,7 @@ func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error
 	}
 
 	// activeOnly：禁用中的 senior_admin 不应阻塞重新引导（引导目的是恢复可用管理员）
-	ids, err := s.store.GetUserIDsByRoles(ctx, []string{model.RoleSeniorAdmin}, true)
+	ids, err := s.store.GetUserIDsByRoles(ctx, []string{jwtx.RoleSeniorAdmin}, true)
 	if err != nil {
 		return fmt.Errorf("seed-admin: check existing senior_admin: %w", err)
 	}
@@ -368,19 +547,48 @@ func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error
 		return nil
 	}
 
-	newHash, err := bcrypt.GenerateFromPassword([]byte(cfg.Password), bcrypt.DefaultCost)
+	newHash, err := model.HashPassword(cfg.Password)
 	if err != nil {
-		return fmt.Errorf("seed-admin: password 过长（最多 72 字节）: %w", err)
+		return fmt.Errorf("seed-admin: hash password: %w", err)
 	}
+
+	// 无 active senior_admin 时，若同邮箱是禁用的 senior_admin，则恢复原行而非
+	// 新插导致 uk_email / uk_employee_no 冲突（U18a：禁用中的不阻塞重新引导）。
+	if existing, getErr := s.store.GetUserByEmail(ctx, cfg.Email); getErr == nil {
+		if existing.Role != jwtx.RoleSeniorAdmin || existing.Status != model.UserStatusDisabled {
+			return fmt.Errorf("seed-admin: 邮箱已占用")
+		}
+		reactivated := false
+		if err := s.withTx(ctx, func(tx *sql.Tx) error {
+			var err error
+			reactivated, err = s.store.ReactivateSeedAdminTx(ctx, tx, existing.ID, newHash, name, employeeNo,
+				cfg.Country, cfg.Language, int8(cfg.RegionID), time.Now())
+			return err
+		}); err != nil {
+			if errors.Is(err, model.ErrEmployeeNoDuplicate) {
+				return fmt.Errorf("seed-admin: 工号已占用: %w", err)
+			}
+			return fmt.Errorf("seed-admin: reactivate disabled admin: %w", err)
+		}
+		if !reactivated {
+			return fmt.Errorf("seed-admin: 禁用管理员状态已变化，请重试")
+		}
+		logger.AuditWithFields(l, existing.ID, auditActionStaffManage, "user:"+existing.ID, "success",
+			zap.String("field", "bootstrap_reactivated"))
+		return nil
+	} else if !errors.Is(getErr, model.ErrUserNotFound) {
+		return fmt.Errorf("seed-admin: check existing email: %w", getErr)
+	}
+
 	u := &model.User{
 		ID:                 uuid.NewString(),
 		Email:              cfg.Email,
 		Name:               name,
-		PasswordHash:       string(newHash),
-		RegionID:           int8(cfg.RegionID),
+		PasswordHash:       newHash,
+		RegionID:           int16(cfg.RegionID),
 		Country:            cfg.Country,
 		Language:           cfg.Language,
-		Role:               model.RoleSeniorAdmin,
+		Role:               jwtx.RoleSeniorAdmin,
 		Status:             model.UserStatusActive,
 		EmployeeNo:         &employeeNo,
 		MustChangePassword: true,
@@ -397,9 +605,48 @@ func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error
 		return fmt.Errorf("seed-admin: create user: %w", err)
 	}
 
-	logger.AuditWithFields(l, u.ID, auditActionStaffCreated, "user:"+u.ID, "success",
+	logger.AuditWithFields(l, u.ID, auditActionStaffManage, "user:"+u.ID, "success",
 		zap.String("field", "bootstrap"))
 	return nil
+}
+
+// generateOneTimePassword 生成满足 U25 强度的一次性口令（12 位，保证至少一个
+// 字母与一个数字；crypto/rand 无偏采样）。
+func generateOneTimePassword() (string, error) {
+	// 字母区 48 字符（大小写各 24，去易混淆 l/o/I/O）+ 数字区 8 字符
+	const letters = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+	const digits = "23456789"
+	const length = 12
+	out := make([]byte, length)
+	for i := range out {
+		pool := letters + digits
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
+		if err != nil {
+			return "", err
+		}
+		out[i] = pool[n.Int64()]
+	}
+	// 保证字母+数字各至少一位（首位置字母、末位置数字，其余随机）
+	first, err := randIndex(len(letters))
+	if err != nil {
+		return "", err
+	}
+	last, err := randIndex(len(digits))
+	if err != nil {
+		return "", err
+	}
+	out[0] = letters[first]
+	out[length-1] = digits[last]
+	return string(out), nil
+}
+
+func randIndex(n int) (int, error) {
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		// 安全凭据生成不得静默降熵：随机源失败必须让调用方感知。
+		return 0, fmt.Errorf("staff: crypto/rand index: %w", err)
+	}
+	return int(v.Int64()), nil
 }
 
 // getStaffUser 查用户并限定为员工角色：不存在或非员工 → 404。
@@ -420,16 +667,17 @@ func (s *StaffService) getStaffUser(ctx context.Context, userID string) (*model.
 // staffItemFromUser 映射 model.User 为员工列表/详情项。
 func staffItemFromUser(u *model.User) StaffItem {
 	return StaffItem{
-		ID:                 u.ID,
+		UserID:             u.ID,
 		Email:              u.Email,
 		Name:               u.Name,
 		Role:               u.Role,
 		Status:             u.Status,
 		EmployeeNo:         u.EmployeeNo,
-		Country:            u.Country,
 		RegionID:           u.RegionID,
+		Country:            u.Country,
 		Language:           u.Language,
 		MustChangePassword: u.MustChangePassword,
+		DisabledAt:         u.DisabledAt,
 		CreatedAt:          u.CreatedAt,
 	}
 }

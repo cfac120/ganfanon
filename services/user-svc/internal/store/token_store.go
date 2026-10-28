@@ -44,6 +44,12 @@ func refreshLookupKey(tokenHash string) string { return "user:refresh_lookup:" +
 func refreshIdxKey(userID string) string       { return "user:refresh_idx:" + userID }
 func revokedAtKey(userID string) string        { return "user:revoked_at:" + userID }
 
+// tokenTime 固定 9 位小数，保证 Redis Lua 内 created_at 与 revoked_at 可直接按
+// 字符串比较（RFC3339Nano 省略尾零会导致字典序与时间序不一致）。
+func tokenTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
 // RefreshEntry 是 `user:refresh:{user_id}:{token_hash}` Hash 的投影。
 type RefreshEntry struct {
 	Status      string
@@ -116,6 +122,11 @@ func NewRedisTokenStore(rdb *redis.Client) TokenStore {
 // KEYS：1=旧条目 2=新条目 3=idx 4=新条目反查键；ARGV：1=旧 hash 2=新 hash 3=新 payload
 // 4=now 5=TTL 秒 6=user_id
 const rotateScript = `
+local created = redis.call('HGET', KEYS[1], 'created_at')
+local revoked = redis.call('GET', KEYS[5])
+if revoked and (not created or created <= revoked) then
+  return {'missing', '', ''}
+end
 local status = redis.call('HGET', KEYS[1], 'status')
 if not status then
   return {'missing', '', ''}
@@ -139,6 +150,11 @@ const reissueScript = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
   return 'missing'
 end
+local created = redis.call('HGET', KEYS[1], 'created_at')
+local revoked = redis.call('GET', KEYS[5])
+if revoked and (not created or created <= revoked) then
+  return 'missing'
+end
 redis.call('HSET', KEYS[1], 'replaced_by', ARGV[2])
 if redis.call('HEXISTS', KEYS[1], 'used_at') == 0 then
   redis.call('HSET', KEYS[1], 'used_at', ARGV[4])
@@ -157,7 +173,7 @@ func (s redisTokenStore) Issue(ctx context.Context, userID, tokenHash, payloadCi
 	fields := map[string]any{
 		"status":     RefreshStatusActive,
 		"payload":    payloadCipher,
-		"created_at": now.Format(time.RFC3339Nano),
+		"created_at": tokenTime(now),
 	}
 	if rotatedFrom != "" {
 		fields["rotated_from"] = rotatedFrom
@@ -176,8 +192,8 @@ func (s redisTokenStore) Issue(ctx context.Context, userID, tokenHash, payloadCi
 
 func (s redisTokenStore) Rotate(ctx context.Context, userID, oldHash, newHash, newPayloadCipher string, now time.Time) (RotateResult, error) {
 	raw, err := s.rdb.Eval(ctx, rotateScript,
-		[]string{refreshEntryKey(userID, oldHash), refreshEntryKey(userID, newHash), refreshIdxKey(userID), refreshLookupKey(newHash)},
-		oldHash, newHash, newPayloadCipher, now.Format(time.RFC3339Nano), int(refreshTTL.Seconds()), userID,
+		[]string{refreshEntryKey(userID, oldHash), refreshEntryKey(userID, newHash), refreshIdxKey(userID), refreshLookupKey(newHash), revokedAtKey(userID)},
+		oldHash, newHash, newPayloadCipher, tokenTime(now), int(refreshTTL.Seconds()), userID,
 	).Slice()
 	if err != nil {
 		return RotateResult{}, fmt.Errorf("token store: rotate: %w", err)
@@ -200,8 +216,8 @@ func (s redisTokenStore) Rotate(ctx context.Context, userID, oldHash, newHash, n
 
 func (s redisTokenStore) Reissue(ctx context.Context, userID, oldHash, newHash, newPayloadCipher string, now time.Time) error {
 	reply, err := s.rdb.Eval(ctx, reissueScript,
-		[]string{refreshEntryKey(userID, oldHash), refreshEntryKey(userID, newHash), refreshIdxKey(userID), refreshLookupKey(newHash)},
-		oldHash, newHash, newPayloadCipher, now.Format(time.RFC3339Nano), int(refreshTTL.Seconds()), userID,
+		[]string{refreshEntryKey(userID, oldHash), refreshEntryKey(userID, newHash), refreshIdxKey(userID), refreshLookupKey(newHash), revokedAtKey(userID)},
+		oldHash, newHash, newPayloadCipher, tokenTime(now), int(refreshTTL.Seconds()), userID,
 	).Text()
 	if err != nil {
 		return fmt.Errorf("token store: reissue: %w", err)
@@ -228,62 +244,72 @@ func (s redisTokenStore) Entry(ctx context.Context, userID, tokenHash string) (R
 	}
 	e.CreatedAt = parseTimeOrZero(raw["created_at"])
 	if s, ok := raw["used_at"]; ok && s != "" {
-		e.UsedAt, e.HasUsedAt = parseTimeOrZero(s), true
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			e.UsedAt, e.HasUsedAt = t, true
+		}
 	}
 	return e, true, nil
 }
 
-// RevokeAll 吊销全部会话。时序 fail-closed（U24）：先写吊销时间戳（失败即返回，
-// 不得进入删除阶段——否则会出现"部分删除但 access token 未失效"的中间态）。
+// revokeEntryScript 删除单个已判定属于本次吊销边界的 refresh 条目、反查键，
+// 并从 idx 精确移除成员（不 DEL 整个 idx，避免误删并发新建会话）。
+// KEYS: 1=entry 2=lookup 3=idx；ARGV: 1=hash
+var revokeEntryScript = redis.NewScript(`
+redis.call('DEL', KEYS[1])
+redis.call('DEL', KEYS[2])
+redis.call('SREM', KEYS[3], ARGV[1])
+return 1
+`)
+
+// RevokeAll 吊销全部会话。先写 revoked_at 形成吊销边界，再删除 idx 成员与扫描
+// 兜底得到的条目。SCAN 在 Go 侧分批执行，避免单个 Lua 阻塞 Redis；删除脚本按
+// created_at 跳过吊销后新建的会话，因此并发 Issue/rotation 不会被误删。
 func (s redisTokenStore) RevokeAll(ctx context.Context, userID string) error {
-	if err := s.rdb.Set(ctx, revokedAtKey(userID), time.Now().Format(time.RFC3339Nano), revokedAtTTL).Err(); err != nil {
-		return fmt.Errorf("token store: revoke all: %w", err)
+	revokedAt := time.Now().UTC()
+	revokedAtText := tokenTime(revokedAt)
+	if err := s.rdb.Set(ctx, revokedAtKey(userID), revokedAtText, revokedAtTTL).Err(); err != nil {
+		return fmt.Errorf("token store: revoke all: write revoked_at: %w", err)
 	}
 
+	seen := make(map[string]struct{})
 	hashes, err := s.rdb.SMembers(ctx, refreshIdxKey(userID)).Result()
 	if err != nil {
-		return fmt.Errorf("token store: revoke all: %w", err)
+		return fmt.Errorf("token store: revoke all: read idx: %w", err)
 	}
-	if len(hashes) == 0 {
-		// Set 异常缺失（脏数据 / 历史键）→ SCAN 兜底枚举该用户的条目键
-		hashes, err = s.scanEntryHashes(ctx, userID)
-		if err != nil {
-			return err
+	for _, hash := range hashes {
+		seen[hash] = struct{}{}
+	}
+	prefix := refreshEntryPrefix(userID)
+	iter := s.rdb.Scan(ctx, 0, prefix+"*", 100).Iterator()
+	for iter.Next(ctx) {
+		hash := strings.TrimPrefix(iter.Val(), prefix)
+		if hash != "" {
+			seen[hash] = struct{}{}
 		}
 	}
-
-	pipe := s.rdb.TxPipeline()
-	for _, h := range hashes {
-		pipe.Del(ctx, refreshEntryKey(userID, h))
-		pipe.Del(ctx, refreshLookupKey(h))
+	if err := iter.Err(); err != nil {
+		return fmt.Errorf("token store: revoke all: scan: %w", err)
 	}
-	pipe.Del(ctx, refreshIdxKey(userID))
-	if _, err := pipe.Exec(ctx); err != nil {
-		return fmt.Errorf("token store: revoke all: %w", err)
+
+	for hash := range seen {
+		createdAt, err := s.rdb.HGet(ctx, refreshEntryKey(userID, hash), "created_at").Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return fmt.Errorf("token store: revoke all: read entry time: %w", err)
+		}
+		if err == nil {
+			created, parseErr := time.Parse(time.RFC3339Nano, createdAt)
+			if parseErr == nil && created.After(revokedAt) {
+				continue // 吊销边界之后新建的会话
+			}
+		}
+		if err := revokeEntryScript.Run(ctx, s.rdb,
+			[]string{refreshEntryKey(userID, hash), refreshLookupKey(hash), refreshIdxKey(userID)},
+			hash,
+		).Err(); err != nil {
+			return fmt.Errorf("token store: revoke all: delete entry: %w", err)
+		}
 	}
 	return nil
-}
-
-// scanEntryHashes 以 SCAN 枚举 `user:refresh:{userID}:*` 并剥出 token_hash（J10 兜底口径）。
-func (s redisTokenStore) scanEntryHashes(ctx context.Context, userID string) ([]string, error) {
-	prefix := refreshEntryPrefix(userID)
-	var (
-		cursor uint64
-		hashes []string
-	)
-	for {
-		keys, next, err := s.rdb.Scan(ctx, cursor, prefix+"*", 100).Result()
-		if err != nil {
-			return nil, fmt.Errorf("token store: revoke all scan: %w", err)
-		}
-		for _, k := range keys {
-			hashes = append(hashes, strings.TrimPrefix(k, prefix))
-		}
-		if next == 0 {
-			return hashes, nil
-		}
-		cursor = next
-	}
 }
 
 // RevokedAt 返回该用户最近一次"吊销全部"时刻；从未吊销返回零值。

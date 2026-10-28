@@ -7,8 +7,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// CRLKey 是 Redis CRL Set 的唯一 key，ca-svc 内所有 CRL 操作统一使用此常量。
-const CRLKey = "ca:crl"
+// crlKey 是 Redis CRL Set 的唯一 key，ca-svc 内所有 CRL 操作统一使用此常量（GC17 附表 A）。
+// 未导出：无包外消费点。
+const crlKey = "ca:crl"
 
 // Cache 定义 Redis CRL Set 缓存层接口。
 // 仅含吊销 serial 集合操作，不含根证书/公钥缓存。
@@ -37,7 +38,7 @@ func (c *redisCache) AddRevoked(ctx context.Context, serialNumber string) error 
 	if serialNumber == "" {
 		return fmt.Errorf("cache: AddRevoked: serialNumber must not be empty")
 	}
-	return c.client.SAdd(ctx, CRLKey, serialNumber).Err()
+	return c.client.SAdd(ctx, crlKey, serialNumber).Err()
 }
 
 // IsRevoked 检查 serialNumber 是否在 CRL Set 中。
@@ -46,5 +47,5 @@ func (c *redisCache) IsRevoked(ctx context.Context, serialNumber string) (bool, 
 	if serialNumber == "" {
 		return false, fmt.Errorf("cache: IsRevoked: serialNumber must not be empty")
 	}
-	return c.client.SIsMember(ctx, CRLKey, serialNumber).Result()
+	return c.client.SIsMember(ctx, crlKey, serialNumber).Result()
 }

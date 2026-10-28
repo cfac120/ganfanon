@@ -3,8 +3,8 @@ package contract
 import (
 	"context"
 
-	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
+	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
 )
 
 // 窄接口（由消费方定义，Go 惯用法：接口定义在使用处）：

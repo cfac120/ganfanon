@@ -461,10 +461,10 @@ func TestUnmarshalBaseConfig_InvalidPortType(t *testing.T) {
 	assert.Contains(t, err.Error(), "unmarshal base config")
 }
 
-// TestLoad_SucceedsWithoutLogger 锁定 logger 前置依赖已解耦：pkg/logger 回退为 no-op 后
-// Load 内部 logger.L() 不再 panic——即便调用方错序 bootstrap（config 先于 logger），
-// Load 仍正常返回（WARN/INFO 静默落 no-op），不把可恢复的装配问题升级成 panic。
-func TestLoad_SucceedsWithoutLogger(t *testing.T) {
+// TestLoad_PanicsWithoutLogger 锁定 ST8 bootstrap 顺序（logger → config）为硬前置：
+// Load 内部经 logger.L() 写 WARN/INFO，未初始化时按 L13 panic——fail-fast 暴露
+// 装配错误，不静默丢日志（L13 已无 no-op 回退）。
+func TestLoad_PanicsWithoutLogger(t *testing.T) {
 	logger.Reset()
 	t.Cleanup(func() { viper.Reset() })
 
@@ -472,10 +472,9 @@ func TestLoad_SucceedsWithoutLogger(t *testing.T) {
 	envPath := filepath.Join(dir, ".env")
 	require.NoError(t, os.WriteFile(envPath, []byte("K=v"), 0o644))
 
-	var err error
-	require.NotPanics(t, func() { err = config.Load(envPath) },
-		"logger 未初始化时 Load 不得 panic（logger.L() 已回退为 no-op）")
-	require.NoError(t, err, "Load 在无 logger 时仍应正常返回")
+	// ST8 bootstrap 顺序 logger → config：Load 内部经 logger.L() 写 WARN/INFO，
+	// 未初始化时按 L13 panic（fail-fast 暴露装配错误，不静默丢日志）。
+	assert.Panics(t, func() { _ = config.Load(envPath) })
 }
 
 // TestMustLoad_PanicsOnError 验证 MustLoad 在 Load 返错时 panic（panic-on-error 契约）。

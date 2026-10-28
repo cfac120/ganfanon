@@ -10,6 +10,10 @@ var (
 	// ErrContractNotFound 表示按 order_id 未找到合同记录（提交/作废/查询分支各异，见映射表）。
 	ErrContractNotFound = errors.New("contract: not found")
 
+	// ErrCertNotFound 表示归属校验时证书记录不存在（CT3 ④ 前置）。独立哨兵：与合同缺席
+	// （ErrContractNotFound）语义不同源，不共用；映射同码 FailedPrecondition（与 CA3 ① 同码）。
+	ErrCertNotFound = errors.New("contract: cert not found")
+
 	// ErrContractVoided 表示合同已作废（渲染与签章拒绝；作废本身对 voided 幂等成功、不产生本错误）。
 	ErrContractVoided = errors.New("contract: voided")
 

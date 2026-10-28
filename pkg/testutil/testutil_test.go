@@ -97,7 +97,7 @@ func TestObserverLoggerRestoreToNil(t *testing.T) {
 	})
 
 	assert.Nil(t, logger.Current(), "cleanup 应走 Reset 回到未初始化态")
-	assert.NotNil(t, logger.L(), "复位为 nil 后 L() 回退为非 nil no-op logger（不再 panic）")
+	assert.Panics(t, func() { logger.L() }, "复位为 nil 后 L() 按 L13 panic（不设 no-op 回退）")
 }
 
 // TestObserverLoggerRestoreToPrev 锁非 nil 前值的保存-恢复：外层装的 marker 必须在

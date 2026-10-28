@@ -19,7 +19,8 @@ import (
 )
 
 // Worker 是 Outbox 发布端 Worker，负责轮询 outbox 表、投递 Kafka、重试与死信处理。
-// 日志直连 logger.L()/LFromContext（pkg/logger 未初始化时回退为 no-op，不会 panic、不拖垮轮询协程）。
+// 日志直连 logger.L()/LFromContext（运行前 main 侧 MustNew 初始化；未初始化时
+// L() 按 L13 panic——Start/shutdown 路径均在 bootstrap 之后）。
 // 测试时通过 sarama.MockBroker（真实 TCP）验证序列化→Kafka 完整链路。
 type Worker struct {
 	db         *sql.DB
@@ -36,9 +37,13 @@ type Worker struct {
 	// pollInterval 的 DB 轮询与 COUNT 查询翻倍、两个循环并发对同一张表跑
 	// cleanupPublished 的 DELETE 循环，且 pending_count gauge 被互相覆盖而失真）。
 	// shutdownDone 仅用于让「已关停后又 Start」的装配错误在日志中可辨。
+	// startMu 串行化「检查 started → 启动循环 → 发布 shutdown」三步：atomic.Bool
+	// 只保证单次读写的原子性，不保证三步整体的原子性，并发 Start 会双双通过
+	// 检查、各自起循环并对普通字段 shutdown 产生数据竞争。
+	startMu      sync.Mutex
 	started      atomic.Bool
 	shutdownDone atomic.Bool
-	// shutdown 缓存首次 Start 返回的闭包，供二次 Start 复用。
+	// shutdown 缓存首次 Start 返回的闭包，供二次 Start 复用（写入在 startMu 内）。
 	shutdown func(timeout time.Duration)
 }
 
@@ -106,15 +111,14 @@ func (w *Worker) Start(ctx context.Context) func(timeout time.Duration) {
 	// time.NewTicker panic 并带走进程。此处不启动循环，返回 no-op shutdown 并关闭
 	// producer（Start 是此路径上唯一持有 producer 的地方，不关即永久泄漏连接）。
 	if err := w.cfg.validate(); err != nil {
-		logger.L().Error("outbox worker config invalid, worker not started", zap.Error(err))
-		if w.producer != nil {
-			if cerr := w.producer.Close(); cerr != nil {
-				logger.L().Warn("outbox failed to close producer after invalid config",
-					zap.Error(cerr))
-			}
-		}
+		w.rejectInvalidConfig(err)
 		return func(time.Duration) {}
 	}
+
+	// startMu 串行化以下全程：并发二次 Start 阻塞到首次完成后才走到检查，
+	// 恒取到同一 shutdown 闭包（幂等契约 + 无数据竞争）。
+	w.startMu.Lock()
+	defer w.startMu.Unlock()
 
 	// 已启动过：直接返回同一个 shutdown（不新起循环），并留一条 WARN 让
 	// 「重复 Start」这一装配错误可观测——静默多一个后台循环只会表现为
@@ -150,8 +154,34 @@ func (w *Worker) Start(ctx context.Context) func(timeout time.Duration) {
 		}
 	}()
 
-	shutdown := func(timeout time.Duration) {
-		shutdownOnce.Do(func() {
+	shutdown := w.buildShutdownFn(cancel, done, &shutdownOnce)
+
+	// 发布 shutdown 闭包、再置 started（均在 startMu 保护内，无竞态）。
+	w.shutdown = shutdown
+	w.started.Store(true)
+	return w.shutdown
+}
+
+// rejectInvalidConfig 处理 Start 的零值 / 被改坏配置兜底路径：记 ERROR 并关闭
+// producer。Start 是此路径上唯一持有 producer 的地方，不关即永久泄漏连接。
+func (w *Worker) rejectInvalidConfig(err error) {
+	logger.L().Error("outbox worker config invalid, worker not started", zap.Error(err))
+	if w.producer == nil {
+		return
+	}
+	if cerr := w.producer.Close(); cerr != nil {
+		logger.L().Warn("outbox failed to close producer after invalid config",
+			zap.Error(cerr))
+	}
+}
+
+// buildShutdownFn 构造优雅关闭闭包：取消循环并等待退出，timeout 为最长等待
+// 时间；超时后仍给 shutdownFinalWait 收尾宽限，循环仍未退出则放弃等待直接
+// 返回（不关闭 producer，由进程退出回收），保证 shutdown 有限时间返回。
+// once 由调用方持有并传入：二次 Start 复用同一闭包时不得重复执行关闭流程。
+func (w *Worker) buildShutdownFn(cancel context.CancelFunc, done chan struct{}, once *sync.Once) func(timeout time.Duration) {
+	return func(timeout time.Duration) {
+		once.Do(func() {
 			w.shutdownDone.Store(true)
 			cancel()
 			timer := time.NewTimer(timeout)
@@ -186,11 +216,6 @@ func (w *Worker) Start(ctx context.Context) func(timeout time.Duration) {
 			}
 		})
 	}
-
-	// 先发布 shutdown 闭包、再置 started：置位在前会让并发二次 Start 拿到 nil 闭包。
-	w.shutdown = shutdown
-	w.started.Store(true)
-	return w.shutdown
 }
 
 // shutdownFinalWait 是 shutdown 超时后等待循环退出的收尾宽限上限，

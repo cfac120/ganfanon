@@ -29,6 +29,12 @@ func signatureColumns() []string {
 	return []string{"id", "order_id", "cert_id", "document_hash", "signature", "signed_ip", "signed_at"}
 }
 
+// contractMetaColumns 是只读投影的显式列清单（不含 content，与 store 的查询同序）。
+func contractMetaColumns() []string {
+	return []string{"id", "order_id", "customer_id", "status", "document_hash",
+		"created_at", "signed_at", "voided_at", "updated_at"}
+}
+
 func TestMySQLStore_CreateContract(t *testing.T) {
 	now := time.Now().Truncate(time.Second).UTC()
 
@@ -41,7 +47,7 @@ func TestMySQLStore_CreateContract(t *testing.T) {
 
 		store := NewMySQLStore(db)
 		err = store.CreateContract(context.Background(), &ContractRecord{
-			ID: "c-1", OrderID: "o-1", CustomerID: "cu-1", Status: StatusGenerated,
+			ID: "c-1", OrderID: "o-1", CustomerID: "cu-1", Status: statusGenerated,
 			Content: "content", DocumentHash: "hash", CreatedAt: now, UpdatedAt: now,
 		})
 		require.NoError(t, err)
@@ -57,7 +63,7 @@ func TestMySQLStore_CreateContract(t *testing.T) {
 
 		store := NewMySQLStore(db)
 		err = store.CreateContract(context.Background(), &ContractRecord{
-			ID: "c-1", OrderID: "o-1", CustomerID: "cu-1", Status: StatusGenerated,
+			ID: "c-1", OrderID: "o-1", CustomerID: "cu-1", Status: statusGenerated,
 			Content: "content", DocumentHash: "hash", CreatedAt: now, UpdatedAt: now,
 		})
 		require.Error(t, err)
@@ -73,7 +79,7 @@ func TestMySQLStore_CreateContract(t *testing.T) {
 
 		store := NewMySQLStore(db)
 		err = store.CreateContract(context.Background(), &ContractRecord{
-			ID: "c-1", OrderID: "o-1", CustomerID: "cu-1", Status: StatusGenerated,
+			ID: "c-1", OrderID: "o-1", CustomerID: "cu-1", Status: statusGenerated,
 			Content: "content", DocumentHash: "hash", CreatedAt: now, UpdatedAt: now,
 		})
 		require.Error(t, err)
@@ -98,7 +104,7 @@ func TestMySQLStore_FindContractByOrderID(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 		rows := sqlmock.NewRows(contractColumns()).
-			AddRow("c-1", "o-1", "cu-1", StatusGenerated, "content", "hash", now, nil, nil, now)
+			AddRow("c-1", "o-1", "cu-1", statusGenerated, "content", "hash", now, nil, nil, now)
 		mock.ExpectQuery("SELECT \\* FROM contracts WHERE order_id = \\?").
 			WithArgs("o-1").WillReturnRows(rows)
 
@@ -141,6 +147,49 @@ func TestMySQLStore_FindContractByOrderID(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 		_, err = NewMySQLStore(db).FindContractByOrderID(context.Background(), "")
+		require.Error(t, err)
+	})
+}
+
+// TestMySQLStore_FindContractMetaByOrderID 覆盖只读投影：查询必须不取 content LONGTEXT
+// （CT2 闸门 ≤2MB，作废 / 状态查询不需要正文），且投影列逐字段往返。
+func TestMySQLStore_FindContractMetaByOrderID(t *testing.T) {
+	now := time.Now().Truncate(time.Second).UTC()
+
+	t.Run("命中且查询不取 content", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		rows := sqlmock.NewRows(contractMetaColumns()).
+			AddRow("c-1", "o-1", "cu-1", statusGenerated, "hash", now, nil, nil, now)
+		// 正则钉住列清单：出现 content 即本用例失败（退回 SELECT * 会被抓到）
+		mock.ExpectQuery(`SELECT id, order_id, customer_id, status, document_hash,\s+created_at, signed_at, voided_at, updated_at\s+FROM contracts WHERE order_id = \?`).
+			WithArgs("o-1").WillReturnRows(rows)
+
+		meta, err := NewMySQLStore(db).FindContractMetaByOrderID(context.Background(), "o-1")
+		require.NoError(t, err)
+		require.NotNil(t, meta)
+		assert.Equal(t, "c-1", meta.ID)
+		assert.Equal(t, statusGenerated, meta.Status)
+		assert.Equal(t, "hash", meta.DocumentHash)
+		assert.Nil(t, meta.SignedAt, "NULL signed_at 必须为 nil 指针")
+		assert.Nil(t, meta.VoidedAt)
+		assert.Equal(t, now, meta.UpdatedAt)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("未命中 → (nil, nil)；空 orderID 防御", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		mock.ExpectQuery("FROM contracts WHERE order_id = \\?").
+			WithArgs("o-x").WillReturnRows(sqlmock.NewRows(contractMetaColumns()))
+
+		meta, err := NewMySQLStore(db).FindContractMetaByOrderID(context.Background(), "o-x")
+		require.NoError(t, err)
+		assert.Nil(t, meta)
+
+		_, err = NewMySQLStore(db).FindContractMetaByOrderID(context.Background(), "")
 		require.Error(t, err)
 	})
 }
@@ -230,7 +279,7 @@ func TestMySQLStore_TxVariants(t *testing.T) {
 
 	t.Run("FindContractByOrderIDTx 命中", func(t *testing.T) {
 		rows := sqlmock.NewRows(contractColumns()).
-			AddRow("c-1", "o-1", "cu-1", StatusGenerated, "content", "hash", now, nil, nil, now)
+			AddRow("c-1", "o-1", "cu-1", statusGenerated, "content", "hash", now, nil, nil, now)
 		mock.ExpectQuery("SELECT \\* FROM contracts WHERE order_id = \\?").
 			WithArgs("o-1").WillReturnRows(rows)
 		rec, err := store.FindContractByOrderIDTx(context.Background(), tx, "o-1")

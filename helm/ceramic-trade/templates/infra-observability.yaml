@@ -63,6 +63,40 @@ spec:
 
 {{- if .Values.infra.prometheus.enabled }}
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-prometheus
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+---
+# kubernetes_sd_configs role: pod 所需的只读 Pod 发现权限（GC52）
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-prometheus
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-prometheus
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-prometheus
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-prometheus
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -79,6 +113,7 @@ spec:
       labels:
         app.kubernetes.io/component: prometheus
     spec:
+      serviceAccountName: {{ .Release.Name }}-prometheus
       containers:
         - name: prometheus
           image: {{ .Values.infra.prometheus.image }}

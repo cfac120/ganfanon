@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/jwtx"
-	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/pkg/middleware"
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/gin-gonic/gin"
@@ -56,6 +55,26 @@ func makeExpiredToken(secret string) string {
 	return signedTokenWith(secret, func(c *jwtx.CustomClaims) {
 		c.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Second))
 	})
+}
+
+// serveJWT 用 JWTAuth(secret) 挂 /test 路由并打出带 Authorization 头的 GET
+// 请求（auth 为空则不设头），返回 recorder——收敛 8 处重复的装配+请求样板。
+// 被改用例只断言状态码与错误信封，路由 handler 统一为 JSON 空体不影响断言。
+func serveJWT(t *testing.T, secret, auth string) *httptest.ResponseRecorder {
+	t.Helper()
+	testutil.PinGinTestMode()
+	router := gin.New()
+	router.Use(middleware.JWTAuth(secret))
+	router.GET("/test", func(ctx *gin.Context) {
+		ctx.JSON(http.StatusOK, gin.H{})
+	})
+	req := httptest.NewRequest("GET", "/test", nil)
+	if auth != "" {
+		req.Header.Add("Authorization", auth)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
 }
 
 func TestJWTAuth_ValidToken(t *testing.T) {
@@ -120,73 +139,28 @@ func TestJWTAuth_RotationPrevSecret(t *testing.T) {
 }
 
 func TestJWTAuth_MissingHeader(t *testing.T) {
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{
-			"user": ctx.MustGet("user_id").(string),
-			"role": ctx.MustGet("role").(string),
-		})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "")
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"authorization token required","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuth_InvalidToken(t *testing.T) {
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{
-			"user": ctx.MustGet("user_id").(string),
-			"role": ctx.MustGet("role").(string),
-		})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Add("Authorization", "Bearer invalid.token")
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "Bearer invalid.token")
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuth_NoBearerPrefix(t *testing.T) {
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Add("Authorization", "some-raw-token-without-bearer")
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "some-raw-token-without-bearer")
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"invalid authorization header format","trace_id":""}`, w.Body.String())
 }
 
 func TestJWTAuth_EmptyBearerPrefix(t *testing.T) {
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Add("Authorization", "Bearer ")
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "Bearer ")
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"authorization token required","trace_id":""}`, w.Body.String())
@@ -195,17 +169,7 @@ func TestJWTAuth_EmptyBearerPrefix(t *testing.T) {
 func TestJWTAuth_ExpiredToken(t *testing.T) {
 	expiredStr := makeExpiredToken(testSecret)
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Add("Authorization", "Bearer "+expiredStr)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "Bearer "+expiredStr)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
@@ -215,17 +179,7 @@ func TestJWTAuth_WrongSecret(t *testing.T) {
 	s, err := jwtx.GenerateAccessToken("valid", "customer", 1, testSecret)
 	require.NoError(t, err)
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testWrongSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Add("Authorization", "Bearer "+s)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testWrongSecret, "Bearer "+s)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
@@ -237,17 +191,7 @@ func TestJWTAuth_RefreshTokenAsAccessToken(t *testing.T) {
 	refreshStr, err := jwtx.GenerateRefreshToken()
 	require.NoError(t, err)
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Add("Authorization", "Bearer "+refreshStr)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "Bearer "+refreshStr)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.JSONEq(t, `{"code":40100,"message":"invalid or expired token","trace_id":""}`, w.Body.String())
@@ -372,15 +316,7 @@ func TestJWTAuth_EmptySecretPanics(t *testing.T) {
 func TestJWTAuth_EmptyKeyForgedTokenRejected(t *testing.T) {
 	forged := signedTokenWith("", nil)
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.Use(middleware.JWTAuth(testSecret))
-	router.GET("/test", func(ctx *gin.Context) { ctx.Status(http.StatusOK) })
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Set("Authorization", "Bearer "+forged)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveJWT(t, testSecret, "Bearer "+forged)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code, "空密钥伪造 token 必须 401")
 }
@@ -403,12 +339,12 @@ func TestJWTAuthWithRevocation_InvalidTokenSkipsStore(t *testing.T) {
 	assert.Zero(t, store.calls, "验签失败不得触达 store（防未认证流量打 Redis）")
 }
 
-// TestJWTAuth_RevocationWarnWithoutLogger 断言降级分支在 logger 未初始化时不再拖垮请求：
-// pkg/logger 已回退为 no-op（不再 panic），日志失败不得替掉一个本应放行的请求。
+// TestJWTAuth_RevocationWarnDegraded 断言吊销检查降级分支的行为：Redis 不可用时
+// 仍放行（仅 exp 校验），并以 WARN 审计留痕；logger 经 testutil 注入（L13：
+// 未初始化即 panic，middleware 运行于 main 侧 MustNew 之后的请求路径）。
 // jwtAuth 直连 logger.LFromContext，无须任何兜底包装。
-func TestJWTAuth_RevocationWarnWithoutLogger(t *testing.T) {
-	logger.Reset() // 故意不初始化
-	t.Cleanup(logger.Reset)
+func TestJWTAuth_RevocationWarnDegraded(t *testing.T) {
+	recorded := testutil.ObserverLogger(t) // 吊销检查降级路径会写 WARN（L13：logger 须先初始化）
 
 	store := &fakeRevocationChecker{err: errors.New("redis down")}
 	r := gin.New()
@@ -422,5 +358,7 @@ func TestJWTAuth_RevocationWarnWithoutLogger(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	require.NotPanics(t, func() { r.ServeHTTP(w, req) })
-	assert.Equal(t, http.StatusOK, w.Code, "logger 未初始化时降级仍须放行（仅 exp）")
+	assert.Equal(t, http.StatusOK, w.Code, "吊销检查降级仍须放行（仅 exp）")
+	assert.Greater(t, recorded.FilterMessage("revocation check unavailable, falling back to exp-only").Len(), 0,
+		"降级必须留 WARN 痕迹")
 }

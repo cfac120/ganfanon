@@ -11,6 +11,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cfac120/ganfanon/pkg/grpcx"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	commonv1 "github.com/cfac120/ganfanon/proto/gen/go/common/v1"
 	userv1 "github.com/cfac120/ganfanon/proto/gen/go/user/v1"
@@ -30,10 +31,13 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+// testJWTSecret GW6 透传验签测试密钥（J12：≥32B）。
+const testJWTSecret = "0123456789012345678901234567890123456789012"
+
 // --- mock store ---
 
 // mockStore 内嵌 store.Store（未覆写的方法被调用即 panic），
-// 仅覆写 gRPC handler 用到的 2 个方法。
+// 仅覆写 gRPC handler 用到的方法。
 type mockStore struct {
 	store.Store
 
@@ -45,6 +49,13 @@ type mockStore struct {
 	lastStart   *time.Time // 记录 GetUserStats 收到的时间下限/上限
 	lastEnd     *time.Time
 	statsCalled bool
+
+	roleIDs     []string
+	roleIDErr   error
+	lastRole    string
+	lastRegion  int8
+	contacts    []store.UserContactRow
+	contactsErr error
 }
 
 func (m *mockStore) GetUserByID(_ context.Context, _ string) (*model.User, error) {
@@ -56,6 +67,24 @@ func (m *mockStore) GetUserStats(_ context.Context, start, end *time.Time) (*sto
 	m.lastStart = start
 	m.lastEnd = end
 	return m.stats, m.statsErr
+}
+
+func (m *mockStore) ListActiveUserIDsByRole(_ context.Context, role string, regionID int8) ([]string, error) {
+	m.lastRole = role
+	m.lastRegion = regionID
+	return m.roleIDs, m.roleIDErr
+}
+
+func (m *mockStore) GetUserContacts(_ context.Context, _ []string) ([]store.UserContactRow, error) {
+	return m.contacts, m.contactsErr
+}
+
+// statsCtx 构造带 GW6 透传 JWT 的入站 metadata ctx（U10 ⑥）。
+func statsCtx(t *testing.T, role string) context.Context {
+	t.Helper()
+	token, err := jwtx.GenerateAccessToken("U-op", role, 1, testJWTSecret)
+	require.NoError(t, err)
+	return metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+token))
 }
 
 // --- 测试助手 ---
@@ -79,11 +108,11 @@ func TestGetUser_Success(t *testing.T) {
 		Email:    "buyer@example.com",
 		Name:     "Buyer",
 		RegionID: 1,
-		Role:     model.RoleCustomer,
+		Role:     jwtx.RoleCustomer,
 		Status:   model.UserStatusActive,
 		SalesID:  &salesID,
 	}}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
 	resp, err := srv.GetUser(t.Context(), &userv1.GetUserRequest{UserId: "U-1"})
 	require.NoError(t, err)
@@ -91,7 +120,7 @@ func TestGetUser_Success(t *testing.T) {
 	assert.Equal(t, "U-1", resp.User.UserId)
 	assert.Equal(t, "buyer@example.com", resp.User.Email)
 	assert.Equal(t, "Buyer", resp.User.Name)
-	assert.Equal(t, model.RoleCustomer, resp.User.Role)
+	assert.Equal(t, jwtx.RoleCustomer, resp.User.Role)
 	assert.Equal(t, uint32(1), resp.User.RegionId)
 	assert.Equal(t, "S-1", resp.User.SalesId)
 }
@@ -105,11 +134,11 @@ func TestGetUser_NullSales(t *testing.T) {
 		Email:    "admin@staff.example.com",
 		Name:     "Admin",
 		RegionID: 2,
-		Role:     model.RoleAdmin,
+		Role:     jwtx.RoleAdmin,
 		Status:   model.UserStatusActive,
 		// CertID/SalesID 均保持 nil
 	}}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
 	resp, err := srv.GetUser(t.Context(), &userv1.GetUserRequest{UserId: "A-1"})
 	require.NoError(t, err)
@@ -122,7 +151,7 @@ func TestGetUser_NullSales(t *testing.T) {
 func TestGetUser_NotFound(t *testing.T) {
 	setTestLogger(t)
 	ms := &mockStore{userErr: model.ErrUserNotFound}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
 	_, err := srv.GetUser(t.Context(), &userv1.GetUserRequest{UserId: "U-404"})
 	require.Error(t, err)
@@ -133,7 +162,7 @@ func TestGetUser_NotFound(t *testing.T) {
 func TestGetUser_StoreError(t *testing.T) {
 	setTestLogger(t)
 	ms := &mockStore{userErr: errors.New("db down")}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
 	_, err := srv.GetUser(t.Context(), &userv1.GetUserRequest{UserId: "U-1"})
 	require.Error(t, err)
@@ -150,14 +179,14 @@ func TestGetUserStats_WithTimeRange(t *testing.T) {
 	end := time.Date(2026, 8, 26, 0, 0, 0, 0, time.UTC)
 	ms := &mockStore{stats: &store.UserStats{
 		TotalUsers:         100,
-		RoleDistribution:   map[string]int64{model.RoleCustomer: 60, model.RoleSupplier: 30},
+		RoleDistribution:   map[string]int64{jwtx.RoleCustomer: 60, jwtx.RoleSupplier: 30},
 		ActiveCustomers:    50,
 		TotalSuppliers:     30,
-		RegionDistribution: map[int8]int64{1: 40, 2: 10},
+		RegionDistribution: map[int16]int64{1: 40, 2: 10},
 	}}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
-	resp, err := srv.GetUserStats(t.Context(), &userv1.GetUserStatsRequest{
+	resp, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{
 		TimeRange: &commonv1.TimeRange{
 			StartTime: timestamppb.New(start),
 			EndTime:   timestamppb.New(end),
@@ -170,7 +199,7 @@ func TestGetUserStats_WithTimeRange(t *testing.T) {
 	require.NotNil(t, ms.lastEnd, "end_time 必须转为上限透传 store")
 	assert.True(t, end.Equal(*ms.lastEnd))
 	assert.Equal(t, int64(100), resp.TotalUsers)
-	assert.Equal(t, map[string]int64{model.RoleCustomer: 60, model.RoleSupplier: 30}, resp.RoleDistribution)
+	assert.Equal(t, map[string]int64{jwtx.RoleCustomer: 60, jwtx.RoleSupplier: 30}, resp.RoleDistribution)
 	assert.Equal(t, int64(50), resp.ActiveCustomers)
 	assert.Equal(t, int64(30), resp.TotalSuppliers)
 	assert.Equal(t, map[string]int64{"East Asia": 40, "Southeast Asia": 10}, resp.RegionDistribution)
@@ -195,11 +224,11 @@ func TestGetUserStats_PartialTimeRange(t *testing.T) {
 			setTestLogger(t)
 			ms := &mockStore{stats: &store.UserStats{
 				RoleDistribution:   map[string]int64{},
-				RegionDistribution: map[int8]int64{},
+				RegionDistribution: map[int16]int64{},
 			}}
-			srv := usergrpc.NewUserServiceServer(ms)
+			srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
-			_, err := srv.GetUserStats(t.Context(), &userv1.GetUserStatsRequest{TimeRange: tt.timeRange})
+			_, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{TimeRange: tt.timeRange})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStart, ms.lastStart != nil)
 			assert.Equal(t, tt.wantEnd, ms.lastEnd != nil)
@@ -222,11 +251,11 @@ func TestGetUserStats_EmptyTimeRange(t *testing.T) {
 			setTestLogger(t)
 			ms := &mockStore{stats: &store.UserStats{
 				RoleDistribution:   map[string]int64{},
-				RegionDistribution: map[int8]int64{},
+				RegionDistribution: map[int16]int64{},
 			}}
-			srv := usergrpc.NewUserServiceServer(ms)
+			srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
-			resp, err := srv.GetUserStats(t.Context(), tt.req)
+			resp, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), tt.req)
 			require.NoError(t, err)
 			require.NotNil(t, resp)
 			assert.Nil(t, ms.lastStart, "空 time_range 不得下传时间下限")
@@ -241,12 +270,12 @@ func TestGetUserStats_UnknownRegionSkipped(t *testing.T) {
 	recorded := setTestLogger(t)
 	ms := &mockStore{stats: &store.UserStats{
 		TotalUsers:         8,
-		RoleDistribution:   map[string]int64{model.RoleCustomer: 8},
-		RegionDistribution: map[int8]int64{1: 3, 99: 5}, // 99 为非法区域 ID
+		RoleDistribution:   map[string]int64{jwtx.RoleCustomer: 8},
+		RegionDistribution: map[int16]int64{1: 3, 99: 5}, // 99 为非法区域 ID
 	}}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
-	resp, err := srv.GetUserStats(t.Context(), &userv1.GetUserStatsRequest{})
+	resp, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"East Asia": 3}, resp.RegionDistribution, "非法区域 ID 应被跳过")
 	assert.Equal(t, 1, recorded.FilterMessage("GetUserStats: skip unknown region id").Len(), "跳过必须记 WARN")
@@ -256,9 +285,9 @@ func TestGetUserStats_UnknownRegionSkipped(t *testing.T) {
 func TestGetUserStats_StoreError(t *testing.T) {
 	setTestLogger(t)
 	ms := &mockStore{statsErr: errors.New("db down")}
-	srv := usergrpc.NewUserServiceServer(ms)
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
 
-	_, err := srv.GetUserStats(t.Context(), &userv1.GetUserStatsRequest{})
+	_, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
@@ -285,11 +314,11 @@ func TestNewServer_AuthValidationAndHealth(t *testing.T) {
 	ms := &mockStore{user: &model.User{
 		ID:       "U-1",
 		Email:    "buyer@example.com",
-		Role:     model.RoleCustomer,
+		Role:     jwtx.RoleCustomer,
 		Status:   model.UserStatusActive,
 		RegionID: 1,
 	}}
-	server, cleanup := usergrpc.NewServer(ms, db, validator)
+	server, cleanup := usergrpc.NewServer(ms, db, validator, testJWTSecret, "")
 	t.Cleanup(cleanup)
 
 	lis := bufconn.Listen(1 << 20)
@@ -344,4 +373,142 @@ func TestNewServer_AuthValidationAndHealth(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, hresp.Status)
 	})
+}
+
+// --- ListUserIDsByRole / ListUsersByIDs（U10） ---
+
+// TestListUserIDsByRole region_id=0 哨兵（不限区域）与显式区域过滤两种入参
+// 均正确透传 store；active 过滤由 store 落实。
+func TestListUserIDsByRole(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{roleIDs: []string{"U-1", "U-2"}}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	resp, err := srv.ListUserIDsByRole(t.Context(), &userv1.ListUserIDsByRoleRequest{Role: jwtx.RoleCustomer})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"U-1", "U-2"}, resp.UserIds)
+	assert.Equal(t, jwtx.RoleCustomer, ms.lastRole)
+	assert.Zero(t, ms.lastRegion, "region_id=0 = 不限区域（哨兵口径，U10 ④）")
+
+	resp, err = srv.ListUserIDsByRole(t.Context(), &userv1.ListUserIDsByRoleRequest{Role: jwtx.RoleCustomer, RegionId: 3})
+	require.NoError(t, err)
+	assert.Equal(t, int8(3), ms.lastRegion)
+	_ = resp
+}
+
+// TestListUserIDsByRole_StoreError → codes.Unavailable。
+func TestListUserIDsByRole_StoreError(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{roleIDErr: errors.New("db down")}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	_, err := srv.ListUserIDsByRole(t.Context(), &userv1.ListUserIDsByRoleRequest{Role: jwtx.RoleCustomer})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// TestListUsersByIDs 返回 user_id/email/name/language；nil 切片归一为空列表。
+func TestListUsersByIDs(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{contacts: []store.UserContactRow{
+		{ID: "U-1", Email: "a@example.com", Name: "A", Language: "en"},
+		{ID: "U-2", Email: "b@example.com", Name: "B", Language: "zh"},
+	}}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	resp, err := srv.ListUsersByIDs(t.Context(), &userv1.ListUsersByIDsRequest{UserIds: []string{"U-1", "U-404", "U-2"}})
+	require.NoError(t, err)
+	require.Len(t, resp.Users, 2)
+	assert.Equal(t, "U-1", resp.Users[0].UserId)
+	assert.Equal(t, "a@example.com", resp.Users[0].Email)
+	assert.Equal(t, "en", resp.Users[0].Language)
+}
+
+// TestListUsersByIDs_StoreError → codes.Unavailable。
+func TestListUsersByIDs_StoreError(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{contactsErr: errors.New("db down")}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	_, err := srv.ListUsersByIDs(t.Context(), &userv1.ListUsersByIDsRequest{UserIds: []string{"U-1"}})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// --- GetUserStats 增量口径（U10 ⑥ / U14） ---
+
+// TestGetUserStats_GW6Auth GW6 透传鉴权：缺 authorization / 非法 token /
+// 非 4 内部角色（customer）→ PermissionDenied，store 不被调用。
+func TestGetUserStats_GW6Auth(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{stats: &store.UserStats{RoleDistribution: map[string]int64{}, RegionDistribution: map[int16]int64{}}}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	_, err := srv.GetUserStats(t.Context(), &userv1.GetUserStatsRequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, ms.statsCalled)
+
+	_, err = srv.GetUserStats(statsCtx(t, jwtx.RoleCustomer), &userv1.GetUserStatsRequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, ms.statsCalled)
+
+	// 4 个内部角色均放行（sales 为最小集）
+	_, err = srv.GetUserStats(statsCtx(t, jwtx.RoleSales), &userv1.GetUserStatsRequest{})
+	require.NoError(t, err)
+	assert.True(t, ms.statsCalled)
+}
+
+// TestGetUserStats_UnassignedPassedThrough unassigned_customers 透传（U8 / U14）。
+func TestGetUserStats_UnassignedPassedThrough(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{stats: &store.UserStats{
+		RoleDistribution:    map[string]int64{},
+		RegionDistribution:  map[int16]int64{},
+		UnassignedCustomers: 7,
+	}}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	resp, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), resp.UnassignedCustomers)
+}
+
+// TestGetUserStats_InvertedRange start > end 按空区间处理：
+// 返回全零聚合 + WARN，store 不被调用（U14 / P3）。
+func TestGetUserStats_InvertedRange(t *testing.T) {
+	recorded := setTestLogger(t)
+	ms := &mockStore{stats: &store.UserStats{RoleDistribution: map[string]int64{}, RegionDistribution: map[int16]int64{}}}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	resp, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{
+		TimeRange: &commonv1.TimeRange{
+			StartTime: timestamppb.New(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)),
+			EndTime:   timestamppb.New(time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)),
+		},
+	})
+	require.NoError(t, err)
+	assert.Zero(t, resp.TotalUsers)
+	assert.Zero(t, resp.ActiveCustomers)
+	assert.Zero(t, resp.UnassignedCustomers)
+	assert.False(t, ms.statsCalled, "空区间不得下传 store")
+	assert.Equal(t, 1, recorded.FilterMessage("GetUserStats: inverted time range, returning zero aggregates").Len())
+}
+
+// TestGetUserStats_TopN top_n 限制 role/region 两个多值维度的返回条数（0 = 不限，U14）。
+func TestGetUserStats_TopN(t *testing.T) {
+	setTestLogger(t)
+	ms := &mockStore{stats: &store.UserStats{
+		RoleDistribution:   map[string]int64{"a": 3, "b": 2, "c": 1},
+		RegionDistribution: map[int16]int64{1: 30, 2: 20, 3: 10},
+	}}
+	srv := usergrpc.NewUserServiceServer(ms, testJWTSecret, "")
+
+	resp, err := srv.GetUserStats(statsCtx(t, jwtx.RoleAdmin), &userv1.GetUserStatsRequest{
+		Options: &commonv1.StatsOptions{TopN: 2},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"a": 3, "b": 2}, resp.RoleDistribution, "top_n=2 保留 value 最大的两项")
+	assert.Equal(t, map[string]int64{"East Asia": 30, "Southeast Asia": 20}, resp.RegionDistribution)
 }

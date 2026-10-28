@@ -65,7 +65,9 @@ message VerifySignatureRequest {
 }
 
 // VerifySignatureResponse — 验签响应
-// reason 仅在 valid=false 时有意义（如 "certificate revoked" / "certificate not found"）
+// reason 仅在 valid=false 时有意义（如 "certificate revoked" / "certificate expired"）
+// 「记录不存在」不经本字段下发：CA3 ① 明定为 gRPC FailedPrecondition（"certificate not found"），
+// 旧行为「OK + valid=false + reason」已废止（需求「ca-svc 开发前置项」②），不得据文案判该分支
 // 使用 string 而非 enum 避免新增失败原因时产生 breaking change；
 // 调用方不得依赖具体文案做分支，机器判定一律以 gRPC 状态码 + valid 为准（CA3 ①：FailedPrecondition 不计入熔断、不触发重试）
 message VerifySignatureResponse {
@@ -190,7 +192,8 @@ message ContractRenderResponse {
   // 安全约束：服务端必须对所有用户可控输入（buyer.name / product_name 等）做 HTML 转义
   //（GC38 `html/template` 自动转义），防止 XSS——合同签章场景安全性要求高于普通页面
   // 体积闸门：服务端保证渲染结果不超过 2MB（CT2 登记：本项目合同只承载必要要素，2MB 为宽裕闸门），
-  // 超限按 CT5 返回 FailedPrecondition。
+  // 超限按 CT2 本句返回 FailedPrecondition（CT2 2026-10-17 修订：CT5 只规范状态写入的非法迁移、
+  // 未登记体积闸门分支，原「按 CT5 返回」属交叉引用错位，权威依据是 CT2 本句自身）。
   // 2MB 响应（HTML + 64 字符 hash + 36 字符 id）**仍小于 gRPC 默认 4MB 接收上限——调用方无需放宽
   // grpc.MaxCallRecvMsgSize**；仅当本闸门未来上调至 > 4MB 时才须由调用方配置，并同步 CT2 登记值与本句。
   string html_content = 2 [(buf.validate.field).string.max_len = 2097152];

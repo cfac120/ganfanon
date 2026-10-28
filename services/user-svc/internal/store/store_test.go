@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"regexp"
 	"strings"
 	"testing"
@@ -19,10 +20,11 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 )
 
-// userCols / tagCols 与实现中的显式列清单一致（测试侧独立硬编码，防止实现与表结构漂移）。
-const userCols = "id, email, name, password_hash, region_id, country, language, role, status, sales_id, employee_no, cert_id, cert_status, cert_issued_at, must_change_password, disabled_at, created_at, updated_at"
+// userCols / tagCols 与实现中的显式列清单一致（测试侧独立硬编码，防止实现与表结构漂移；
+// users 19 列 / supplier_tags 4 列，U1 权威清单）。
+const userCols = "id, email, name, password_hash, region_id, country, language, role, status, sales_id, sales_bound_at, employee_no, cert_id, cert_status, cert_issued_at, must_change_password, disabled_at, created_at, updated_at"
 
-const tagCols = "id, supplier_id, category, quality_standard, created_at, updated_at"
+const tagCols = "supplier_id, category, quality_standard, updated_at"
 
 func newTestStore(t *testing.T) (store.Store, *sql.DB, sqlmock.Sqlmock) {
 	t.Helper()
@@ -34,7 +36,7 @@ func newTestStore(t *testing.T) (store.Store, *sql.DB, sqlmock.Sqlmock) {
 
 func userRowValues() []driver.Value {
 	now := time.Now()
-	return []driver.Value{"U-1", "alice@example.com", "Alice", "hash", 1, "CN", "en", model.RoleCustomer, "active", "S-1", nil, nil, nil, nil, false, nil, now, now}
+	return []driver.Value{"U-1", "alice@example.com", "Alice", "hash", 1, "CN", "en", jwtx.RoleCustomer, "active", "S-1", now, nil, nil, nil, nil, false, nil, now, now}
 }
 
 func userRows() *sqlmock.Rows {
@@ -56,7 +58,7 @@ func fullUserFixture() model.User {
 		RegionID:           1,
 		Country:            "CN",
 		Language:           "en",
-		Role:               model.RoleCustomer,
+		Role:               jwtx.RoleCustomer,
 		Status:             model.UserStatusActive,
 		SalesID:            &salesID,
 		EmployeeNo:         &empNo,
@@ -78,7 +80,7 @@ func minimalUserFixture() model.User {
 		RegionID:     1,
 		Country:      "CN",
 		Language:     "en",
-		Role:         model.RoleCustomer,
+		Role:         jwtx.RoleCustomer,
 		Status:       model.UserStatusActive,
 	}
 }
@@ -96,7 +98,7 @@ func TestStore_CreateUser_FullFields(t *testing.T) {
 	u := fullUserFixture()
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO users (id, email, name, password_hash, region_id, country, language, role, status, sales_id, employee_no, cert_id, cert_status, cert_issued_at, must_change_password, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")).
-		WithArgs("U-1", "alice@example.com", "Alice", "hash", int8(1), "CN", "en", model.RoleCustomer, "active", "S-1", "E-001", "CERT-uuid", "active", u.CertIssuedAt, true, u.CreatedAt, u.UpdatedAt).
+		WithArgs("U-1", "alice@example.com", "Alice", "hash", int8(1), "CN", "en", jwtx.RoleCustomer, "active", "S-1", "E-001", "CERT-uuid", "active", u.CertIssuedAt, true, u.CreatedAt, u.UpdatedAt).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	require.NoError(t, st.CreateUserTx(ctx, tx, &u))
@@ -118,7 +120,7 @@ func TestStore_CreateUser_MinimalSkipsZeroValues(t *testing.T) {
 	// role 必填列恒携带
 	mock.ExpectExec(regexp.QuoteMeta(
 		"INSERT INTO users (id, email, name, password_hash, region_id, country, language, role, status) VALUES (?,?,?,?,?,?,?,?,?)")).
-		WithArgs("U-1", "alice@example.com", "Alice", "hash", int8(1), "CN", "en", model.RoleCustomer, "active").
+		WithArgs("U-1", "alice@example.com", "Alice", "hash", int8(1), "CN", "en", jwtx.RoleCustomer, "active").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	require.NoError(t, st.CreateUserTx(ctx, tx, &u))
@@ -176,7 +178,7 @@ func TestStore_GetUserByEmail(t *testing.T) {
 	assert.Equal(t, "U-1", u.ID)
 	assert.Equal(t, "alice@example.com", u.Email)
 	assert.Equal(t, "Alice", u.Name)
-	assert.Equal(t, int8(1), u.RegionID)
+	assert.Equal(t, int16(1), u.RegionID)
 	assert.Equal(t, "CN", u.Country)
 	assert.Equal(t, "en", u.Language)
 	assert.Equal(t, model.UserStatusActive, u.Status)
@@ -280,33 +282,72 @@ func TestStore_GetUserByCertID_NotFound(t *testing.T) {
 
 // --- Update 方法 ---
 
-func TestStore_UpdateCertFields(t *testing.T) {
+func TestStore_SetCertFields(t *testing.T) {
 	st, _, mock := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now()
 
-	// 单条 UPDATE 自带原子性，无需事务（与 UpdateStatus 同款）
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET cert_id = ?, cert_status = ?, cert_issued_at = ? WHERE id = ?")).
-		WithArgs("CERT-uuid", "active", now, "U-1").
+	// 补发路径三字段整体覆盖（单条 UPDATE 自带原子性，无需事务）
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET cert_id = ?, cert_status = ?, cert_issued_at = ?, updated_at = ? WHERE id = ? AND cert_id = ?")).
+		WithArgs("CERT-new", "active", &now, now, "U-1", "CERT-old").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdateCertFields(ctx, "U-1", "CERT-uuid", "active", &now))
+	updated, err := st.SetCertFields(ctx, "U-1", "CERT-old", "CERT-new", "active", &now, now)
+	require.NoError(t, err)
+	assert.True(t, updated)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestStore_MarkCertRevoked U4 守卫条件：仅当 users.cert_id 仍等于被吊销 cert_id
+// 才回写 cert_status='revoked'；affected=0（用户已换发新证 / 无对应行）→ false。
+func TestStore_MarkCertRevoked(t *testing.T) {
+	st, _, mock := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET cert_status = 'revoked', updated_at = ? WHERE cert_id = ?")).
+		WithArgs(now, "CERT-uuid").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	marked, err := st.MarkCertRevoked(ctx, "CERT-uuid", now)
+	require.NoError(t, err)
+	assert.True(t, marked)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestStore_MarkCertRevoked_GuardMismatch 守卫不满足（cert_id 已指向新证）→ affected=0。
+func TestStore_MarkCertRevoked_GuardMismatch(t *testing.T) {
+	st, _, mock := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET cert_status = 'revoked', updated_at = ? WHERE cert_id = ?")).
+		WithArgs(now, "CERT-old").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	marked, err := st.MarkCertRevoked(ctx, "CERT-old", now)
+	require.NoError(t, err)
+	assert.False(t, marked)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestStore_UpdateSalesID(t *testing.T) {
 	st, sqlDB, mock := newTestStore(t)
 	ctx := context.Background()
+	now := time.Now()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET sales_id = ? WHERE id = ?")).
-		WithArgs("S-2", "U-1").
+	// 换绑在同一 UPDATE 内复核目标销售 active 与客户角色，并写业绩时间/更新时间。
+	mock.ExpectExec("UPDATE users c").
+		WithArgs("S-2", "S-2", now, now, "U-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdateSalesID(ctx, tx, "U-1", "S-2"))
+	updated, err := st.UpdateSalesID(ctx, tx, "U-1", "S-2", now)
+	require.NoError(t, err)
+	assert.True(t, updated)
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -315,16 +356,17 @@ func TestStore_UpdateSalesID(t *testing.T) {
 func TestStore_UpdateUserNameTx(t *testing.T) {
 	st, sqlDB, mock := newTestStore(t)
 	ctx := context.Background()
+	now := time.Now()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET name = ? WHERE id = ?")).
-		WithArgs("Bob", "U-1").
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET name = ?, updated_at = ? WHERE id = ?")).
+		WithArgs("Bob", now, "U-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdateUserNameTx(ctx, tx, "U-1", "Bob"))
+	require.NoError(t, st.UpdateUserNameTx(ctx, tx, "U-1", "Bob", now))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -333,17 +375,18 @@ func TestStore_UpdateUserNameTx(t *testing.T) {
 func TestStore_UpdatePasswordTx(t *testing.T) {
 	st, sqlDB, mock := newTestStore(t)
 	ctx := context.Background()
+	now := time.Now()
 
 	mock.ExpectBegin()
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	// 改密同事务将 must_change_password 置 0
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?")).
-		WithArgs("newhash", "U-1").
+	// 改密同事务将 must_change_password 置 0；管理员重置口令传 true（U18b）
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET password_hash = ?, must_change_password = ?, updated_at = ? WHERE id = ?")).
+		WithArgs("newhash", false, now, "U-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdatePasswordTx(ctx, tx, "U-1", "newhash"))
+	require.NoError(t, st.UpdatePasswordTx(ctx, tx, "U-1", "newhash", false, now))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -352,12 +395,14 @@ func TestStore_UpdatePasswordTx(t *testing.T) {
 func TestStore_UpdateStatus(t *testing.T) {
 	st, _, mock := newTestStore(t)
 	ctx := context.Background()
+	now := time.Now()
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = IF(? = 'disabled', NOW(), NULL) WHERE id = ?")).
-		WithArgs(model.UserStatusDisabled, model.UserStatusDisabled, "U-1").
+	// 禁用：disabled_at = 应用侧时刻（GC56 ③，不再用 SQL NOW()）
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = ?, updated_at = ? WHERE id = ?")).
+		WithArgs(model.UserStatusDisabled, now, now, "U-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdateStatus(ctx, "U-1", model.UserStatusDisabled))
+	require.NoError(t, st.UpdateStatus(ctx, "U-1", model.UserStatusDisabled, now))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -366,13 +411,14 @@ func TestStore_UpdateStatus(t *testing.T) {
 func TestStore_UpdateStatus_Active(t *testing.T) {
 	st, _, mock := newTestStore(t)
 	ctx := context.Background()
+	now := time.Now()
 
-	// 启用/审核通过：disabled_at 清空（IF 的 NULL 分支）
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = IF(? = 'disabled', NOW(), NULL) WHERE id = ?")).
-		WithArgs(model.UserStatusActive, model.UserStatusActive, "U-1").
+	// 启用/审核通过：disabled_at 清空（NULL）
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = ?, updated_at = ? WHERE id = ?")).
+		WithArgs(model.UserStatusActive, nil, now, "U-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdateStatus(ctx, "U-1", model.UserStatusActive))
+	require.NoError(t, st.UpdateStatus(ctx, "U-1", model.UserStatusActive, now))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -388,7 +434,7 @@ func TestStore_ListCustomers_Paginate(t *testing.T) {
 		WithArgs("%a\\%li\\_ce%", "%a\\%li\\_ce%", "S-1").
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(42))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC, u.id DESC LIMIT ? OFFSET ?")).
 		WithArgs("%a\\%li\\_ce%", "%a\\%li\\_ce%", "S-1", 20, 20).
 		WillReturnRows(userRows().AddRow(userRowValues()...))
 
@@ -410,7 +456,7 @@ func TestStore_ListCustomers_NoFilters(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*)" + base)).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC, u.id DESC LIMIT ? OFFSET ?")).
 		WithArgs(20, 0).
 		WillReturnRows(userRows())
 
@@ -443,7 +489,7 @@ func TestStore_ListCertificates_Filters(t *testing.T) {
 		WithArgs("revoked", "%50\\%%", "%50\\%%").
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+certCols+base+" ORDER BY u.cert_issued_at DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+certCols+base+" ORDER BY u.cert_issued_at DESC, u.id DESC LIMIT ? OFFSET ?")).
 		WithArgs("revoked", "%50\\%%", "%50\\%%", 20, 0).
 		WillReturnRows(certRows().AddRow("U-1", "a@example.com", "Alice", "CERT-1", "revoked", issued))
 
@@ -468,7 +514,7 @@ func TestStore_ListCertificates_NoFilters(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*)" + base)).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+certCols+base+" ORDER BY u.cert_issued_at DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+certCols+base+" ORDER BY u.cert_issued_at DESC, u.id DESC LIMIT ? OFFSET ?")).
 		WithArgs(20, 0).
 		WillReturnRows(certRows())
 
@@ -485,16 +531,17 @@ func TestStore_ListStaff(t *testing.T) {
 	st, _, mock := newTestStore(t)
 	ctx := context.Background()
 
-	q := store.StaffQuery{Search: "b%ob_er", Role: model.RoleSales, Page: 1, PageSize: 10}
-	base := " FROM users u WHERE u.role IN ('sales','inspector','admin','senior_admin') AND (u.email LIKE ? OR u.name LIKE ?) AND u.role = ?"
+	q := store.StaffQuery{Search: "b%ob_er", Role: jwtx.RoleSales, Page: 1, PageSize: 10}
+	// 员工搜索含工号（§9.1 L982：姓名/邮箱/工号模糊）
+	base := " FROM users u WHERE u.role IN ('sales','inspector','admin','senior_admin') AND (u.email LIKE ? OR u.name LIKE ? OR u.employee_no LIKE ?) AND u.role = ?"
 
 	// 搜索词含 LIKE 通配符，断言经 escapeLike 转义后传入（与 ListCustomers 同口径）
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*)"+base)).
-		WithArgs(`%b\%ob\_er%`, `%b\%ob\_er%`, model.RoleSales).
+		WithArgs(`%b\%ob\_er%`, `%b\%ob\_er%`, `%b\%ob\_er%`, jwtx.RoleSales).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC LIMIT ? OFFSET ?")).
-		WithArgs(`%b\%ob\_er%`, `%b\%ob\_er%`, model.RoleSales, 10, 0).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC, u.id DESC LIMIT ? OFFSET ?")).
+		WithArgs(`%b\%ob\_er%`, `%b\%ob\_er%`, `%b\%ob\_er%`, jwtx.RoleSales, 10, 0).
 		WillReturnRows(userRows().AddRow(userRowValues()...))
 
 	items, total, err := st.ListStaff(ctx, q)
@@ -545,7 +592,7 @@ func TestStore_ListSuppliers_WithTags(t *testing.T) {
 		WithArgs(model.UserStatusPendingReview).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC, u.id DESC LIMIT ? OFFSET ?")).
 		WithArgs(model.UserStatusPendingReview, 10, 0).
 		WillReturnRows(userRows().AddRow(userRowValues()...))
 
@@ -553,7 +600,7 @@ func TestStore_ListSuppliers_WithTags(t *testing.T) {
 	now := time.Now()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + tagCols + " FROM supplier_tags WHERE supplier_id IN (?)")).
 		WithArgs("U-1").
-		WillReturnRows(tagRows().AddRow("TAG-1", "U-1", "porcelain", 3, now, now))
+		WillReturnRows(tagRows().AddRow("U-1", "porcelain", 3, now))
 
 	items, total, err := st.ListSuppliers(ctx, q)
 	require.NoError(t, err)
@@ -577,7 +624,7 @@ func TestStore_ListSuppliers_WithTagCategoryFilter(t *testing.T) {
 		WithArgs("porcelain").
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+userCols+base+" ORDER BY u.created_at DESC, u.id DESC LIMIT ? OFFSET ?")).
 		WithArgs("porcelain", 10, 0).
 		WillReturnRows(userRows().AddRow(userRowValues()...))
 
@@ -603,7 +650,7 @@ func TestStore_GetSupplierByID(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + tagCols + " FROM supplier_tags WHERE supplier_id = ? ORDER BY category ASC")).
 		WithArgs("SUP-1").
-		WillReturnRows(tagRows().AddRow("TAG-1", "SUP-1", "porcelain", 3, now, now))
+		WillReturnRows(tagRows().AddRow("SUP-1", "porcelain", 3, now))
 
 	sup, err := st.GetSupplierByID(ctx, "SUP-1")
 	require.NoError(t, err)
@@ -637,8 +684,8 @@ func TestStore_GetSupplierTags(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + tagCols + " FROM supplier_tags WHERE supplier_id = ? ORDER BY category ASC")).
 		WithArgs("SUP-1").
 		WillReturnRows(tagRows().
-			AddRow("TAG-1", "SUP-1", "porcelain", 3, now, now).
-			AddRow("TAG-2", "SUP-1", "stoneware", 1, now, now))
+			AddRow("SUP-1", "porcelain", 3, now).
+			AddRow("SUP-1", "stoneware", 1, now))
 
 	tags, err := st.GetSupplierTags(ctx, "SUP-1")
 	require.NoError(t, err)
@@ -656,19 +703,14 @@ func TestStore_UpsertSupplierTag_Created(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	// 存在性 SELECT 未命中 → INSERT 分支
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM supplier_tags WHERE supplier_id = ? AND category = ?")).
-		WithArgs("SUP-1", "porcelain").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	// 单条 INSERT ... ON DUPLICATE KEY UPDATE 原子 upsert（自然键 PK，无 check-then-act）
+	mock.ExpectExec(regexp.QuoteMeta(
+		"INSERT INTO supplier_tags (supplier_id, category, quality_standard, updated_at) VALUES (?, ?, ?, ?) "+
+			"ON DUPLICATE KEY UPDATE quality_standard = VALUES(quality_standard), updated_at = VALUES(updated_at)")).
+		WithArgs("SUP-1", "porcelain", model.QualityStandardCE, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO supplier_tags (id, supplier_id, category, quality_standard) VALUES (?,?,?,?)")).
-		WithArgs("TAG-1", "SUP-1", "porcelain", model.QualityStandardCE).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-
-	tag := &model.SupplierTag{ID: "TAG-1", SupplierID: "SUP-1", Category: "porcelain", QualityStandard: model.QualityStandardCE}
-	created, err := st.UpsertSupplierTagTx(ctx, tx, tag)
-	require.NoError(t, err)
-	assert.True(t, created)
+	require.NoError(t, st.UpsertSupplierTagTx(ctx, tx, "SUP-1", "porcelain", model.QualityStandardCE, time.Now()))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -682,24 +724,22 @@ func TestStore_UpsertSupplierTag_Updated(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM supplier_tags WHERE supplier_id = ? AND category = ?")).
-		WithArgs("SUP-1", "porcelain").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("TAG-1"))
+	// 同品类重复提交 = 更新（ON DUPLICATE KEY UPDATE 同一条语句承载，U9 upsert 语义）
+	mock.ExpectExec(regexp.QuoteMeta(
+		"INSERT INTO supplier_tags (supplier_id, category, quality_standard, updated_at) VALUES (?, ?, ?, ?) "+
+			"ON DUPLICATE KEY UPDATE quality_standard = VALUES(quality_standard), updated_at = VALUES(updated_at)")).
+		WithArgs("SUP-1", "porcelain", model.QualityStandardFDA, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 2))
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE supplier_tags SET quality_standard = ? WHERE supplier_id = ? AND category = ?")).
-		WithArgs(model.QualityStandardFDA, "SUP-1", "porcelain").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	tag := &model.SupplierTag{SupplierID: "SUP-1", Category: "porcelain", QualityStandard: model.QualityStandardFDA}
-	created, err := st.UpsertSupplierTagTx(ctx, tx, tag)
-	require.NoError(t, err)
-	assert.False(t, created)
+	require.NoError(t, st.UpsertSupplierTagTx(ctx, tx, "SUP-1", "porcelain", model.QualityStandardFDA, time.Now()))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestStore_UpsertSupplierTag_NoneZeroSkipped(t *testing.T) {
+// TestStore_UpsertSupplierTag_NoneZeroValid NONE=0 是合法质量等级值（U9），
+// 自然键 PK 表下直接落列（无 InsertRow 零值跳过语义）。
+func TestStore_UpsertSupplierTag_NoneZeroValid(t *testing.T) {
 	st, sqlDB, mock := newTestStore(t)
 	ctx := context.Background()
 
@@ -707,49 +747,13 @@ func TestStore_UpsertSupplierTag_NoneZeroSkipped(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM supplier_tags WHERE supplier_id = ? AND category = ?")).
-		WithArgs("SUP-1", "porcelain").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}))
-
-	// NONE=0 被 InsertRow 零值跳过，由列 DEFAULT 0 兜底（迁移 000002 注释口径）
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO supplier_tags (id, supplier_id, category) VALUES (?,?,?)")).
-		WithArgs("TAG-1", "SUP-1", "porcelain").
-		WillReturnResult(sqlmock.NewResult(1, 1))
-
-	tag := &model.SupplierTag{ID: "TAG-1", SupplierID: "SUP-1", Category: "porcelain", QualityStandard: model.QualityStandardNone}
-	created, err := st.UpsertSupplierTagTx(ctx, tx, tag)
-	require.NoError(t, err)
-	assert.True(t, created)
-	mock.ExpectCommit()
-	require.NoError(t, tx.Commit())
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestStore_UpsertSupplierTag_ConcurrentDuplicate(t *testing.T) {
-	st, sqlDB, mock := newTestStore(t)
-	ctx := context.Background()
-
-	mock.ExpectBegin()
-	tx, err := sqlDB.Begin()
-	require.NoError(t, err)
-
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM supplier_tags WHERE supplier_id = ? AND category = ?")).
-		WithArgs("SUP-1", "porcelain").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}))
-
-	// 并发同自然键：INSERT 撞 uk_supplier_category → 回退 UPDATE 分支，created=false
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO supplier_tags (id, supplier_id, category, quality_standard) VALUES (?,?,?,?)")).
-		WithArgs("TAG-1", "SUP-1", "porcelain", model.QualityStandardCE).
-		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'supplier_tags.uk_supplier_category'"})
-
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE supplier_tags SET quality_standard = ? WHERE supplier_id = ? AND category = ?")).
-		WithArgs(model.QualityStandardCE, "SUP-1", "porcelain").
+	mock.ExpectExec(regexp.QuoteMeta(
+		"INSERT INTO supplier_tags (supplier_id, category, quality_standard, updated_at) VALUES (?, ?, ?, ?) "+
+			"ON DUPLICATE KEY UPDATE quality_standard = VALUES(quality_standard), updated_at = VALUES(updated_at)")).
+		WithArgs("SUP-1", "porcelain", model.QualityStandardNone, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	tag := &model.SupplierTag{ID: "TAG-1", SupplierID: "SUP-1", Category: "porcelain", QualityStandard: model.QualityStandardCE}
-	created, err := st.UpsertSupplierTagTx(ctx, tx, tag)
-	require.NoError(t, err)
-	assert.False(t, created)
+	require.NoError(t, st.UpsertSupplierTagTx(ctx, tx, "SUP-1", "porcelain", model.QualityStandardNone, time.Now()))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -763,12 +767,36 @@ func TestStore_DeleteSupplierTagTx(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	// 按自然键删除，不用 tagID
+	// 按自然键删除；affected>0 → deleted=true（调用方据此决定是否发事件/写审计）
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM supplier_tags WHERE supplier_id = ? AND category = ?")).
 		WithArgs("SUP-1", "porcelain").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.DeleteSupplierTagTx(ctx, tx, "SUP-1", "porcelain"))
+	deleted, err := st.DeleteSupplierTagTx(ctx, tx, "SUP-1", "porcelain")
+	require.NoError(t, err)
+	assert.True(t, deleted)
+	mock.ExpectCommit()
+	require.NoError(t, tx.Commit())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestStore_DeleteSupplierTagTx_Idempotent category 不存在 → affected=0 → false
+// （U9 幂等删除口径：不发事件不写审计）。
+func TestStore_DeleteSupplierTagTx_Idempotent(t *testing.T) {
+	st, sqlDB, mock := newTestStore(t)
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM supplier_tags WHERE supplier_id = ? AND category = ?")).
+		WithArgs("SUP-1", "porcelain").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	deleted, err := st.DeleteSupplierTagTx(ctx, tx, "SUP-1", "porcelain")
+	require.NoError(t, err)
+	assert.False(t, deleted)
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -784,12 +812,12 @@ func TestStore_UpdateRoleTx(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	// 单角色模型：角色变更就是一条 UPDATE users.role
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET role = ? WHERE id = ?")).
-		WithArgs(model.RoleSales, "U-1").
+	// 单角色模型：角色变更就是一条 UPDATE users.role（显式 updated_at，GC56 ③）
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")).
+		WithArgs(jwtx.RoleSales, sqlmock.AnyArg(), "U-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	require.NoError(t, st.UpdateRoleTx(ctx, tx, "U-1", model.RoleSales))
+	require.NoError(t, st.UpdateRoleTx(ctx, tx, "U-1", jwtx.RoleSales, time.Now()))
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -800,10 +828,10 @@ func TestStore_GetUserIDsByRoles(t *testing.T) {
 	ctx := context.Background()
 
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM users WHERE role IN (?,?) AND status = 'active'")).
-		WithArgs(model.RoleAdmin, model.RoleSeniorAdmin).
+		WithArgs(jwtx.RoleAdmin, jwtx.RoleSeniorAdmin).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("U-1").AddRow("U-2"))
 
-	ids, err := st.GetUserIDsByRoles(ctx, []string{model.RoleAdmin, model.RoleSeniorAdmin}, true)
+	ids, err := st.GetUserIDsByRoles(ctx, []string{jwtx.RoleAdmin, jwtx.RoleSeniorAdmin}, true)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"U-1", "U-2"}, ids)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -833,7 +861,7 @@ func TestStore_CountNewCustomersBySalesSince(t *testing.T) {
 	since := time.Now().Add(-90 * 24 * time.Hour)
 
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT sales_id, COUNT(*) AS cnt FROM users WHERE role = 'customer' AND sales_id IS NOT NULL AND created_at >= ? GROUP BY sales_id")).
+		"SELECT sales_id, COUNT(*) AS cnt FROM users WHERE role = 'customer' AND sales_id IS NOT NULL AND sales_bound_at >= ? GROUP BY sales_id")).
 		WithArgs(since).
 		WillReturnRows(sqlmock.NewRows([]string{"sales_id", "cnt"}).AddRow("S-1", 2))
 
@@ -866,7 +894,11 @@ func TestStore_GetUserStats(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT region_id, COUNT(*) AS cnt FROM users WHERE role = 'customer' GROUP BY region_id")).
 		WillReturnRows(sqlmock.NewRows([]string{"region_id", "cnt"}).
 			AddRow(1, 10).
-			AddRow(2, 5))
+			AddRow(2, 5).
+			AddRow(200, 1)) // TINYINT UNSIGNED 脏值：必须可扫描，后续由 gRPC 层 WARN 跳过
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM users WHERE role = 'customer' AND sales_id IS NULL")).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(5))
 
 	stats, err := st.GetUserStats(ctx, nil, nil)
 	require.NoError(t, err)
@@ -875,7 +907,8 @@ func TestStore_GetUserStats(t *testing.T) {
 	assert.Equal(t, map[string]int64{"customer": 60, "supplier": 20}, stats.RoleDistribution)
 	assert.Equal(t, int64(55), stats.ActiveCustomers)
 	assert.Equal(t, int64(20), stats.TotalSuppliers)
-	assert.Equal(t, map[int8]int64{1: 10, 2: 5}, stats.RegionDistribution)
+	assert.Equal(t, map[int16]int64{1: 10, 2: 5, 200: 1}, stats.RegionDistribution)
+	assert.Equal(t, int64(5), stats.UnassignedCustomers)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -903,6 +936,10 @@ func TestStore_GetUserStats_WithSince(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT region_id, COUNT(*) AS cnt FROM users WHERE role = 'customer' AND created_at >= ? GROUP BY region_id")).
 		WithArgs(since).
 		WillReturnRows(sqlmock.NewRows([]string{"region_id", "cnt"}))
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM users WHERE role = 'customer' AND sales_id IS NULL AND created_at >= ?")).
+		WithArgs(since).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
 
 	stats, err := st.GetUserStats(ctx, &since, nil)
 	require.NoError(t, err)
@@ -939,6 +976,10 @@ func TestStore_GetUserStats_WithTimeRange(t *testing.T) {
 		WithArgs(start, end).
 		WillReturnRows(sqlmock.NewRows([]string{"region_id", "cnt"}).AddRow(1, 9))
 
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM users WHERE role = 'customer' AND sales_id IS NULL AND created_at >= ? AND created_at <= ?")).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(3))
+
 	stats, err := st.GetUserStats(ctx, &start, &end)
 	require.NoError(t, err)
 	require.NotNil(t, stats)
@@ -946,7 +987,7 @@ func TestStore_GetUserStats_WithTimeRange(t *testing.T) {
 	assert.Equal(t, map[string]int64{"customer": 12}, stats.RoleDistribution)
 	assert.Equal(t, int64(9), stats.ActiveCustomers)
 	assert.Equal(t, int64(3), stats.TotalSuppliers)
-	assert.Equal(t, map[int8]int64{1: 9}, stats.RegionDistribution)
+	assert.Equal(t, map[int16]int64{1: 9}, stats.RegionDistribution)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -967,8 +1008,8 @@ func TestStore_GetSupplierTagsTx(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + tagCols + " FROM supplier_tags WHERE supplier_id = ? ORDER BY category ASC")).
 		WithArgs("SUP-1").
 		WillReturnRows(tagRows().
-			AddRow("TAG-1", "SUP-1", "porcelain", model.QualityStandardCE, now, now).
-			AddRow("TAG-2", "SUP-1", "stoneware", model.QualityStandardSGS, now, now))
+			AddRow("SUP-1", "porcelain", model.QualityStandardCE, now).
+			AddRow("SUP-1", "stoneware", model.QualityStandardSGS, now))
 
 	tags, err := st.GetSupplierTagsTx(ctx, tx, "SUP-1")
 	require.NoError(t, err)
@@ -992,11 +1033,11 @@ func TestStore_UpdateStatusTx(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = IF(? = 'disabled', NOW(), NULL) WHERE id = ? AND status = ?")).
-		WithArgs(model.UserStatusActive, model.UserStatusActive, "U-1", model.UserStatusPendingReview).
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = ?, updated_at = ? WHERE id = ? AND status = ?")).
+		WithArgs(model.UserStatusActive, nil, sqlmock.AnyArg(), "U-1", model.UserStatusPendingReview).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	updated, err := st.UpdateStatusTx(ctx, tx, "U-1", model.UserStatusPendingReview, model.UserStatusActive)
+	updated, err := st.UpdateStatusTx(ctx, tx, "U-1", model.UserStatusPendingReview, model.UserStatusActive, time.Now())
 	require.NoError(t, err)
 	assert.True(t, updated, "前置状态匹配应更新成功")
 
@@ -1015,11 +1056,11 @@ func TestStore_UpdateStatusTx_AlreadyChanged(t *testing.T) {
 	tx, err := sqlDB.Begin()
 	require.NoError(t, err)
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = IF(? = 'disabled', NOW(), NULL) WHERE id = ? AND status = ?")).
-		WithArgs(model.UserStatusActive, model.UserStatusActive, "U-1", model.UserStatusPendingReview).
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE users SET status = ?, disabled_at = ?, updated_at = ? WHERE id = ? AND status = ?")).
+		WithArgs(model.UserStatusActive, nil, sqlmock.AnyArg(), "U-1", model.UserStatusPendingReview).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
-	updated, err := st.UpdateStatusTx(ctx, tx, "U-1", model.UserStatusPendingReview, model.UserStatusActive)
+	updated, err := st.UpdateStatusTx(ctx, tx, "U-1", model.UserStatusPendingReview, model.UserStatusActive, time.Now())
 	require.NoError(t, err)
 	assert.False(t, updated)
 

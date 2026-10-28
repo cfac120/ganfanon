@@ -26,17 +26,22 @@ type Service struct {
 	verifier   SignatureVerifier
 	masterKey  []byte
 	withTx     TxFunc
+	// maxContentBytes 是渲染产物的体积闸门（CT2）：构造时取登记值
+	// defaultMaxContractContentBytes，本包单测直接改字段覆盖超限分支
+	// （不用包级可变 var：并行用例下即成数据竞争）。
+	maxContentBytes int
 }
 
 // NewService 创建 Service 实例，所有依赖由外部注入（位置参数，对齐证书模块范式）。
 // masterKey 为 CT4 ③ 的 IP 摘要 HKDF 密钥源（与证书模块加密同一密钥，CA_MASTER_KEY）。
 func NewService(store Store, certFinder CertFinder, verifier SignatureVerifier, masterKey []byte, withTx TxFunc) *Service {
 	return &Service{
-		store:      store,
-		certFinder: certFinder,
-		verifier:   verifier,
-		masterKey:  masterKey,
-		withTx:     withTx,
+		store:           store,
+		certFinder:      certFinder,
+		verifier:        verifier,
+		masterKey:       masterKey,
+		withTx:          withTx,
+		maxContentBytes: defaultMaxContractContentBytes,
 	}
 }
 
@@ -48,7 +53,7 @@ func NewService(store Store, certFinder CertFinder, verifier SignatureVerifier, 
 func (s *Service) ContractRender(ctx context.Context, req *ca.ContractRenderRequest) (*ca.ContractRenderResponse, error) {
 	res, err := s.render(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr("render", err)
+		return nil, mapDomainErr(ctx, "render", err)
 	}
 	return res, nil
 }
@@ -63,7 +68,7 @@ func (s *Service) SubmitSignature(ctx context.Context, req *ca.SubmitSignatureRe
 	}
 	res, err := s.submit(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr("submit", err)
+		return nil, mapDomainErr(ctx, "submit", err)
 	}
 	return res, nil
 }
@@ -72,7 +77,7 @@ func (s *Service) SubmitSignature(ctx context.Context, req *ca.SubmitSignatureRe
 func (s *Service) VoidContract(ctx context.Context, req *ca.VoidContractRequest) (*ca.VoidContractResponse, error) {
 	res, err := s.void(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr("void", err)
+		return nil, mapDomainErr(ctx, "void", err)
 	}
 	return res, nil
 }
@@ -81,7 +86,7 @@ func (s *Service) VoidContract(ctx context.Context, req *ca.VoidContractRequest)
 func (s *Service) GetContractStatus(ctx context.Context, req *ca.GetContractStatusRequest) (*ca.GetContractStatusResponse, error) {
 	res, err := s.getStatus(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr("status", err)
+		return nil, mapDomainErr(ctx, "status", err)
 	}
 	return res, nil
 }
@@ -91,8 +96,10 @@ func (s *Service) GetContractStatus(ctx context.Context, req *ca.GetContractStat
 // =============================================================================
 
 // mapDomainErr 将领域错误哨兵映射为 gRPC 状态码——计划组件三错误映射表为唯一口径。
-// WARN 在领域分支处落（组件四），壳只做码映射；Unknown 兜底为 Internal（防御分支）。
-func mapDomainErr(method string, err error) error {
+// WARN 在领域分支处落（组件四），壳只做码映射；兜底分支例外：它意味着领域层
+// 返回了一个未登记的错误（代码缺陷而非业务分支），必须先 WARN 留原始 err，
+// 否则该错误只以一条无文本的 Internal 离开进程、无任何诊断面。
+func mapDomainErr(ctx context.Context, method string, err error) error {
 	if errors.Is(err, ErrDependency) {
 		// 四方法统一：依赖层失败 → Unavailable（fail-closed，绝不伪装成 verified=false / InvalidArgument）
 		return status.Error(codes.Unavailable, "ca-svc: contract dependency unavailable")
@@ -104,6 +111,10 @@ func mapDomainErr(method string, err error) error {
 			return status.Error(codes.NotFound, "contract not found")
 		}
 		return status.Error(codes.FailedPrecondition, "contract not found")
+	case errors.Is(err, ErrCertNotFound):
+		// 证书记录不存在（submit 归属校验）：与 CA3 ① 记录不存在分支同码，
+		// 独立哨兵避免与合同缺席共用语义
+		return status.Error(codes.FailedPrecondition, "certificate not found")
 	case errors.Is(err, ErrContractVoided):
 		return status.Error(codes.FailedPrecondition, "contract voided")
 	case errors.Is(err, ErrHashMismatch):
@@ -119,22 +130,27 @@ func mapDomainErr(method string, err error) error {
 	case errors.Is(err, ErrContentTooLarge):
 		return status.Error(codes.FailedPrecondition, "contract content too large")
 	default:
+		logger.LFromContext(ctx).Error("mapDomainErr: unmapped contract error",
+			zap.String("method", method),
+			zap.Error(err),
+		)
 		return status.Error(codes.Internal, "ca-svc: unexpected contract error")
 	}
 }
 
 // contractStatusToProto 将库内状态字面量映射为 proto ContractStatus 枚举（2/3/4，CT5）。
 // 1 号与 "DRAFT" 已 reserved 不复用；未知值为防御分支（正常写入不可达）→ UNSPECIFIED + WARN。
-func contractStatusToProto(status string) ca.ContractStatus {
+// log 由调用方传入（携带 ctx trace_id，不用全局 logger.L()：防御分支的留痕必须在请求链路上）。
+func contractStatusToProto(log *zap.Logger, status string) ca.ContractStatus {
 	switch status {
-	case StatusGenerated:
+	case statusGenerated:
 		return ca.ContractStatus_CONTRACT_STATUS_GENERATED
-	case StatusSigned:
+	case statusSigned:
 		return ca.ContractStatus_CONTRACT_STATUS_SIGNED
-	case StatusVoided:
+	case statusVoided:
 		return ca.ContractStatus_CONTRACT_STATUS_VOIDED
 	default:
-		logger.L().Warn("contractStatusToProto: unknown contract status", zap.String("status", status))
+		log.Warn("contractStatusToProto: unknown contract status", zap.String("status", status))
 		return ca.ContractStatus_CONTRACT_STATUS_UNSPECIFIED
 	}
 }

@@ -25,16 +25,19 @@ package integration_test
 
 import (
 	"context"
+	"crypto"
 	crand "crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/pkg/logger"
@@ -178,7 +181,7 @@ func integrationDB(t *testing.T) *sql.DB {
 			fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
 	})
 
-	// 迁移专用连接：000003_create_outbox 单文件含 outbox + outbox_dead_letter 两条 DDL，
+	// 迁移专用连接：000003_create_outbox 单文件含 outbox + outbox_dead_letter + supplier_snapshot_runs 三条 DDL，
 	// 需 multiStatements；应用连接不开该参数，避免多语句干扰业务查询。
 	dsn := db.MySQLDSN("root", "test", mysqlHost, mysqlPort, dbName)
 	migrateDB, err := sql.Open("mysql", dsn+"&multiStatements=true")
@@ -186,7 +189,7 @@ func integrationDB(t *testing.T) *sql.DB {
 	runMigrations(t, migrateDB)
 	require.NoError(t, migrateDB.Close())
 
-	testDB, err := db.NewMySQL(dsn)
+	testDB, err := db.NewMySQL(context.Background(), dsn)
 	require.NoError(t, err, "connect to test database")
 	t.Cleanup(func() { testDB.Close() })
 
@@ -218,8 +221,6 @@ func runMigrations(t *testing.T, database *sql.DB) {
 		"../../migrations/000001_create_users.up.sql",
 		"../../migrations/000002_create_supplier_tags.up.sql",
 		"../../migrations/000003_create_outbox.up.sql",
-		"../../migrations/000005_add_users_indexes.up.sql",
-		"../../migrations/000006_add_dead_letter_event_type_index.up.sql",
 	}
 	for _, path := range migrations {
 		sqlBytes, err := os.ReadFile(path)
@@ -248,13 +249,13 @@ func seedUser(t *testing.T, database *sql.DB, st store.Store, u *model.User) {
 	}), "seed user %s", u.Email)
 }
 
-// seedUserWithPassword 种子一个带明文密码（bcrypt 落库）的用户，返回其 ID。
+// seedUserWithPassword 种子一个带明文密码（argon2id 落库，U25）的用户，返回其 ID。
 func seedUserWithPassword(t *testing.T, database *sql.DB, st store.Store,
 	u *model.User, password string,
 ) string {
 	t.Helper()
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	require.NoError(t, err, "bcrypt hash")
+	hash, err := model.HashPassword(password)
+	require.NoError(t, err, "argon2id hash")
 	u.PasswordHash = string(hash)
 	if u.ID == "" {
 		u.ID = mustUUID(t)
@@ -302,15 +303,24 @@ func newFakeCA() *fakeCA {
 	return &fakeCA{issued: map[string]string{}, revoked: map[string]string{}}
 }
 
-func (f *fakeCA) Issue(_ context.Context, userID, _, _ string) (string, error) {
+func (f *fakeCA) Issue(_ context.Context, userID, _, _ string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	certID := "CERT-" + userID[:8]
 	f.issued[userID] = certID
-	return certID, nil
+	return certID, "active", nil
 }
 
-func (f *fakeCA) Verify(_ context.Context, certID string, _, _ []byte) (bool, string, error) {
+func (f *fakeCA) GetCertificate(_ context.Context, certID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.revoked[certID]; ok {
+		return "revoked", nil
+	}
+	return "active", nil
+}
+
+func (f *fakeCA) Verify(_ context.Context, certID string, _, _ []byte, _ *time.Time) (bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.revoked[certID]; ok {
@@ -339,22 +349,22 @@ func (f *fakeCA) issuedCount() int {
 	return len(f.issued)
 }
 
-// recordingMailer 实现 service.OTPSender：记录验证码供测试读取，不发真实邮件。
+// recordingMailer 实现 service.Mailer：记录验证码供测试读取，不发真实邮件。
 type recordingMailer struct {
 	mu    sync.Mutex
-	codes map[string]string // email → 最近一次验证码
+	codes map[string]string // email → 最近一次验证码（正文中含）
 }
 
-var _ service.OTPSender = (*recordingMailer)(nil)
+var _ service.Mailer = (*recordingMailer)(nil)
 
 func newRecordingMailer() *recordingMailer {
 	return &recordingMailer{codes: map[string]string{}}
 }
 
-func (m *recordingMailer) Send(_ context.Context, to, code string) error {
+func (m *recordingMailer) Send(_ context.Context, to, _, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.codes[model.NormalizeEmail(to)] = code
+	m.codes[model.NormalizeEmail(to)] = body
 	return nil
 }
 
@@ -364,9 +374,61 @@ func (m *recordingMailer) codeOf(email string) string {
 	return m.codes[model.NormalizeEmail(email)]
 }
 
-// failingMailer 实现 service.OTPSender：恒定失败（验证限频配额回滚）。
+// failingMailer 实现 service.Mailer：恒定失败（验证限频配额回滚）。
 type failingMailer struct{}
 
-func (failingMailer) Send(context.Context, string, string) error {
+func (failingMailer) Send(context.Context, string, string, string) error {
 	return fmt.Errorf("smtp: connection refused")
+}
+
+// fakeChallenge 实现注册/补发的 challengeConsumer 窄接口：返回固定 nonce 且命中。
+type fakeChallenge struct{}
+
+func (fakeChallenge) Consume(context.Context, string) (string, bool, error) {
+	return "it-pop-nonce", true, nil
+}
+
+// itRSAKey / itPubPEM 集成测试 PoP 材料（真实 RSA-2048，U2/CT3 同款摘要口径）。
+var (
+	itRSAKey *rsa.PrivateKey
+	itPubPEM string
+)
+
+func init() {
+	key, err := rsa.GenerateKey(crand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	itRSAKey = key
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		panic(err)
+	}
+	itPubPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+// itPopSig 按邮箱现算 PoP 签名（SHA-256(email ‖ pem ‖ nonce)）。
+func itPopSig(email string) []byte {
+	digest := sha256.Sum256([]byte(email + itPubPEM + "it-pop-nonce"))
+	sig, err := rsa.SignPKCS1v15(crand.Reader, itRSAKey, crypto.SHA256, digest[:])
+	if err != nil {
+		panic(err)
+	}
+	return sig
+}
+
+// itRegisterReq 构造带 PoP 材料的注册请求（集成测试统一入口）。
+func itRegisterReq(email, password, name, code string) service.RegisterReq {
+	return service.RegisterReq{
+		Email:        email,
+		Password:     password,
+		Name:         name,
+		Country:      "CN",
+		RegionID:     1,
+		Language:     "en",
+		PublicKeyPem: itPubPEM,
+		NonceID:      "it-nonce-1",
+		PopSignature: itPopSig(email),
+		Code:         code,
+	}
 }

@@ -3,6 +3,7 @@ package contract
 import (
 	"fmt"
 	"math/big"
+	"regexp"
 
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 )
@@ -10,9 +11,19 @@ import (
 // 金额运算一律精确十进制（math/big.Rat）+ half-up 到分（GC26 / CT2）：
 // 禁浮点、禁「分」int64；全仓无 decimal 类第三方库，math/big 为该口径下唯一可选手段。
 
+// amountPattern 与 common.v1.Money.amount 的 protovalidate pattern 同口径（GC26：非负十进制、
+// ≤ 2 位小数、整数部分无前导零）。parseAmount 自身收口值域，不依赖入口校验：
+// big.Rat.SetString 除十进制外还接受 "1/3" / "0x10" / "1e3" 等形态，负值经 formatMoney
+// 会渲染出 "-50.-33" 这类畸形串——金额一旦从非 protovalidate 源（库内回读 / 内部重放）
+// 流入，无守卫即静默产出错值而不报错。
+var amountPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,9})([.][0-9]{1,2})?$`)
+
 // parseAmount 解析十进制金额字符串为 big.Rat。
-// 输入经 proto pattern 校验（Money.amount 只含合法十进制），解析失败为防御分支。
+// 不符 amountPattern（负值 / 科学计数 / 分数 / 十六进制 / 前导零）即报错，不做归一化尝试。
 func parseAmount(s string) (*big.Rat, error) {
+	if !amountPattern.MatchString(s) {
+		return nil, fmt.Errorf("contract: parse amount %q: not a plain non-negative decimal (max 2 fraction digits)", s)
+	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
 		return nil, fmt.Errorf("contract: parse amount %q: invalid decimal", s)
@@ -20,18 +31,37 @@ func parseAmount(s string) (*big.Rat, error) {
 	return r, nil
 }
 
-// discountAmount 派生优惠减免 = Σ items[].subtotal − total_amount（CT2 唯一源：
-// ContractRenderRequest 无 coupon_amount 字段，减免由服务端派生）。
-// 负值即金额链不自洽 → ErrAmountInconsistent（不得钳为零值放行，GC26 金额非负）。
-func discountAmount(items []*ca.ContractProductLine, total *big.Rat) (*big.Rat, error) {
+// parsedLine 是一行明细的已解析金额——渲染视图与 Σ subtotal 共用的唯一解析结果。
+type parsedLine struct {
+	unit *big.Rat
+	sub  *big.Rat
+}
+
+// parseContractLines 单次遍历渲染明细：解析行单价 / 小计并累计 Σ subtotal。
+// 行金额只解一遍（原先 discount 与视图各解一遍，同一输入两套错误分支）。
+// 解析失败为防御分支（protovalidate 金额 pattern 后不可达），调用方按依赖故障处置。
+func parseContractLines(items []*ca.ContractProductLine) ([]parsedLine, *big.Rat, error) {
+	lines := make([]parsedLine, len(items))
 	sum := new(big.Rat)
-	for _, it := range items {
+	for i, it := range items {
+		unit, err := parseAmount(it.GetUnitPrice().GetAmount())
+		if err != nil {
+			return nil, nil, fmt.Errorf("line %d: %w", i, err)
+		}
 		sub, err := parseAmount(it.GetSubtotal().GetAmount())
 		if err != nil {
-			return nil, err
+			return nil, nil, fmt.Errorf("line %d: %w", i, err)
 		}
+		lines[i] = parsedLine{unit: unit, sub: sub}
 		sum.Add(sum, sub)
 	}
+	return lines, sum, nil
+}
+
+// discountAmount 派生优惠减免 = Σ subtotal − total_amount（CT2 唯一源：
+// ContractRenderRequest 无 coupon_amount 字段，减免由服务端派生）。
+// 负值即金额链不自洽 → ErrAmountInconsistent（不得钳为零值放行，GC26 金额非负）。
+func discountAmount(sum, total *big.Rat) (*big.Rat, error) {
 	discount := new(big.Rat).Sub(sum, total)
 	if discount.Sign() < 0 {
 		return nil, ErrAmountInconsistent

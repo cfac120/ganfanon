@@ -21,13 +21,14 @@ func NewCustomerHandler(customerSvc customerSvc) *CustomerHandler {
 	return &CustomerHandler{customerSvc: customerSvc}
 }
 
-// customerListQuery 客户列表查询参数：共享分页 + q 邮箱/姓名模糊搜索 +
-// sales_id 按销售筛选（U16 筛选；仅对 admin/senior_admin 生效——sales 角色的
-// 值由 service 层强制覆盖为本人，不可越权查看他人名下客户）。
+// customerListQuery 客户列表查询参数（§9.1 L979）：q（邮箱/姓名模糊）/ status /
+// region_id / sales_id（含 unassigned 待分配清单）/ page / page_size。
 type customerListQuery struct {
 	middleware.PagingQuery
-	Q       string `form:"q"`
-	SalesID string `form:"sales_id"`
+	Q        string `form:"q"`
+	Status   string `form:"status" binding:"omitempty,oneof=pending_review active disabled"`
+	RegionID int    `form:"region_id"`
+	SalesID  string `form:"sales_id"`
 }
 
 // List GET /api/v1/admin/customers（U16 分页列表）。
@@ -37,12 +38,20 @@ func (h *CustomerHandler) List(c *gin.Context) {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid pagination or filter parameters"))
 		return
 	}
-	resp, err := h.customerSvc.ListCustomers(c.Request.Context(), store.CustomerQuery{
+	q := store.CustomerQuery{
 		Search:   req.Q,
+		Status:   req.Status,
+		RegionID: req.RegionID,
 		SalesID:  req.SalesID,
 		Page:     req.Page,
 		PageSize: req.PageSize,
-	}, middleware.CtxUserID(c), middleware.CtxUserRole(c))
+	}
+	if req.SalesID == "unassigned" {
+		// sales_id=unassigned：待分配清单（sales_id IS NULL，U8 / AD51）
+		q.SalesID = ""
+		q.SalesIDUnassigned = true
+	}
+	resp, err := h.customerSvc.ListCustomers(c.Request.Context(), q, middleware.CtxUserID(c), middleware.CtxUserRole(c))
 	if err != nil {
 		respondError(c, err)
 		return
@@ -65,16 +74,17 @@ type bindSalesReq struct {
 }
 
 // BindSales PUT /api/v1/admin/customers/:id/sales（U17 换绑，仅 admin/senior_admin——
-// sales 操作含本人名下客户在 service 层 403，GC8 归属校验）。
+// sales 操作含本人名下客户在 service 层 403，GC8 归属校验；成功 200）。
 func (h *CustomerHandler) BindSales(c *gin.Context) {
 	var req bindSalesReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("sales_id is required"))
 		return
 	}
-	if err := h.customerSvc.BindSales(c.Request.Context(), c.Param("id"), req.SalesID, middleware.CtxUserID(c), middleware.CtxUserRole(c)); err != nil {
+	item, err := h.customerSvc.BindSales(c.Request.Context(), c.Param("id"), req.SalesID, middleware.CtxUserID(c), middleware.CtxUserRole(c))
+	if err != nil {
 		respondError(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	c.JSON(http.StatusOK, item)
 }

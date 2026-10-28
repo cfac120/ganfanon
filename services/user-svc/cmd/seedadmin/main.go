@@ -72,17 +72,17 @@ func runSeedAdmin(ctx context.Context) error {
 	txFunc := func(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return db.WithTx(ctx, database, fn)
 	}
-	// tokenStore 传 nil——SeedAdmin 不触碰会话吊销（最小装配无 Redis）
-	staffSvc := service.NewStaffService(mysqlStore, nil, txFunc)
+	// tokenStore / mailer 传 nil——SeedAdmin 不触碰会话吊销与邮件（最小装配无 Redis/SMTP）
+	staffSvc := service.NewStaffService(mysqlStore, nil, nil, txFunc)
 
 	seedCfg, err := loadSeedAdminConfig()
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	seedCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := staffSvc.SeedAdmin(ctx, seedCfg); err != nil {
+	if err := staffSvc.SeedAdmin(seedCtx, seedCfg); err != nil {
 		return err
 	}
 	log.Info("seed-admin: done")

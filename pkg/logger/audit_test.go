@@ -38,6 +38,41 @@ func readJSONLines(t *testing.T, path string) []map[string]any {
 	return out
 }
 
+// newAuditFileLogger 以 development 落点装配全局 logger（业务/审计双文件），
+// 返回 logger 与日志目录；cleanup 经 t.Cleanup 注册。
+// 与 newAuditFileLoggerFromEnv 的分工：本函数走 New(functional options) 路线，
+// 后者走 NewFromEnv(env) 路线——两条装配路径各自保留覆盖。
+func newAuditFileLogger(t *testing.T, svc string) (*zap.Logger, string) {
+	t.Helper()
+	logger.Reset()
+	dir := t.TempDir()
+	cleanup, err := logger.New(
+		logger.WithMode("development"),
+		logger.WithLogDir(dir),
+		logger.WithServiceName(svc),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, cleanup)
+	t.Cleanup(cleanup)
+	return logger.L(), dir
+}
+
+// newAuditFileLoggerFromEnv 同 newAuditFileLogger，但经 NewFromEnv + 三个 env
+// （SERVICE_NAME / LOG_MODE / LOG_DIR）装配，覆盖 env 解析路径。
+func newAuditFileLoggerFromEnv(t *testing.T, svc string) (*zap.Logger, string) {
+	t.Helper()
+	logger.Reset()
+	dir := t.TempDir()
+	t.Setenv("LOG_DIR", dir)
+	t.Setenv("LOG_MODE", "development")
+	t.Setenv("SERVICE_NAME", svc)
+	cleanup, err := logger.NewFromEnv()
+	require.NoError(t, err)
+	require.NotNil(t, cleanup)
+	t.Cleanup(cleanup)
+	return logger.L(), dir
+}
+
 // newSpanCtx 复用同一份合法 span context，避免每个测试重复构造。
 func newSpanCtx(t *testing.T) trace.SpanContext {
 	t.Helper()
@@ -55,15 +90,7 @@ func newSpanCtx(t *testing.T) trace.SpanContext {
 // TestAudit_WritesAllFields verifies Audit logs all standard audit fields at info level.
 // 审计现在落 <svc>_audit.json（与业务日志分离，独立 365 天保留窗口）。
 func TestAudit_WritesAllFields(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	t.Setenv("LOG_DIR", dir)
-	t.Setenv("LOG_MODE", "development")
-	t.Setenv("SERVICE_NAME", "audit-svc")
-	cleanup, err := logger.NewFromEnv()
-	require.NoError(t, err)
-	require.NotNil(t, cleanup)
-	defer cleanup()
+	_, dir := newAuditFileLoggerFromEnv(t, "audit-svc")
 
 	spanCtx := newSpanCtx(t)
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
@@ -93,15 +120,7 @@ func TestAudit_WritesAllFields(t *testing.T) {
 
 // TestAuditFailure_UsesWarnLevel verifies AuditFailure logs at warn level with result.
 func TestAuditFailure_UsesWarnLevel(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	t.Setenv("LOG_DIR", dir)
-	t.Setenv("LOG_MODE", "development")
-	t.Setenv("SERVICE_NAME", "auditfailure")
-	cleanup, err := logger.NewFromEnv()
-	require.NoError(t, err)
-	require.NotNil(t, cleanup)
-	defer cleanup()
+	_, dir := newAuditFileLoggerFromEnv(t, "auditfailure")
 
 	spanCtx := newSpanCtx(t)
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
@@ -119,15 +138,7 @@ func TestAuditFailure_UsesWarnLevel(t *testing.T) {
 
 // TestAuditWithFields_ExtraFields verifies AuditWithFields includes additional structured fields.
 func TestAuditWithFields_ExtraFields(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	t.Setenv("LOG_DIR", dir)
-	t.Setenv("LOG_MODE", "development")
-	t.Setenv("SERVICE_NAME", "auditwithfields-svc")
-	cleanup, err := logger.NewFromEnv()
-	require.NoError(t, err)
-	require.NotNil(t, cleanup)
-	defer cleanup()
+	_, dir := newAuditFileLoggerFromEnv(t, "auditwithfields-svc")
 
 	spanCtx := newSpanCtx(t)
 	ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
@@ -168,14 +179,7 @@ func TestMaskEmail(t *testing.T) {
 // TestAudit_MasksEmails verifies 审计三类 API 的字符串字段统一脱敏，
 // 且四字段名与级别（Info / Warn）不变。
 func TestAudit_MasksEmails(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	t.Setenv("LOG_DIR", dir)
-	t.Setenv("LOG_MODE", "development")
-	t.Setenv("SERVICE_NAME", "mask-svc")
-	cleanup, err := logger.NewFromEnv()
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLoggerFromEnv(t, "mask-svc")
 
 	l := logger.LFromContext(context.Background())
 	logger.Audit(l, "buyer@example.com", "login buyer@example.com", "user:buyer@example.com", "failure for buyer@example.com")
@@ -255,17 +259,7 @@ func TestAudit_BypassesLogLevelFilter(t *testing.T) {
 // 而非子串包含，避免误伤标识符与时间戳字段。jwtx/rotation.go 里的 token_id（JWT jti）
 // 是典型例子：它是 token 的标识符用于日志追踪，不是 token 值本身，必须原样落盘。
 func TestAudit_DenyListNoFalsePositives(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("no-fp"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
-
-	l := logger.L()
+	l, dir := newAuditFileLogger(t, "no-fp")
 	// 业务日志（redactCore 同样拦截）与审计日志（auditFields 内 redactField）都要验
 	l.Info("biz", zap.String("token_id", "jti-abc123"))
 	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
@@ -303,17 +297,7 @@ func TestAudit_DenyListNoFalsePositives(t *testing.T) {
 // otp_code / secret / api_key / private_key 等字段名时，值被强制替换为 [REDACTED]，
 // 邮箱脱敏对已 redact 的字段不再叠加（[REDACTED] 里无 @，不会误伤）。
 func TestAudit_RedactsSensitiveKeys(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("redact-svc"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
-
-	l := logger.L()
+	l, dir := newAuditFileLogger(t, "redact-svc")
 	logger.AuditWithFields(l, "U-1", "login", "user:U-1", "success",
 		zap.String("password", "hunter2"),
 		zap.String("user_password", "hunter3"),  // 后缀匹配
@@ -322,8 +306,8 @@ func TestAudit_RedactsSensitiveKeys(t *testing.T) {
 		zap.String("client_secret", "sec-abc"),
 		zap.String("api_key", "ak-xxx"),
 		zap.String("private_key", "-----BEGIN RSA-----"),
-		zap.String("signature", "MEUCIQDfoo+base64signature"),  // 精确匹配（GC46 / CT1 / CT4）
-		zap.String("client_signature", "MEUCIQDbar"),           // _signature 后缀匹配
+		zap.String("signature", "MEUCIQDfoo+base64signature"), // 精确匹配（GC46 / CT1 / CT4）
+		zap.String("client_signature", "MEUCIQDbar"),          // _signature 后缀匹配
 		zap.String("aws_secret_key", "aws-xxx"),
 		zap.String("smtp_password", "smtp-xxx"),
 		zap.String("authorization", "Bearer eyJhbGciOi"), // JWT 载体，最常见误传
@@ -357,15 +341,7 @@ func TestAudit_RedactsSensitiveKeys(t *testing.T) {
 // TestBusinessLog_RedactsSensitiveKeys verifies deny-list 兜底同样作用于业务日志（非审计路径），
 // 由 redactCore 在 core 树内层拦截 Write 实现。
 func TestBusinessLog_RedactsSensitiveKeys(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("biz-redact"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLogger(t, "biz-redact")
 
 	logger.L().Info("login_attempt",
 		zap.String("user", "buyer@example.com"), // 非敏感 key，业务侧不做邮箱脱敏（邮箱脱敏是审计路径口径）
@@ -390,17 +366,7 @@ func (stringerWithEmail) String() string { return "contact: buyer@example.com" }
 // 承载字符串的类型（PII）：调用方常见的 zap.Error(fmt.Errorf("... %s ...", email)) /
 // zap.Stringer(...) / zap.ByteString(...) 都能被脱敏，堵住 PII 泄漏向量。
 func TestAudit_MasksExtendedFieldTypes(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("mask-ext"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
-
-	l := logger.L()
+	l, dir := newAuditFileLogger(t, "mask-ext")
 	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
 		zap.Stringer("stringer_field", stringerWithEmail{}),
 		zap.Error(errors.New("user buyer@example.com not found")),
@@ -425,17 +391,7 @@ func TestAudit_MasksExtendedFieldTypes(t *testing.T) {
 // 敏感 key（如 access_token）即使 value 里含邮箱，也直接替换为 [REDACTED]，
 // 不再暴露邮箱形态（防止通过 deny-list 字段反向推断 PII）。
 func TestAudit_DenyListBeatsMask(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("redact-priority"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
-
-	l := logger.L()
+	l, dir := newAuditFileLogger(t, "redact-priority")
 	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
 		zap.String("access_token", "token-for-buyer@example.com"),
 	)
@@ -453,15 +409,7 @@ func TestAudit_DenyListBeatsMask(t *testing.T) {
 // 后续每条日志都会带上该字段——redactCore.With 必须在挂载时就 redact，
 // 否则每条日志都要 Write 时才发现，且 ce.AddCore 后 With 已固化无法拦截。
 func TestAudit_RedactAlsoAppliesToWith(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("redact-with"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLogger(t, "redact-with")
 
 	child := logger.L().With(zap.String("password", "preset-secret"))
 	child.Info("biz_msg")
@@ -485,15 +433,7 @@ func mustJSON(t *testing.T, v any) string {
 // url 类字段落盘前剥离整个 query string（与采集层 configs/filebeat.yml 的 gsub 同口径）。
 // 采集层只在入库前剥离，落盘文件与采集管道里的原文不受其保护，故应用层先剥一次。
 func TestBusinessLog_StripsURLCredentials(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("url-strip"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLogger(t, "url-strip")
 
 	logger.L().Info("ws_handshake",
 		zap.String("url", "/ws/chat?token=eyJhbGciOiJIUzI1NiJ9.JWT-SECRET"),
@@ -523,15 +463,7 @@ func TestBusinessLog_StripsURLCredentials(t *testing.T) {
 
 // TestAudit_StripsURLCredentials 验证审计路径同样剥离 URL 内嵌凭据（审计链留存 365 天）。
 func TestAudit_StripsURLCredentials(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("url-audit"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLogger(t, "url-audit")
 
 	logger.AuditWithFields(logger.L(), "U-1", "ws_connect", "ws:-", "success",
 		zap.String("url", "/ws/chat?token=eyJhbGciOi.AUDIT-JWT-SECRET"),
@@ -552,15 +484,7 @@ func TestAudit_StripsURLCredentials(t *testing.T) {
 // TestBusinessLog_StripsURLCredentials_OnWithFields 验证形态规则也覆盖 l.With 预置字段
 // （redactCore.With 与 Write 两条路径都过 stripURLCredentials）。
 func TestBusinessLog_StripsURLCredentials_OnWithFields(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("url-with"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLogger(t, "url-with")
 
 	logger.L().With(zap.String("url", "/ws/chat?token=PRESET-SECRET")).Info("ws")
 	_ = logger.L().Sync()
@@ -587,15 +511,7 @@ func (panickingObjectMarshaler) MarshalLogObject(zapcore.ObjectEncoder) error {
 // String()/MarshalLogObject()，其 panic 不得冒泡到业务请求，且该字段被遮蔽
 // （脱敏失败不放行原值）——项目口径：checker panic 一律 recover，不逃逸终止进程。
 func TestAudit_MasksFieldWhenCallerCodePanics(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("panic-mask"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
+	_, dir := newAuditFileLogger(t, "panic-mask")
 
 	var logged bool
 	require.NotPanics(t, func() {
@@ -674,17 +590,7 @@ func (us structuredUsers) MarshalLogArray(arr zapcore.ArrayEncoder) error {
 // TestAudit_MasksStructuredFields 验证「全部字符串取值自动脱敏」在复合字段上不漏：
 // Reflect / Object / Inline / Array / Binary 五条承载路径内嵌的邮箱均须脱敏。
 func TestAudit_MasksStructuredFields(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("structured"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
-
-	l := logger.L()
+	l, dir := newAuditFileLogger(t, "structured")
 	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
 		zap.Any("reflect_field", structuredUser{ID: "U-9", Email: "buyer@example.com"}),
 		zap.Object("object_field", structuredUser{ID: "U-8", Email: "c@example.com"}),
@@ -718,17 +624,7 @@ func TestAudit_MasksStructuredFields(t *testing.T) {
 // 序列化失败（chan）或摊平后仍残留 '@'（非邮箱形状）时整字段替换为 [REDACTED]，
 // 宁可遮蔽也不让未脱敏的 PII 落盘；无邮箱痕迹时保持原类型不降级。
 func TestAudit_StructuredFieldsConservativeFallback(t *testing.T) {
-	logger.Reset()
-	dir := t.TempDir()
-	cleanup, err := logger.New(
-		logger.WithMode("development"),
-		logger.WithLogDir(dir),
-		logger.WithServiceName("fallback"),
-	)
-	require.NoError(t, err)
-	defer cleanup()
-
-	l := logger.L()
+	l, dir := newAuditFileLogger(t, "fallback")
 	logger.AuditWithFields(l, "U-1", "op", "user:U-1", "success",
 		zap.Any("chan_field", make(chan int)),    // json 不可序列化 → 遮蔽
 		zap.Reflect("at_field", "not-an-email@"), // '@' 残留但形状不匹配 → 遮蔽

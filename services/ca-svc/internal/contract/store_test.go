@@ -46,7 +46,7 @@ func TestIsDuplicateKey(t *testing.T) {
 
 // TestStatusConstants 断言状态常量与 DDL ENUM 逐字一致（防与 000004 迁移漂移，CT5）。
 func TestStatusConstants(t *testing.T) {
-	assert.Equal(t, "generated", StatusGenerated)
-	assert.Equal(t, "signed", StatusSigned)
-	assert.Equal(t, "voided", StatusVoided)
+	assert.Equal(t, "generated", statusGenerated)
+	assert.Equal(t, "signed", statusSigned)
+	assert.Equal(t, "voided", statusVoided)
 }

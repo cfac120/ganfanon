@@ -44,7 +44,7 @@ spec:
           command:
             - sh
             - -c
-            - 'until nc -z {{ $.Release.Name }}-mysql 3306; do echo "waiting for mysql..."; sleep 2; done'
+            - 'until nc -z {{ tpl $.Values.global.mysql.host $ }} {{ $.Values.global.mysql.port }}; do echo "waiting for mysql..."; sleep 2; done'
       containers:
         - name: migrate
           image: {{ $.Values.migration.image }}
@@ -105,30 +105,48 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/component: migration   # DP1a：供基础设施 NetworkPolicy 按标签放行
+        # MongoDB NetworkPolicy 仅放行 notify-svc（DP1a ⑨），故 batch 3 使用 notify 身份；
+        # 其余迁移 Job 使用 migration 标签，由 MySQL NetworkPolicy 放行。
+        app.kubernetes.io/component: {{ if eq $svc "notify-svc" }}notify-svc{{ else }}migration{{ end }}
     spec:
       restartPolicy: Never
-      {{- if ne $svc "notify-svc" }}
+      {{- if eq $svc "notify-svc" }}
+      initContainers:
+        - name: wait-for-mongodb
+          image: {{ $.Values.infra.mongodb.image }}
+          command:
+            - sh
+            - -c
+            - 'until mongosh "$MONGO_URI" --quiet --eval "db.adminCommand({ping:1}).ok" >/dev/null 2>&1; do echo "waiting for mongodb..."; sleep 2; done'
+          envFrom:
+            - secretRef:
+                name: {{ $.Release.Name }}-notify-svc-secrets
+      {{- else }}
       initContainers:
         - name: wait-for-mysql
           image: busybox:1.36
           command:
             - sh
             - -c
-            - 'until nc -z {{ $.Release.Name }}-mysql 3306; do echo "waiting for mysql..."; sleep 2; done'
+            - 'until nc -z {{ tpl $.Values.global.mysql.host $ }} {{ $.Values.global.mysql.port }}; do echo "waiting for mysql..."; sleep 2; done'
       {{- end }}
       containers:
         - name: migrate
-          image: {{ $.Values.migration.image }}
           {{- if eq $svc "notify-svc" }}
-          # notify-svc 使用 MongoDB，索引由 mongo StatefulSet 的 initdb 脚本创建
-          # （infra-initdb-configmaps.yaml → /docker-entrypoint-initdb.d/init-mongo.js），此处为空操作占位
-          command:
-            - sh
-            - -c
-            - |
-              echo "MongoDB indexes initialized via mongodb initdb script"
+          # DP3 batch 3：以应用账号重放幂等索引初始化；账号创建由 initdb/外部托管负责
+          image: {{ $.Values.infra.mongodb.image }}
+          command: ["sh", "-c", "exec mongosh \"$MONGO_URI\" --quiet --file /scripts/init-mongo.js"]
+          env:
+            - name: MONGO_SKIP_USER_INIT
+              value: "1"
+          envFrom:
+            - secretRef:
+                name: {{ $.Release.Name }}-notify-svc-secrets
+          volumeMounts:
+            - name: mongo-init
+              mountPath: /scripts
           {{- else }}
+          image: {{ $.Values.migration.image }}
           # H2：空迁移目录前置拦截（同 batch1；sourcing/order 骨架期无迁移）
           command:
             - sh
@@ -139,9 +157,8 @@ spec:
                 exit 0
               fi
               exec migrate -path /migrations -database "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ $svcConfig.db }}" up
-          {{- end }}
           env:
-            # GC41：每服务独立账号（账号名 = 服务名下划线形式；notify-svc 为空操作容器，不使用该变量）
+            # GC41：每服务独立账号（账号名 = 服务名下划线形式；MYSQL_PASSWORD 来自专属 Secret）
             - name: MYSQL_USER
               value: "{{ $svc | replace "-" "_" }}"
           envFrom:
@@ -150,12 +167,16 @@ spec:
                 name: {{ $.Release.Name }}-{{ $svc }}-secrets
             - configMapRef:
                 name: {{ $.Release.Name }}-config
-          {{- if ne $svc "notify-svc" }}
           volumeMounts:
             - name: migrations
               mountPath: /migrations
           {{- end }}
-      {{- if ne $svc "notify-svc" }}
+      {{- if eq $svc "notify-svc" }}
+      volumes:
+        - name: mongo-init
+          configMap:
+            name: {{ $.Release.Name }}-mongo-initdb
+      {{- else }}
       volumes:
         - name: migrations
           configMap:
@@ -197,7 +218,7 @@ spec:
           command:
             - sh
             - -c
-            - 'until nc -z {{ $.Release.Name }}-mysql 3306; do echo "waiting for mysql..."; sleep 2; done'
+            - 'until nc -z {{ tpl $.Values.global.mysql.host $ }} {{ $.Values.global.mysql.port }}; do echo "waiting for mysql..."; sleep 2; done'
       containers:
         - name: seedadmin
           image: "{{ $.Values.global.image.registry }}/user-svc:{{ $.Values.global.image.tag }}"

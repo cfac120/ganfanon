@@ -1,10 +1,11 @@
 // Package db 提供 database/sql 轻量封装（列名映射、Scan 辅助）。
+// 本包的 package doc 唯一一处即在本文件。
 //
-// 包含以下辅助函数：
-// - Paginate: 分页参数标准化
-// - InClause: 构建安全的 SQL IN 子句
-// - UpdateWithVersion: 带乐观锁的更新
-// - WithTx: 事务处理包装器
+// 主要导出面：
+//   - 连接与事务：NewMySQL / MySQLDSN / WithTx
+//   - 读写辅助：InsertRow / ScanRows / ScanValues / ScanValue
+//   - SQL 组装：InClause / Paginate / UpdateWithVersion（乐观锁）
+//   - 标识符与 tag 口径：ValidTableName / ValidTableNamePattern / TagColumn
 package db
 
 import (

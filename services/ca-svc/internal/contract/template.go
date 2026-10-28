@@ -12,20 +12,22 @@ import (
 // 不可重渲染（CT2 FailedPrecondition），故「同一订单换文本后哈希漂移」在本模块不可达。
 // 本块文本一经落地即视为冻结，调整须走需求修订而非代码随手改。
 const (
-	// SellerLegalName 卖方法定主体 = 平台公司名（登记块明定取值为占位公司名）。
+	// sellerLegalName 卖方法定主体 = 平台公司名（登记块明定取值为占位公司名）。
 	// 不进 env、不入 GC43、不作 ContractRender 入参——调用方不传。
-	SellerLegalName = "CeramicTrade International Co., Ltd."
+	sellerLegalName = "CeramicTrade International Co., Ltd."
 
-	// PaymentTerms 付款条款（逐字：定金 30% / 尾款减法 / USD / 到分，依据 GC26 / 方案 §5.2 / OR4 / FF9 / OR2）。
-	PaymentTerms = "Payment: 30% of the total amount is payable as a deposit to confirm this Contract; the balance (total amount minus the deposit) is payable upon the Buyer's acceptance confirmation after shipment. All amounts are in USD, rounded to cents."
+	// paymentTerms 付款条款（逐字：定金 30% / 尾款减法 / USD / 到分，依据 GC26 / 方案 §5.2 / OR4 / FF9 / OR2）。
+	paymentTerms = "Payment: 30% of the total amount is payable as a deposit to confirm this Contract; the balance (total amount minus the deposit) is payable upon the Buyer's acceptance confirmation after shipment. All amounts are in USD, rounded to cents."
 
-	// DeliveryTerms 交货条款（逐字：不引入 Incoterms / 风险转移条款——需求全仓未登记该口径）。
-	DeliveryTerms = "Delivery: the Goods shall be delivered to the delivery address stated in this Contract within the lead time confirmed by the assigned supplier. The quality standard stated in this Contract forms part of the delivery commitment."
+	// deliveryTerms 交货条款（逐字：不引入 Incoterms / 风险转移条款——需求全仓未登记该口径）。
+	deliveryTerms = "Delivery: the Goods shall be delivered to the delivery address stated in this Contract within the lead time confirmed by the assigned supplier. The quality standard stated in this Contract forms part of the delivery commitment."
 )
 
-// maxContractContentBytes 渲染产物 2MB 闸门（CT2「服务端保证 content ≤ 2MB」，超限 → FailedPrecondition）。
-// 包级未导出变量：测试可注入小值覆盖闸门分支。
-var maxContractContentBytes = 2 << 20
+// defaultMaxContractContentBytes 是渲染产物 2MB 闸门的登记值（CT2「服务端保证 content ≤ 2MB」，
+// 超限 → FailedPrecondition）。未导出：仅本包消费。
+// 闸门本体是 Service.maxContentBytes 字段（构造时取本常量），测试直接改字段覆盖分支
+// ——不用包级 var（并行用例下即成数据竞争）。
+const defaultMaxContractContentBytes = 2 << 20
 
 // contractView 是合同模板的渲染视图（版面骨架见 contractTemplateText）。
 // 金额字段均为已到分的字符串（formatMoney 产物）；币种由表头与 PaymentTerms 固定文本的

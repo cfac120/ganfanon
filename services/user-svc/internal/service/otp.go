@@ -1,11 +1,11 @@
-// Package service 是 user-svc 的业务服务层（分层约定见 rbac.go 包注释）。
+// Package service 是 user-svc 的业务服务层（分层约定见 auth.go 包注释）。
 package service
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -18,85 +18,216 @@ import (
 	"go.uber.org/zap"
 )
 
-// OTPSender 发送验证码邮件的出站接口。定义在消费方（service），
-// SMTP 实现放 client 包（出站适配层），测试用 mock 实现。
-type OTPSender interface {
-	Send(ctx context.Context, to, code string) error
+// Mailer 出站邮件接口（SMTP 实现落 client/smtpMailer.go；OTP 邮件、账号已存在
+// 提示邮件（U2）、一次性口令邮件（U18b）共用同一通道，均不经 notify-svc）。
+// 定义在消费方（service），测试注入 mock。
+type Mailer interface {
+	Send(ctx context.Context, to, subject, body string) error
 }
 
-// OTPService OTP 发送与核验（实施计划 §4.2 U2）。
+// OTP 用途（U6：注册与密码重置共用 user:otp:{email}，payload 含 purpose，
+// 后发覆盖先发；purpose=reset 的消费语义为单次消费）。
+const (
+	OTPPurposeRegister = "register"
+	OTPPurposeReset    = "reset"
+)
+
+// OTPService OTP 发送与核验（U2 两道闸门 + U6 purpose 重置）。
 type OTPService struct {
 	rdb    *redis.Client
-	sender OTPSender
+	mailer Mailer
+	// loc 自然日窗口时区（GC17 附表 A：user:otp_send 的「次日零点」按 Asia/Shanghai）
+	loc *time.Location
 }
 
-// NewOTPService 组装 OTPService：rdb 存验证码与限频计数，sender 投递邮件。
-func NewOTPService(rdb *redis.Client, sender OTPSender) *OTPService {
-	return &OTPService{rdb: rdb, sender: sender}
+// NewOTPService 组装 OTPService：rdb 存验证码与限频计数，mailer 投递邮件。
+// loc 可选（业务时区，缺省 Asia/Shanghai，GC17 附表 A）。
+func NewOTPService(rdb *redis.Client, mailer Mailer, loc ...*time.Location) *OTPService {
+	s := &OTPService{rdb: rdb, mailer: mailer, loc: shanghaiLoc()}
+	if len(loc) > 0 && loc[0] != nil {
+		s.loc = loc[0]
+	}
+	return s
 }
 
-// U2 限频/有效期常量：60s 闸门 + 滚动 24h 日限额 10 次 + OTP 5min + 每码 3 次失败。
+// U2 限频/有效期常量：60s 冷却 + 自然日 10 次配额 + OTP 5min + 每码 3 次失败。
 const (
 	sendGateTTL  = 60 * time.Second
-	sendDailyTTL = 24 * time.Hour
 	sendDailyMax = 10
 	otpTTL       = 5 * time.Minute
 	otpMaxTries  = 3
 )
 
-// Redis key（§13.15：统一 user: 前缀）。计划文档中 {email} 是占位符，
-// 实际键为 user:otp:buyer@example.com，不带花括号。
-func otpKey(email string) string       { return "user:otp:" + email }
-func sendGateKey(email string) string  { return "user:otp:send:" + email }
-func sendDailyKey(email string) string { return "user:otp:send:daily:" + email }
-func otpTriesKey(email string) string  { return "user:otp:tries:" + email }
+// Redis key（GC17 附表 A 权威源；键名 2026-10-23 对齐登记表）。
+func otpKey(email string) string          { return "user:otp:" + email }
+func otpCooldownKey(email string) string  { return "user:otp_cooldown:" + email }
+func otpSendDailyKey(email string) string { return "user:otp_send:" + email }
+func otpTriesKey(email string) string     { return "user:otp:tries:" + email }
+func otpQuotaMarkerKey(email, token string) string {
+	return "user:otp_send_req:" + email + ":" + token
+}
 
-// gateDelScript 闸门 compare-and-del 回滚（审查 M2）：
-// 慢 SMTP 超过闸门 TTL 后，并发请求可能已持有新闸门；
-// 仅当闸门值仍是本请求 token 时才删除，不得误删他人闸门。
-var gateDelScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-	return redis.call('DEL', KEYS[1])
+// auditActionOTPSend OTP 发送审计 action（U11 / L18）。
+const auditActionOTPSend = "otp_send"
+
+// otpPayload user:otp:{email} 的存储结构：purpose 与 code 同键（后发覆盖先发，GC17 附表 A）。
+type otpPayload struct {
+	Purpose string `json:"purpose"`
+	Code    string `json:"code"`
+}
+
+// acquireGatesScript 原子占用 60s 冷却与自然日配额。配额回滚依据每个请求独立的
+// marker（与计数同一天窗口过期），避免跨零点迟到请求递减新一天的他人计数。
+// KEYS: 1=cooldown 2=daily 3=marker
+// ARGV: 1=request token 2=cooldown ms 3=daily max 4=next-day unix ms 5=marker ms
+var acquireGatesScript = redis.NewScript(`
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) == false then
+  return {'gate'}
 end
-return 0
+local n = redis.call('INCR', KEYS[2])
+if n == 1 then
+  redis.call('PEXPIREAT', KEYS[2], ARGV[4])
+end
+if n > tonumber(ARGV[3]) then
+  redis.call('DECR', KEYS[2])
+  redis.call('DEL', KEYS[1])
+  return {'daily'}
+end
+redis.call('SET', KEYS[3], '1', 'PX', ARGV[5])
+return {'ok'}
 `)
 
-// SendOTP 生成 6 位验证码并发送邮件，返回验证码。顺序即语义（实施计划 U2）：
-// ① 60s 闸门（SET NX，防高频重试烧穿日配额）→ ② 滚动 24h 日限额（INCR 首次设 TTL）
-// → ③ 生成验证码 → ④ 先发邮件 → ⑤ 写 OTP。
-// ④⑤ 失败时回滚限频配额（DEL 闸门 + DECR 日计数），60s 内重试可立即通过闸门（前端 CL59）。
-func (s *OTPService) SendOTP(ctx context.Context, to string) (string, error) {
-	// 邮箱归一化：限频键/OTP 键与注册核验同口径，大小写变体不得绕过限频或换领新码
-	to = model.NormalizeEmail(to)
-	// ① 闸门：值存本次请求 token，失败回滚时 compare-and-del 定位自己的闸门
+// rollbackQuotaScript 仅回滚本请求：闸门 compare-and-del；配额 marker 至多删除一次，
+// 且只在计数键仍存在时递减，不跨日创建负数键。
+// KEYS: 1=cooldown 2=daily 3=marker；ARGV: 1=request token
+var rollbackQuotaScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+end
+if redis.call('DEL', KEYS[3]) == 0 then
+  return 0
+end
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  local n = redis.call('DECR', KEYS[2])
+  if n < 0 then
+    redis.call('SET', KEYS[2], 0)
+  end
+end
+return 1
+`)
+
+// setOTPIfGateOwnerScript 只允许仍持有发送闸门的请求写入 OTP；慢请求在冷却过期且
+// 新请求已持有闸门后不得覆盖新验证码。成功后同一脚本清除旧 tries。
+// KEYS: 1=otp 2=tries 3=cooldown；ARGV: 1=request token 2=payload 3=ttl ms
+var setOTPIfGateOwnerScript = redis.NewScript(`
+if redis.call('GET', KEYS[3]) ~= ARGV[1] then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+redis.call('DEL', KEYS[2])
+return 1
+`)
+
+// verifyOTPScript 在单脚本内完成“比对 → 成功消费 / 失败计数 → 第三次作废”。
+// 并发核验同一 OTP 时只有一个请求能观察到原值并成功消费。
+// 不比较整段 JSON（键序可不同），分别精确匹配 purpose/code 字段值。
+// KEYS: 1=otp 2=tries；ARGV: 1=purpose 2=code 3=tries_ttl_seconds 4=max_tries
+var verifyOTPScript = redis.NewScript(`
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+	return {'missing'}
+end
+local purposeMatch = string.find(raw, '"purpose":"' .. ARGV[1] .. '"', 1, true)
+local codeMatch = string.find(raw, '"code":"' .. ARGV[2] .. '"', 1, true)
+if purposeMatch and codeMatch then
+	redis.call('DEL', KEYS[1])
+	redis.call('DEL', KEYS[2])
+	return {'ok'}
+end
+local n = redis.call('INCR', KEYS[2])
+if n == 1 then
+	redis.call('EXPIRE', KEYS[2], ARGV[3])
+end
+if n >= tonumber(ARGV[4]) then
+	redis.call('DEL', KEYS[1])
+	redis.call('DEL', KEYS[2])
+	return {'invalidated'}
+end
+return {'invalid'}
+`)
+
+// acquireSendGates 占用 U2 两道闸门（不投递、不写 OTP 键），返回闸门 token 供失败
+// 回滚定位：① 冷却 SET NX EX 60（键值 = 本请求随机 token，供 compare-and-del 只删
+// 自己的闸门）；② 自然日配额 INCR + 首次 EXPIREAT 次日零点（同一 Lua 原子，GC17 附表 A）。
+// 命中任一闸门返回 ErrRateLimitExceeded（E10 ① 两句可区分文案，英文）；日计数脚本
+// 失败先清冷却键再返回基础设施错误——不得留残键伪装成 60s 假 429。
+func (s *OTPService) acquireSendGates(ctx context.Context, email string) (string, error) {
+	l := logger.LFromContext(ctx)
 	token, err := genToken()
 	if err != nil {
 		return "", fmt.Errorf("generate gate token: %w", err)
 	}
-	ok, err := s.rdb.SetNX(ctx, sendGateKey(to), token, sendGateTTL).Result()
+	now := time.Now().In(s.loc)
+	nextDay := nextDayStart(now)
+	reply, err := acquireGatesScript.Run(ctx, s.rdb,
+		[]string{otpCooldownKey(email), otpSendDailyKey(email), otpQuotaMarkerKey(email, token)},
+		token, sendGateTTL.Milliseconds(), sendDailyMax,
+		nextDay.UnixMilli(), nextDay.Sub(now).Milliseconds(),
+	).Slice()
 	if err != nil {
 		return "", fmt.Errorf("otp send gate: %w", err)
 	}
-	if !ok {
+	status := fmt.Sprint(reply[0])
+	switch status {
+	case "ok":
+		return token, nil
+	case "gate":
 		return "", apperr.ErrRateLimitExceeded.WithMessage("please try again later")
+	case "daily":
+		return "", apperr.ErrRateLimitExceeded.WithMessage("daily send limit reached")
+	default:
+		l.Error("otp: unexpected gate script reply", zap.String("status", status))
+		return "", fmt.Errorf("otp send gate: unexpected reply %q", status)
+	}
+}
+
+// AcquireMailGate 把 U2 两道闸门开放给注册域复用（同一天花板、同一回滚口径，
+// 不在服务内另建第二份限频实现）：返回的 release 在邮件投递失败时回滚闸门。
+// §9.1「POST /auth/otp/send」行登记「重复提交由 60s 冷却 / 每日 10 次两道闸门拦为
+// 429」未按分支豁免，故「账号已存在」提示邮件（U2 防枚举）同样先过闸门。
+func (s *OTPService) AcquireMailGate(ctx context.Context, email string) (func(), error) {
+	email = model.NormalizeEmail(email)
+	pseudo := logger.Pseudonymize(email)
+	token, err := s.acquireSendGates(ctx, email)
+	if err != nil {
+		if _, ok := errors.AsType[*apperr.AppError](err); ok {
+			logger.AuditFailure(logger.LFromContext(ctx), pseudo, auditActionOTPSend, "user:"+pseudo, "quota_exceeded")
+		}
+		return nil, err
+	}
+	return func() { s.rollbackRateQuota(ctx, email, token) }, nil
+}
+
+// SendOTP 生成 6 位验证码并发送邮件，返回验证码（仅供测试断言；REST 不回传）。
+// 顺序即语义（U2）：①② 两道独立闸门（acquireSendGates 单点实现：60s 冷却 +
+// 自然日 10 次）→ ③ 生成验证码 → ④ 先发邮件 → ⑤ 写 OTP。
+// ④⑤ 失败时回滚限频配额（compare-and-del 闸门 + DECR 日计数），60s 内重试可立即通过闸门。
+func (s *OTPService) SendOTP(ctx context.Context, email, purpose string) (string, error) {
+	// 邮箱归一化：限频键/OTP 键与注册核验同口径，大小写变体不得绕过限频或换领新码
+	email = model.NormalizeEmail(email)
+	pseudo := logger.Pseudonymize(email)
+	l := logger.LFromContext(ctx)
+	auditFail := func(result string) {
+		logger.AuditFailure(l, pseudo, auditActionOTPSend, "user:"+pseudo, result)
 	}
 
-	// ② 滚动 24h 日限额（incrWithFirstExpire 原子 INCR+首次 EXPIRE，见 ratelimit.go）；
-	// 超限先 DECR 还原（拒绝请求不得虚增计数）再拒
-	n, err := incrWithFirstExpire(ctx, s.rdb, sendDailyKey(to), sendDailyTTL)
+	// ①② 闸门：命中任一闸门均 429 + 审计 quota_exceeded（基础设施错误不审计）
+	token, err := s.acquireSendGates(ctx, email)
 	if err != nil {
-		// 脚本失败不得留闸门残键，否则 Redis 瞬时故障会伪装成 60s 假 429（审查 M1）
-		logger.L().Warn("otp: daily counter failed", zap.String("email", to), zap.Error(err))
-		if err := s.rdb.Del(ctx, sendGateKey(to)).Err(); err != nil {
-			logger.L().Warn("otp: clear gate after daily failure failed", zap.String("email", to), zap.Error(err))
+		if _, ok := errors.AsType[*apperr.AppError](err); ok {
+			auditFail("quota_exceeded")
 		}
-		return "", fmt.Errorf("otp daily counter: %w", err)
-	}
-	if n > sendDailyMax {
-		if err := s.rdb.Decr(ctx, sendDailyKey(to)).Err(); err != nil {
-			logger.L().Warn("otp: rollback daily counter failed", zap.String("email", to), zap.Error(err))
-		}
-		return "", apperr.ErrRateLimitExceeded.WithMessage("daily send limit reached")
+		return "", err
 	}
 
 	// ③ crypto/rand 生成 6 位数字（无偏均匀，非伪随机）
@@ -106,78 +237,90 @@ func (s *OTPService) SendOTP(ctx context.Context, to string) (string, error) {
 	}
 
 	// ④ 先发邮件；失败回滚限频配额 → 503（错误细节只进日志，不泄漏给客户端）
-	if err := s.sender.Send(ctx, to, code); err != nil {
-		logger.L().Warn("otp: smtp send failed", zap.String("email", to), zap.Error(err))
-		s.rollbackRateQuota(ctx, to, token)
+	subject, body := otpMailContent(purpose, code)
+	if err := s.mailer.Send(ctx, email, subject, body); err != nil {
+		l.Warn("otp: smtp send failed", zap.String("email", logger.MaskEmail(email)), zap.Error(err))
+		s.rollbackRateQuota(ctx, email, token)
+		auditFail("failed")
 		return "", apperr.ErrServiceUnavailable.WithMessage("email send failed")
 	}
 
-	// ⑤ 写 OTP；失败同样回滚 → 503（该封邮件验证码无效，用户可立即重发，边界声明）
-	if err := s.rdb.Set(ctx, otpKey(to), code, otpTTL).Err(); err != nil {
-		logger.L().Warn("otp: store otp failed", zap.String("email", to), zap.Error(err))
-		s.rollbackRateQuota(ctx, to, token)
+	// ⑤ 写 OTP（purpose + code 同键）；失败同样回滚 → 503（该封邮件验证码无效，
+	// 用户可立即重发）
+	raw, err := json.Marshal(otpPayload{Purpose: purpose, Code: code})
+	if err != nil {
+		return "", fmt.Errorf("marshal otp payload: %w", err)
+	}
+	stored, err := setOTPIfGateOwnerScript.Run(ctx, s.rdb,
+		[]string{otpKey(email), otpTriesKey(email), otpCooldownKey(email)},
+		token, string(raw), otpTTL.Milliseconds(),
+	).Int()
+	if err != nil {
+		l.Warn("otp: store otp failed", zap.String("email", logger.MaskEmail(email)), zap.Error(err))
+		s.rollbackRateQuota(ctx, email, token)
+		auditFail("failed")
 		return "", apperr.ErrServiceUnavailable.WithMessage("otp store failed")
 	}
-	// 新码开窗：清除旧码的失败计数（best-effort——tries 键自带 300s TTL，
-	// 不清则旧码的失败次数会连累新码提前作废）
-	if err := s.rdb.Del(ctx, otpTriesKey(to)).Err(); err != nil {
-		logger.L().Warn("otp: clear tries failed", zap.String("email", to), zap.Error(err))
+	if stored == 0 {
+		// 慢请求已失去闸门所有权，禁止覆盖新请求的验证码。
+		s.rollbackRateQuota(ctx, email, token)
+		auditFail("quota_exceeded")
+		return "", apperr.ErrRateLimitExceeded.WithMessage("please try again later")
 	}
+	logger.Audit(l, pseudo, auditActionOTPSend, "user:"+pseudo, "success")
 	return code, nil
 }
 
-// VerifyOTP 核验验证码。非消耗读：输错不毁码（防攻击者废掉受害者验证码）；
-// 比对用 crypto/subtle.ConstantTimeCompare 防时序侧信道。
-// 同一码最多 3 次失败，第 3 次即作废该码并清失败计数（防爆破闭环的另一半）。
-// 仅供注册 Saga 内部调用，不暴露公开 REST 端点（先 verify 再 register 会双消费冲突）。
-func (s *OTPService) VerifyOTP(ctx context.Context, email, code string) error {
+// VerifyOTP 核验验证码（purpose 须匹配）。整个比对、成功消费、失败计数与第三次
+// 作废在单个 Lua 脚本内原子完成：并发请求不可能重复消费同一 OTP，失败与成功并发
+// 也不会让已作废的码再次通过。失败不清码（防攻击者废掉受害者验证码）。
+func (s *OTPService) VerifyOTP(ctx context.Context, email, code, purpose string) error {
 	email = model.NormalizeEmail(email) // 与 SendOTP 写键同口径
-	stored, err := s.rdb.Get(ctx, otpKey(email)).Result()
-	if errors.Is(err, redis.Nil) {
-		return apperr.ErrInvalidParam.WithMessage("verification code has expired or was never sent")
-	}
+	reply, err := verifyOTPScript.Run(ctx, s.rdb,
+		[]string{otpKey(email), otpTriesKey(email)},
+		purpose, code, int(otpTTL.Seconds()), otpMaxTries,
+	).Slice()
 	if err != nil {
-		return fmt.Errorf("otp get: %w", err)
+		return fmt.Errorf("otp verify: %w", err)
 	}
-
-	// 一致 → 消耗 OTP + 清失败计数
-	if subtle.ConstantTimeCompare([]byte(stored), []byte(code)) == 1 {
-		if err := s.rdb.Del(ctx, otpKey(email)).Err(); err != nil {
-			return fmt.Errorf("otp consume: %w", err)
-		}
-		if err := s.rdb.Del(ctx, otpTriesKey(email)).Err(); err != nil {
-			logger.L().Warn("otp: clear tries failed", zap.String("email", email), zap.Error(err))
-		}
+	status := fmt.Sprint(reply[0])
+	switch status {
+	case "ok":
 		return nil
-	}
-
-	// 不一致 → 失败计数（原子 INCR+首次 TTL，与日限额同款助手）；≥3 作废该码
-	tries, err := incrWithFirstExpire(ctx, s.rdb, otpTriesKey(email), otpTTL)
-	if err != nil {
-		return fmt.Errorf("otp tries: %w", err)
-	}
-	if tries >= otpMaxTries {
-		if err := s.rdb.Del(ctx, otpKey(email)).Err(); err != nil {
-			logger.L().Warn("otp: invalidate del failed", zap.String("email", email), zap.Error(err))
-		}
-		if err := s.rdb.Del(ctx, otpTriesKey(email)).Err(); err != nil {
-			logger.L().Warn("otp: invalidate del tries failed", zap.String("email", email), zap.Error(err))
-		}
-		logger.L().Warn("otp invalidated after max tries", zap.String("email", email))
+	case "missing":
+		return apperr.ErrInvalidParam.WithMessage("verification code has expired or was never sent")
+	case "invalidated":
+		logger.L().Warn("otp invalidated after max tries", zap.String("email", logger.MaskEmail(email)))
 		return apperr.ErrInvalidParam.WithMessage("verification code has been invalidated, please request a new one")
+	case "invalid":
+		return apperr.ErrInvalidParam.WithMessage("incorrect verification code")
+	default:
+		return fmt.Errorf("otp verify: unexpected script reply %q", status)
 	}
-	return apperr.ErrInvalidParam.WithMessage("incorrect verification code")
 }
 
-// rollbackRateQuota 失败路径回滚限频配额：闸门 compare-and-del（仅本请求 token）+ DECR 日计数。
-// 回滚命令自身失败仅 WARN：Redis 已不可用时无法回滚，属声明边界；
-// 成功路径上回滚保证 60s 内重试立即通过闸门（前端 CL59 "5xx 立即恢复按钮"前提）。
-func (s *OTPService) rollbackRateQuota(ctx context.Context, email, token string) {
-	if _, err := gateDelScript.Run(ctx, s.rdb, []string{sendGateKey(email)}, token).Result(); err != nil {
-		logger.L().Warn("otp: rollback gate failed", zap.String("email", email), zap.Error(err))
+// otpMailContent 按用途组装邮件主题与正文（E10：契约文案一律英文）。
+func otpMailContent(purpose, code string) (subject, body string) {
+	switch purpose {
+	case OTPPurposeReset:
+		return "Your password reset code", "Use this code to reset your password: " + code
+	default:
+		return "Your verification code", "This is your verification code: " + code
 	}
-	if err := s.rdb.Decr(ctx, sendDailyKey(email)).Err(); err != nil {
-		logger.L().Warn("otp: rollback daily counter failed", zap.String("email", email), zap.Error(err))
+}
+
+// rollbackRateQuota 失败路径回滚限频配额：闸门 compare-and-del（仅本请求 token）
+// + DECR 日计数。回滚命令自身失败仅 WARN：Redis 已不可用时无法回滚，属声明边界；
+// 成功路径上回滚保证 60s 内重试立即通过闸门。
+func (s *OTPService) rollbackRateQuota(ctx context.Context, email, token string) {
+	// 失败常由请求取消/超时触发；回滚必须脱离已取消的请求 context 独立完成。
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := rollbackQuotaScript.Run(rctx, s.rdb,
+		[]string{otpCooldownKey(email), otpSendDailyKey(email), otpQuotaMarkerKey(email, token)},
+		token,
+	).Err(); err != nil {
+		logger.L().Warn("otp: rollback quota failed", zap.String("email", logger.MaskEmail(email)), zap.Error(err))
 	}
 }
 

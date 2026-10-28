@@ -28,16 +28,17 @@ type svcConfig struct {
 // caMasterKeyBytes 是 AES-256-GCM 要求的密钥字节数。
 const caMasterKeyBytes = 32
 
-// caSvcRequiredKeys 是 C8 校验清单中属于 ca-svc 的子集（ca-svc = 6 个持库服务之一
-// + 8 个用 Redis 服务之一；**不接 Kafka**（GC43：ca-svc 与 gateway 不接）、不持 Mongo / S3；
-// **不校 jwt.secret**——纯 gRPC 被调方，身份仅 §2.5 `x-caller-service` 声明式白名单（CA8），
-// 本服务无任何验签消费点，强制注入即违 C11「注入而不消费即视为缺陷」，GC43-B 同口径）。
-// 键名口径以需求 §3.2 C8 为唯一事实源。
-func caSvcRequiredKeys() []string {
-	return []string{
-		"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name",
-		"redis.addr",
-	}
+// caStartupTimeout 启动链（MySQL 连接 / InitCA）统一超时：
+// 启动期依赖挂起时 fail-fast，而非无限卡在启动阶段等 K8s 探针兜底。
+// 30s 覆盖首启 RSA 2048 密钥生成（秒级）与依赖连接握手；属启动期固定预算，
+// 非 env 配置项（CT9 零新 env 口径）。
+const caStartupTimeout = 30 * time.Second
+
+// caSvcRequiredKeys 取 GC43-B 中央目录中 ca-svc 的必需键（C8：键清单的唯一代码
+// 承载点是 pkg/config.serviceRequiredKeys，各服务不得自行硬编码一份；ca-svc
+// 不校 jwt.secret——纯 gRPC 被调方，无验签消费点，GC43-B 同口径）。
+func caSvcRequiredKeys() ([]string, error) {
+	return config.RequiredKeys("ca-svc")
 }
 
 // loadSvcConfig 读取服务专项 env：BindEnv 集中声明 + 端口缺省与 values.yaml
@@ -46,7 +47,11 @@ func caSvcRequiredKeys() []string {
 // 注意全部服务专项键一律走 config.BindEnv（ST8）——viper.BindEnv 只覆盖 os env，
 // 「仅 .env 文件」场景（本地裸跑）取不到值。
 func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
-	if err := config.Validate(caSvcRequiredKeys()); err != nil {
+	requiredKeys, err := caSvcRequiredKeys()
+	if err != nil {
+		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
+	}
+	if err := config.Validate(requiredKeys); err != nil {
 		return svcConfig{}, fmt.Errorf("ca-svc: 必需配置校验失败: %w", err)
 	}
 

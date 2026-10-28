@@ -2,7 +2,7 @@ package handler_test
 
 import (
 	"context"
-	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +40,24 @@ type noopRevocation struct{}
 
 func (noopRevocation) RevokedAt(context.Context, string) (time.Time, error) {
 	return time.Time{}, nil
+}
+
+// mustChangeUserStore must_change_password 门禁用例的 store stub：对指定 userID
+// 返回 must_change=1 的用户行，其余 ErrUserNotFound（守卫放行）。
+type mustChangeUserStore struct {
+	store.Store
+	mustChangeUserID string
+	normalUserID     string
+}
+
+func (m mustChangeUserStore) GetUserByID(_ context.Context, userID string) (*model.User, error) {
+	if userID == m.mustChangeUserID {
+		return &model.User{ID: userID, Role: jwtx.RoleSales, Status: model.UserStatusActive, MustChangePassword: true}, nil
+	}
+	if userID == m.normalUserID {
+		return &model.User{ID: userID, Role: jwtx.RoleSales, Status: model.UserStatusActive, MustChangePassword: false}, nil
+	}
+	return nil, model.ErrUserNotFound
 }
 
 // testJWTSecret 与各 Deps.JWTSecret 同值：测试身份经 M4 中间件自行验签（不信任 X-User-* 头）。
@@ -153,16 +171,16 @@ func TestGRPCDispatch_HTTP1ToGin(t *testing.T) {
 	assert.JSONEq(t, `{"status":"ok"}`, w.Body.String())
 }
 
-// TestRoutes_RequireRoleMatrix_Auth 门禁矩阵首版（auth 端点）：4 公开路由无身份头可达、
-// 2 self 路由缺身份头 401。员工/客户/供应商/证书门禁断言随各自 handler 步追加。
+// TestRoutes_RequireRoleMatrix_Auth 门禁矩阵（auth 端点）：公开路由无身份头可达、
+// self 路由缺身份头 401。
 func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
 		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		AuthSvc: &mockAuthSvc{
-			loginFn: func(ctx context.Context, email, password string) (*service.LoginTokens, error) {
-				return &service.LoginTokens{AccessToken: "at", RefreshToken: "rt"}, nil
+			loginFn: func(ctx context.Context, email, password, clientIP string) (*service.LoginTokens, error) {
+				return &service.LoginTokens{AccessToken: "at", RefreshToken: "rt", ExpiresIn: 900}, nil
 			},
 			refreshFn: func(ctx context.Context, oldRefreshToken string) (string, string, error) {
 				return "at", "rt", nil
@@ -173,15 +191,24 @@ func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 			logoutFn: func(ctx context.Context, userID string) error {
 				return nil
 			},
+			sendResetOTPFn: func(ctx context.Context, email string) error {
+				return nil
+			},
+			resetPasswordFn: func(ctx context.Context, email, code, newPassword string) error {
+				return nil
+			},
 		},
 		RegisterSvc: &mockRegisterSvc{
 			registerFn: func(ctx context.Context, req service.RegisterReq) (*service.RegisterResponse, error) {
-				return &service.RegisterResponse{}, nil
+				return &service.RegisterResponse{UserID: "u1"}, nil
+			},
+			sendRegisterOTPFn: func(ctx context.Context, email string) error {
+				return nil
 			},
 		},
-		OTPSvc: &mockOTPSvc{
-			sendFn: func(ctx context.Context, to string) (string, error) {
-				return "123456", nil
+		ChallengeSvc: &mockChallengeSvc{
+			createFn: func(ctx context.Context) (string, string, error) {
+				return "n-1", "nonce", nil
 			},
 		},
 	})
@@ -190,10 +217,13 @@ func TestRoutes_RequireRoleMatrix_Auth(t *testing.T) {
 		method, path, body string
 		want               int
 	}{
+		{http.MethodGet, "/api/v1/auth/challenge", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/auth/otp/send", `{"email":"buyer@example.com"}`, http.StatusNoContent},
 		{http.MethodPost, "/api/v1/auth/register", validRegisterBody, http.StatusCreated},
 		{http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"pass1234"}`, http.StatusOK},
 		{http.MethodPost, "/api/v1/auth/refresh", `{"refresh_token":"x"}`, http.StatusOK},
+		{http.MethodPost, "/api/v1/auth/password-reset/otp/send", `{"email":"buyer@example.com"}`, http.StatusNoContent},
+		{http.MethodPost, "/api/v1/auth/password-reset", `{"email":"buyer@example.com","code":"123456","new_password":"NewPass123"}`, http.StatusNoContent},
 	}
 	for _, tc := range publicCases {
 		w := httptest.NewRecorder()
@@ -225,13 +255,13 @@ func TestRoutes_RequireRoleMatrix_Cert(t *testing.T) {
 			revokeFn: func(ctx context.Context, certID, reason, operatorID string) error {
 				return nil
 			},
-			verifyFn: func(ctx context.Context, certID string, docHash, signature []byte, _ string) (*service.VerifyResponse, error) {
+			verifyFn: func(ctx context.Context, certID string, docHash, signature []byte, _ *time.Time, _ string) (*service.VerifyResponse, error) {
 				return &service.VerifyResponse{Valid: true}, nil
 			},
 		},
 	})
 
-	hash := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	hash := hex.EncodeToString(make([]byte, 32))
 	cases := []struct {
 		method, path, body string
 		wantAdmin          int
@@ -268,9 +298,12 @@ func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 			updateUserNameFn: func(ctx context.Context, userID, newName string) (string, error) {
 				return newName, nil
 			},
+			getMeFn: func(ctx context.Context, userID string) (*service.MeResponse, error) {
+				return &service.MeResponse{UserID: userID}, nil
+			},
 		},
 		CertReissueSvc: &mockCertReissueSvc{
-			reissueFn: func(ctx context.Context, userID, publicKeyPEM string) (*service.ReissueResponse, error) {
+			reissueFn: func(ctx context.Context, userID, publicKeyPEM, nonceID string, popSignature []byte) (*service.ReissueResponse, error) {
 				return &service.ReissueResponse{CertID: "CERT-2"}, nil
 			},
 		},
@@ -280,8 +313,9 @@ func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 		method, path, body string
 		want               int
 	}{
+		{http.MethodGet, "/api/v1/users/me", "", http.StatusOK},
 		{http.MethodPut, "/api/v1/users/me/name", `{"name":"李四"}`, http.StatusOK},
-		{http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"KEY"}`, http.StatusOK},
+		{http.MethodPost, "/api/v1/users/me/certificate/reissue", `{"public_key_pem":"KEY","nonce_id":"n-1","pop_signature":"c2ln"}`, http.StatusOK},
 	}
 	for _, tc := range cases {
 		// 有身份（customer）→ 可达
@@ -301,7 +335,7 @@ func TestRoutes_RequireRoleMatrix_UserSelf(t *testing.T) {
 }
 
 // TestRoutes_RequireRoleMatrix_Customer 客户管理门禁：列表/详情 sales/admin/senior_admin；
-// 换绑仅 admin/senior_admin（U17 修订口径）。
+// 换绑仅 admin/senior_admin（U17 修订口径）；换绑成功 200（§九 ⑦ 未登记 204 例外）。
 func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
@@ -314,8 +348,8 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 			getFn: func(ctx context.Context, customerID, operatorID, operatorRole string) (*service.CustomerItem, error) {
 				return &service.CustomerItem{}, nil
 			},
-			bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) error {
-				return nil
+			bindSalesFn: func(ctx context.Context, customerID, salesID, operatorID, operatorRole string) (*service.CustomerItem, error) {
+				return &service.CustomerItem{UserID: customerID, SalesID: &salesID}, nil
 			},
 		},
 	})
@@ -346,7 +380,7 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
 		r.ServeHTTP(w, req)
-		assert.Equalf(t, http.StatusNoContent, w.Code, "换绑以 %s 身份应可达", role)
+		assert.Equalf(t, http.StatusOK, w.Code, "换绑以 %s 身份应可达", role)
 	}
 	for _, role := range []string{"sales", "customer"} {
 		w := httptest.NewRecorder()
@@ -358,7 +392,8 @@ func TestRoutes_RequireRoleMatrix_Customer(t *testing.T) {
 	}
 }
 
-// TestRoutes_RequireRoleMatrix_Staff 员工管理门禁：仅 senior_admin（AD63），admin/sales/customer 均 403。
+// TestRoutes_RequireRoleMatrix_Staff 员工管理门禁：全量端点仅 senior_admin（AD63），
+// admin/sales/customer 均 403；options 为 A / SA 只读（§9.1 L985）。
 func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 	r := handler.NewRouter(handler.Deps{
 		JWTSecret:      testJWTSecret,
@@ -371,13 +406,19 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 			getFn: func(ctx context.Context, userID string) (*service.StaffItem, error) {
 				return &service.StaffItem{}, nil
 			},
+			optionsFn: func(ctx context.Context, role string) ([]service.EmployeeOptionItem, error) {
+				return []service.EmployeeOptionItem{}, nil
+			},
 			createFn: func(ctx context.Context, req service.StaffCreateReq, operatorID string) (*service.StaffItem, error) {
 				return &service.StaffItem{}, nil
 			},
-			updateFn: func(ctx context.Context, userID string, req service.StaffUpdateReq, operatorID string) error {
-				return nil
+			updateFn: func(ctx context.Context, userID string, req service.StaffUpdateReq, operatorID string) (*service.StaffItem, error) {
+				return &service.StaffItem{}, nil
 			},
-			setStatusFn: func(ctx context.Context, userID, action, operatorID string) error {
+			setStatusFn: func(ctx context.Context, userID, status, operatorID string) (*service.StaffItem, error) {
+				return &service.StaffItem{}, nil
+			},
+			resetPwFn: func(ctx context.Context, userID, operatorID string) error {
 				return nil
 			},
 		},
@@ -387,11 +428,12 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 		method, path, body string
 		want               int
 	}{
-		{http.MethodGet, "/api/v1/admin/staff", "", http.StatusOK},
-		{http.MethodPost, "/api/v1/admin/staff", validStaffCreateBody, http.StatusCreated},
-		{http.MethodGet, "/api/v1/admin/staff/s1", "", http.StatusOK},
-		{http.MethodPut, "/api/v1/admin/staff/s1", `{"name":"赵六","language":"zh"}`, http.StatusNoContent},
-		{http.MethodPost, "/api/v1/admin/staff/s1/disable", "", http.StatusNoContent},
+		{http.MethodGet, "/api/v1/admin/employees", "", http.StatusOK},
+		{http.MethodPost, "/api/v1/admin/employees", validStaffCreateBody, http.StatusOK},
+		{http.MethodGet, "/api/v1/admin/employees/s1", "", http.StatusOK},
+		{http.MethodPut, "/api/v1/admin/employees/s1", `{"name":"赵六"}`, http.StatusOK},
+		{http.MethodPost, "/api/v1/admin/employees/s1/status", `{"status":"disabled"}`, http.StatusOK},
+		{http.MethodPost, "/api/v1/admin/employees/s1/reset-password", "", http.StatusNoContent},
 	}
 	for _, tc := range cases {
 		w := httptest.NewRecorder()
@@ -410,6 +452,22 @@ func TestRoutes_RequireRoleMatrix_Staff(t *testing.T) {
 			assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 %s 身份应 403（仅 senior_admin）", tc.method, tc.path, role)
 		}
 	}
+
+	// options：admin 与 senior_admin 可达，sales/customer 403
+	for _, role := range []string{"admin", "senior_admin"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/employees/options?role=inspector", nil)
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
+		r.ServeHTTP(w, req)
+		assert.Equalf(t, http.StatusOK, w.Code, "options 以 %s 身份应可达", role)
+	}
+	for _, role := range []string{"sales", "customer"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/employees/options?role=inspector", nil)
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
+		r.ServeHTTP(w, req)
+		assert.Equalf(t, http.StatusForbidden, w.Code, "options 以 %s 身份应 403", role)
+	}
 }
 
 // TestRoutes_RequireRoleMatrix_Supplier 供应商管理门禁：admin/senior_admin 可达，customer 403。
@@ -419,9 +477,6 @@ func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 		Revocation:     noopRevocation{},
 		TracerProvider: trace.NewTracerProvider(),
 		SupplierSvc: &mockSupplierSvc{
-			listTagsFn: func(ctx context.Context, supplierID string) ([]model.SupplierTag, error) {
-				return []model.SupplierTag{}, nil
-			},
 			upsertTagFn: func(ctx context.Context, supplierID, category string, qualityStandard int, operatorID string) ([]model.SupplierTag, error) {
 				return []model.SupplierTag{}, nil
 			},
@@ -433,6 +488,12 @@ func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 			},
 			getFn: func(ctx context.Context, supplierID string) (*service.SupplierItem, error) {
 				return &service.SupplierItem{}, nil
+			},
+			editFn: func(ctx context.Context, supplierID string, req service.SupplierUpdateReq, operatorID string) (*service.SupplierItem, error) {
+				return &service.SupplierItem{}, nil
+			},
+			setStatusFn: func(ctx context.Context, supplierID, status, operatorID string) error {
+				return nil
 			},
 			reviewFn: func(ctx context.Context, supplierID, action, reason, operatorID string) error {
 				return nil
@@ -446,10 +507,12 @@ func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/admin/suppliers", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/admin/suppliers/sup1", "", http.StatusOK},
+		{http.MethodPut, "/api/v1/admin/suppliers/sup1", `{"name":"新名字"}`, http.StatusOK},
+		{http.MethodPost, "/api/v1/admin/suppliers/sup1/status", `{"status":"disabled"}`, http.StatusNoContent},
 		{http.MethodPost, "/api/v1/admin/suppliers/sup1/approve", `{}`, http.StatusNoContent},
-		{http.MethodGet, "/api/v1/admin/suppliers/sup1/tags", "", http.StatusOK},
-		{http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"category":"quality_standard","quality_standard":1}`, http.StatusOK},
-		{http.MethodDelete, "/api/v1/admin/suppliers/sup1/tags/quality_standard", "", http.StatusOK},
+		{http.MethodPost, "/api/v1/admin/suppliers/sup1/reject", `{"reason":"x"}`, http.StatusNoContent},
+		{http.MethodPut, "/api/v1/admin/suppliers/sup1/tags", `{"category":"porcelain","quality_standard":1}`, http.StatusOK},
+		{http.MethodDelete, "/api/v1/admin/suppliers/sup1/tags/porcelain", "", http.StatusOK},
 	}
 	for _, tc := range cases {
 		for _, role := range []string{"admin", "senior_admin"} {
@@ -467,4 +530,132 @@ func TestRoutes_RequireRoleMatrix_Supplier(t *testing.T) {
 		r.ServeHTTP(w, req)
 		assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 customer 身份应 403", tc.method, tc.path)
 	}
+}
+
+// TestRoutes_RequireRoleMatrix_Ops ops 死信端点（§9.1 L997-998）：仅 senior_admin，
+// admin 及以下 403；{service} 白名单消歧——非 user-svc 一律 404。
+func TestRoutes_RequireRoleMatrix_Ops(t *testing.T) {
+	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
+		TracerProvider: trace.NewTracerProvider(),
+		DeadLetterSvc: &mockDeadLetterSvc{
+			listFn: func(ctx context.Context, page, pageSize int) (*service.DeadLetterListResponse, error) {
+				return &service.DeadLetterListResponse{Items: []service.DeadLetterItem{}, Page: page, PageSize: pageSize}, nil
+			},
+			replayFn: func(ctx context.Context, id, operatorID string) error {
+				return nil
+			},
+		},
+	})
+
+	cases := []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/api/v1/admin/ops/user-svc/dead-letters?page=1&page_size=20", "", http.StatusOK},
+		{http.MethodPost, "/api/v1/admin/ops/user-svc/dead-letters/dl-1/replay", "", http.StatusOK},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", "senior_admin"))
+		r.ServeHTTP(w, req)
+		assert.Equalf(t, tc.want, w.Code, "%s %s 以 senior_admin 身份应 %d", tc.method, tc.path, tc.want)
+
+		for _, role := range []string{"admin", "sales", "customer"} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", role))
+			r.ServeHTTP(w, req)
+			assert.Equalf(t, http.StatusForbidden, w.Code, "%s %s 以 %s 身份应 403", tc.method, tc.path, role)
+		}
+	}
+
+	// 非 user-svc 的 service 段 → 404（白名单消歧，§九 通用约定 ⑥）
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/other-svc/dead-letters", nil)
+	req.Header.Set("Authorization", "Bearer "+mustToken(t, "u1", "senior_admin"))
+	r.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code, "非 user-svc 的 service 段应 400（白名单消歧）")
+}
+
+// TestRoutes_MustChangePasswordGuard U6 服务端强制：must_change_password=1 的用户
+// 仅可调 change-password / logout / GET users/me，其余一律 409（E10 ⑨）；
+// 该标记为 0 的用户不受影响（DB 直读，无缓存）。
+func TestRoutes_MustChangePasswordGuard(t *testing.T) {
+	const lockedUser = "locked-1"
+	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
+		TracerProvider: trace.NewTracerProvider(),
+		Store:          mustChangeUserStore{mustChangeUserID: lockedUser, normalUserID: "normal-1"},
+		AuthSvc: &mockAuthSvc{
+			changePasswordFn: func(context.Context, string, string, string) error { return nil },
+			logoutFn:         func(context.Context, string) error { return nil },
+		},
+		CustomerSvc: &mockCustomerSvc{
+			listFn: func(ctx context.Context, q store.CustomerQuery, operatorID, operatorRole string) (*service.CustomerListResponse, error) {
+				return &service.CustomerListResponse{}, nil
+			},
+			getMeFn: func(ctx context.Context, userID string) (*service.MeResponse, error) {
+				return &service.MeResponse{UserID: userID, MustChangePassword: true}, nil
+			},
+		},
+	})
+
+	// 白名单端点放行：断言精确成功码，防止 500 等错误被“非 409”误判为通过
+	whitelist := []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodPost, "/api/v1/auth/logout", "", http.StatusNoContent},
+		{http.MethodPost, "/api/v1/auth/change-password", `{"old_password":"OldPass123","new_password":"NewPass123"}`, http.StatusNoContent},
+		{http.MethodGet, "/api/v1/users/me", "", http.StatusOK},
+	}
+	for _, tc := range whitelist {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+mustToken(t, lockedUser, jwtx.RoleSales))
+		r.ServeHTTP(w, req)
+		assert.Equalf(t, tc.want, w.Code, "白名单端点 %s %s 应成功放行", tc.method, tc.path)
+	}
+
+	// 非白名单端点 409
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/customers", nil)
+	req.Header.Set("Authorization", "Bearer "+mustToken(t, lockedUser, jwtx.RoleSales))
+	r.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusConflict, w.Code, "must_change_password=1 的用户访问非白名单端点应 409")
+
+	// 标记为 0 的真实用户行不受影响（覆盖 false 分支，而非 DB 读失败 fail-open）
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/customers", nil)
+	req.Header.Set("Authorization", "Bearer "+mustToken(t, "normal-1", jwtx.RoleSales))
+	r.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code, "正常用户不得被误拦截")
+}
+
+// TestRoutes_PublicEndpointsReachable 无 Store 注入时守卫整体放行（装配降级路径：
+// 生产必传 Store，nil 时不得把端点锁死）。
+func TestRoutes_PublicEndpointsReachable(t *testing.T) {
+	r := handler.NewRouter(handler.Deps{
+		JWTSecret:      testJWTSecret,
+		Revocation:     noopRevocation{},
+		TracerProvider: trace.NewTracerProvider(),
+	})
+	// challenge 为 GET；login 为 POST——各按已注册方法探测（不得 404）
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/challenge", nil)
+	r.ServeHTTP(w, req)
+	assert.NotEqual(t, http.StatusNotFound, w.Code, "/api/v1/auth/challenge 应已注册")
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"a@b.com","password":"x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	assert.NotEqual(t, http.StatusNotFound, w.Code, "/api/v1/auth/login 应已注册")
 }

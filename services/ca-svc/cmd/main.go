@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -27,11 +28,15 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	//1. Logger — MustNewFromEnv 从环境变量读取全部配置（SERVICE_NAME / LOG_MODE
 	//   / LOG_LEVEL / LOG_DIR / LOG_MAX_*），失败 panics；cleanup 在退出前 Sync。
 	cleanup := logger.MustNewFromEnv()
 	defer cleanup()
-	CALogger := logger.L()
+	lg := logger.L()
 
 	//2. Config — BaseConfig 公共项 + svcConfig 服务专项（cmd/config.go：
 	//   HTTP_PORT/METRICS_PORT/DB_NAME/CA_MASTER_KEY，K8s 由 deployments.yaml 注入）。
@@ -39,11 +44,11 @@ func main() {
 	config.MustLoad(".env")
 	cfg, err := config.UnmarshalBaseConfig()
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: UnmarshalBaseConfig: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: UnmarshalBaseConfig: %s", err.Error()))
 	}
 	svcCfg, err := loadSvcConfig(cfg)
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: loadSvcConfig: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: loadSvcConfig: %s", err.Error()))
 	}
 
 	//3. Observability — otelx 统一 bootstrap（tracer 全局注册，纯 gRPC 服务
@@ -51,12 +56,19 @@ func main() {
 	//   OT1：InitTracer 失败自行 WARN + 降级 noop，不返回错误、不阻断启动。
 	//   服务名取注入值 SERVICE_NAME（GC43-A：与日志侧同源），不硬编码字面量。
 	ctx := context.Background()
+
+	// 启动链统一超时：MySQL 连接 / InitCA 全部走 startupCtx，
+	// 依赖挂起时启动 fail-fast（30s，caStartupTimeout），不无限卡在启动阶段等探针兜底。
+	// 超时即退出、交由 K8s 重启策略处置；InitCA 结果为纯返回值、无 ctx 滞留，可安全 cancel。
+	startupCtx, cancelStartup := context.WithTimeout(ctx, caStartupTimeout)
+	defer cancelStartup()
+
 	_, tracerShutdown := otelx.InitTracer(ctx, os.Getenv("SERVICE_NAME"))
 	defer tracerShutdown()
 
 	//4.
 	if _, meterShutdown, err := otelx.InitMeter(); err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: otelx.InitMeter: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: otelx.InitMeter: %s", err.Error()))
 	} else {
 		defer meterShutdown()
 	}
@@ -64,23 +76,16 @@ func main() {
 	//5. MySQL — 连接池；ca_db 独立数据库，遵守"每服务一库、禁止跨库 JOIN"架构规则。
 	//   变量名用 database 避免 shadow pkg/db import。
 	dsn := db.MySQLDSN(cfg.DB.User, cfg.DB.Password, cfg.DB.Host, cfg.DB.Port, svcCfg.DBName)
-	database, err := db.NewMySQL(ctx, dsn)
+	database, err := db.NewMySQL(startupCtx, dsn)
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: db.NewMySQL: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: db.NewMySQL: %s", err.Error()))
 	}
 	defer func() { _ = database.Close() }()
 
 	//6. Redis — CRL Set 缓存（SADD/SISMEMBER）。仅 ca:crl 一个 key（GC17 前缀规则），
-	//   不设 TTL（CRL 是持久集合，不应过期）。
-	rdb := redis.NewClient(&redis.Options{
-		Addr:     cfg.Redis.Addr,
-		Password: cfg.Redis.Password,
-		Username: cfg.Redis.Username, // GC17 附表 B 的 ACL 账号名；为空 = default 账号
-	})
-	if _, err := rdb.Ping(ctx).Result(); err != nil {
-		_ = rdb.Close()
-		CALogger.Fatal(fmt.Sprintf("ca-svc: redis ping: %s", err.Error()))
-	}
+	//   不设 TTL（CRL 是持久集合，不应过期）。Redis 不是启动硬依赖：go-redis 延迟建连，
+	//   首次操作才拨号；不可用时验签按 CA5 降级到 MySQL status，吊销写 CRL 失败仅 WARN。
+	rdb := newRedisClient(cfg.Redis)
 	defer func() { _ = rdb.Close() }()
 
 	//7. Store & Cache — Store（MySQL）certificates/ca_root 表；Cache（Redis）CRL Set。
@@ -90,9 +95,9 @@ func main() {
 	//8. InitCA — 根 CA 自举（幂等 + 并发安全）：首启生成 RSA 2048 自签 CA，
 	//   AES-256-GCM 加密私钥写入 ca_root；重启从 ca_root 解密加载；
 	//   多副本并发 INSERT IGNORE 竞赛，败者回读胜出者记录。
-	rootCert, rootKey, err := certificate.InitCA(ctx, store, svcCfg.MasterKey)
+	rootCert, rootKey, err := certificate.InitCA(startupCtx, store, svcCfg.MasterKey)
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: InitCA: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: InitCA: %s", err.Error()))
 	}
 
 	//9. gRPC Server — 拦截器链统一经 grpcx.NewServerUnaryInterceptors 装配点
@@ -102,7 +107,7 @@ func main() {
 	//   与 user-svc 同风格，不进 env。
 	validator, err := grpcx.NewValidator()
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: grpcx.NewValidator: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: grpcx.NewValidator: %s", err.Error()))
 	}
 
 	server := grpc.NewServer(
@@ -130,7 +135,7 @@ func main() {
 	// 五参：合同 Store（新实例、同 *sql.DB）；证书 Store 作 CertFinder、*certificate.Service 作
 	// SignatureVerifier（进程内本地调用，验签自动落 verify_cert 审计与指标，CT7）；
 	// svcCfg.MasterKey 作 CT4 ③ 的 IP 摘要 HKDF 密钥源；withTx = pkg/db.WithTx 闭包
-	// （签章状态迁移与签名插入同事务，CT3——PL100 事务注入，对齐 user-svc service 层惯例）。
+	// （签章状态迁移与签名插入同事务，CT3——事务注入点，对齐 user-svc service 层惯例）。
 	ca.RegisterContractServiceServer(server, contract.NewService(
 		contract.NewMySQLStore(database),
 		store,
@@ -149,40 +154,72 @@ func main() {
 	)
 	defer healthCleanup()
 
-	// 指标注册冲突 fail-fast（grpcx GR101）：同名收集器顶替时本包计数器
-	// 采集端不可见，启动期显式校验（init 注册无法告警，链接顺序不确定）。
+	// 指标注册冲突 fail-fast：同名收集器顶替时本包计数器采集端不可见，
+	// 启动期显式校验（init 注册无法告警，链接顺序不确定）。
 	if err := grpcx.ValidateRegistration(); err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: grpcx metrics registration: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: grpcx metrics registration: %s", err.Error()))
 	}
 
 	//10. Metrics — 独立端口 /metrics（otelx 托管；同步 bind，绑定失败 fail-fast）。
 	metricsStop, err := otelx.StartMetricsServer(svcCfg.MetricsAddr)
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: otelx.StartMetricsServer: %s", err.Error()))
+		lg.Fatal(fmt.Sprintf("ca-svc: otelx.StartMetricsServer: %s", err.Error()))
 	}
 
 	//11. 监听 + Graceful Shutdown — SIGINT/SIGTERM → GracefulStop 拒新请求、
-	//    等待进行中请求完成；10s 未完成强制 Stop（避免耗尽 K8s 30s 优雅期被 SIGKILL）。
+	//    等待进行中请求完成；排空预算耗尽强制 Stop（避免耗尽 K8s 30s 优雅期被 SIGKILL）。
 	listener, err := net.Listen("tcp", svcCfg.HTTPAddr)
 	if err != nil {
-		CALogger.Fatal(fmt.Sprintf("ca-svc: listen %s: %v", svcCfg.HTTPAddr, err))
+		lg.Fatal(fmt.Sprintf("ca-svc: listen %s: %v", svcCfg.HTTPAddr, err))
 	}
 
+	// Serve 失败不得在子 goroutine 内 Fatal：zap 的 Fatal 走 os.Exit，会跳过 main 的全部
+	// defer（metrics / tracer / DB / Redis 收尾均不执行，已导出未导出的 span 丢失）。
+	// 改经 channel 回主 goroutine，与信号关停共用同一收尾路径。
+	serveErr := make(chan error, 1)
 	go func() {
-		CALogger.Info(fmt.Sprintf("gRPC server listening on %s", svcCfg.HTTPAddr))
-		// ErrServerStopped 属正常关闭路径（GracefulStop/Stop 触发），不能 Fatal
-		if err := server.Serve(listener); err != nil && err != grpc.ErrServerStopped {
-			CALogger.Fatal(fmt.Sprintf("ca-svc: gRPC serve: %v", err))
+		lg.Info(fmt.Sprintf("gRPC server listening on %s", svcCfg.HTTPAddr))
+		// ErrServerStopped 属正常关闭路径（GracefulStop/Stop 触发），不是故障
+		if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			serveErr <- err
+			return
 		}
+		close(serveErr)
 	}()
 
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	<-shutdownCtx.Done()
-	CALogger.Info("ca-svc: received shutdown signal, gracefully stopping...")
+	exitCode := 0
+	select {
+	case <-shutdownCtx.Done():
+		lg.Info("ca-svc: received shutdown signal, gracefully stopping...")
+		if gracefulStop(server, lg, svcCfg.ShutdownGrace) {
+			exitCode = 1
+		}
+	case err, ok := <-serveErr:
+		if !ok {
+			break // Serve 已按正常关闭路径返回
+		}
+		lg.Error("ca-svc: gRPC serve failed, shutting down", zap.Error(err))
+		server.Stop()
+	}
+	lg.Info("ca-svc: gRPC server stopped")
 
-	// GracefulStop 无内置超时：挂死请求会阻塞关闭流程。
+	//12. metrics 最后停（关停窗口保留可观测性）
+	metricsStop()
+	if exitCode != 0 {
+		lg.Error("ca-svc: shutdown incomplete")
+		return exitCode
+	}
+	lg.Info("ca-svc: shutdown complete")
+	return 0
+}
+
+// gracefulStop 优雅排空进行中请求，预算耗尽即强制停（GC53 ②）；返回 true 表示预算
+// 耗尽、调用方须以非零码退出（GC53 ⑦）。GracefulStop 无内置超时：挂死请求会永久
+// 阻塞关闭流程，故另起 goroutine 并以 channel 判定。
+func gracefulStop(server *grpc.Server, lg *zap.Logger, grace time.Duration) bool {
 	gracefulDone := make(chan struct{})
 	go func() {
 		server.GracefulStop()
@@ -190,15 +227,21 @@ func main() {
 	}()
 	select {
 	case <-gracefulDone:
-	case <-time.After(svcCfg.ShutdownGrace):
-		CALogger.Warn("ca-svc: graceful stop timeout, forcing stop",
-			zap.Duration("grace", svcCfg.ShutdownGrace))
+		return false
+	case <-time.After(grace):
+		lg.Warn("ca-svc: graceful stop timeout, forcing stop", zap.Duration("grace", grace))
 		server.Stop()
 		<-gracefulDone
+		return true
 	}
-	CALogger.Info("ca-svc: gRPC server stopped")
+}
 
-	//12. metrics 最后停（关停窗口保留可观测性）
-	metricsStop()
-	CALogger.Info("ca-svc: shutdown complete")
+// newRedisClient 只构造延迟建连的客户端，不在启动期 PING。
+// Redis 不可用不得阻断进程启动（CA5：MySQL 为唯一硬依赖）。
+func newRedisClient(cfg config.RedisConfig) *redis.Client {
+	return redis.NewClient(&redis.Options{
+		Addr:     cfg.Addr,
+		Password: cfg.Password,
+		Username: cfg.Username, // GC17 附表 B 的 ACL 账号名；为空 = default 账号
+	})
 }

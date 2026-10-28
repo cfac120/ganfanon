@@ -181,9 +181,38 @@ func TestWorker_HandlePublishError_MovesToDeadLetterAtMaxAttempts(t *testing.T) 
 // 关停顺序——producer 只在循环退出后关闭
 // =============================================================================
 
+// stubProducerBase 提供 sarama.SyncProducer 事务族方法的零值实现：
+// 三个测试 stub（stubProducer / cancelOnFirstSendProducer / allFailCancelProducer）
+// 共用，各 stub 只实现自身差异的 SendMessage / Close。
+type stubProducerBase struct{}
+
+func (stubProducerBase) SendMessages(msgs []*sarama.ProducerMessage) error { return nil }
+func (stubProducerBase) TxnStatus() sarama.ProducerTxnStatusFlag           { return 0 }
+func (stubProducerBase) IsTransactional() bool                             { return false }
+func (stubProducerBase) BeginTxn() error                                   { return nil }
+func (stubProducerBase) CommitTxn() error                                  { return nil }
+func (stubProducerBase) AbortTxn() error                                   { return nil }
+
+func (stubProducerBase) AddOffsetsToTxn(offsets map[string][]*sarama.PartitionOffsetMetadata, groupId string) error {
+	return nil
+}
+
+func (stubProducerBase) AddOffsetsToTxnWithGroupMetadata(offsets map[string][]*sarama.PartitionOffsetMetadata, groupMetadata *sarama.ConsumerGroupMetadata) error {
+	return nil
+}
+
+func (stubProducerBase) AddMessageToTxn(msg *sarama.ConsumerMessage, groupId string, metadata *string) error {
+	return nil
+}
+
+func (stubProducerBase) AddMessageToTxnWithGroupMetadata(msg *sarama.ConsumerMessage, groupMetadata *sarama.ConsumerGroupMetadata, metadata *string) error {
+	return nil
+}
+
 // stubProducer 记录「关闭后仍被调用 SendMessage」的违规，并可在发送中阻塞，
 // 用于锁定 shutdown 的关闭顺序。
 type stubProducer struct {
+	stubProducerBase
 	entered     chan struct{}
 	enteredOnce sync.Once
 	release     chan struct{}
@@ -205,36 +234,11 @@ func (p *stubProducer) SendMessage(msg *sarama.ProducerMessage) (int32, int64, e
 	return 0, 0, errors.New("kafka timeout")
 }
 
-func (p *stubProducer) SendMessages(msgs []*sarama.ProducerMessage) error { return nil }
-func (p *stubProducer) Close() error                                      { p.closed.Store(true); return nil }
+func (p *stubProducer) Close() error { p.closed.Store(true); return nil }
 
 // Closed 暴露 producer 是否已关闭，供断言「循环退出前不得关闭 producer」。
-func (p *stubProducer) Closed() bool                            { return p.closed.Load() }
-func (p *stubProducer) TxnStatus() sarama.ProducerTxnStatusFlag { return 0 }
-func (p *stubProducer) IsTransactional() bool                   { return false }
-func (p *stubProducer) BeginTxn() error                         { return nil }
-func (p *stubProducer) CommitTxn() error                        { return nil }
-func (p *stubProducer) AbortTxn() error                         { return nil }
+func (p *stubProducer) Closed() bool { return p.closed.Load() }
 
-func (p *stubProducer) AddOffsetsToTxn(offsets map[string][]*sarama.PartitionOffsetMetadata, groupId string) error {
-	return nil
-}
-
-func (p *stubProducer) AddOffsetsToTxnWithGroupMetadata(offsets map[string][]*sarama.PartitionOffsetMetadata, groupMetadata *sarama.ConsumerGroupMetadata) error {
-	return nil
-}
-
-func (p *stubProducer) AddMessageToTxn(msg *sarama.ConsumerMessage, groupId string, metadata *string) error {
-	return nil
-}
-
-func (p *stubProducer) AddMessageToTxnWithGroupMetadata(msg *sarama.ConsumerMessage, groupMetadata *sarama.ConsumerGroupMetadata, metadata *string) error {
-	return nil
-}
-
-// TestWorker_Shutdown_ClosesProducerOnlyAfterLoopExits 关停预算到点时不得立即关闭
-// producer：在途 SendMessage 若拿到 ErrClosedClient，会被 handlePublishError 计为
-// 投递失败，达上限时把可正常投递的事件误移入死信。
 // TestComputeNextDelay_OverflowClampsToMax 指数乘积超出 int64 纳秒表示范围时
 // 一律 clamp 到 max（否则负 next_retry_at 使退避失效、紧循环击穿 MaxAttempts）。
 func TestComputeNextDelay_OverflowClampsToMax(t *testing.T) {
@@ -249,6 +253,7 @@ func TestComputeNextDelay_OverflowClampsToMax(t *testing.T) {
 // cancelOnFirstSendProducer 首次发送时取消外部 ctx（模拟优雅关停信号在批次中途到达），
 // 记录发送次数与「关闭后仍被发送」违规。
 type cancelOnFirstSendProducer struct {
+	stubProducerBase
 	cancel    context.CancelFunc
 	sends     atomic.Int32
 	closed    atomic.Bool
@@ -266,29 +271,7 @@ func (p *cancelOnFirstSendProducer) SendMessage(msg *sarama.ProducerMessage) (in
 	return 0, 0, nil
 }
 
-func (p *cancelOnFirstSendProducer) SendMessages(msgs []*sarama.ProducerMessage) error { return nil }
-func (p *cancelOnFirstSendProducer) Close() error                                      { p.closed.Store(true); return nil }
-func (p *cancelOnFirstSendProducer) TxnStatus() sarama.ProducerTxnStatusFlag           { return 0 }
-func (p *cancelOnFirstSendProducer) IsTransactional() bool                             { return false }
-func (p *cancelOnFirstSendProducer) BeginTxn() error                                   { return nil }
-func (p *cancelOnFirstSendProducer) CommitTxn() error                                  { return nil }
-func (p *cancelOnFirstSendProducer) AbortTxn() error                                   { return nil }
-
-func (p *cancelOnFirstSendProducer) AddOffsetsToTxn(offsets map[string][]*sarama.PartitionOffsetMetadata, groupId string) error {
-	return nil
-}
-
-func (p *cancelOnFirstSendProducer) AddOffsetsToTxnWithGroupMetadata(offsets map[string][]*sarama.PartitionOffsetMetadata, groupMetadata *sarama.ConsumerGroupMetadata) error {
-	return nil
-}
-
-func (p *cancelOnFirstSendProducer) AddMessageToTxn(msg *sarama.ConsumerMessage, groupId string, metadata *string) error {
-	return nil
-}
-
-func (p *cancelOnFirstSendProducer) AddMessageToTxnWithGroupMetadata(msg *sarama.ConsumerMessage, groupMetadata *sarama.ConsumerGroupMetadata, metadata *string) error {
-	return nil
-}
+func (p *cancelOnFirstSendProducer) Close() error { p.closed.Store(true); return nil }
 
 // TestWorker_Shutdown_DrainsBatchAfterCancel 验证优雅关停信号在批次中途到达时，
 // 剩余记录仍应完成 claim→投递→标记（不得提前 return 放弃批次——已认领行会被
@@ -356,6 +339,9 @@ func TestWorker_Shutdown_DrainsBatchAfterCancel(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestWorker_Shutdown_ClosesProducerOnlyAfterLoopExits 关停预算到点时不得立即关闭
+// producer：在途 SendMessage 若拿到 ErrClosedClient，会被 handlePublishError 计为
+// 投递失败，达上限时把可正常投递的事件误移入死信。
 func TestWorker_Shutdown_ClosesProducerOnlyAfterLoopExits(t *testing.T) {
 	initTestLogger(t)
 
@@ -425,6 +411,7 @@ func TestWorker_Shutdown_ClosesProducerOnlyAfterLoopExits(t *testing.T) {
 // allFailCancelProducer 每次发送都失败；第 2 次发送时取消外部 ctx，
 // 使循环在本批熔断 break 后经 ctx.Done 确定性退出（不进入下一轮 poll）。
 type allFailCancelProducer struct {
+	stubProducerBase
 	cancel    context.CancelFunc
 	sends     atomic.Int32
 	closed    atomic.Bool
@@ -442,29 +429,7 @@ func (p *allFailCancelProducer) SendMessage(msg *sarama.ProducerMessage) (int32,
 	return 0, 0, errors.New("kafka timeout")
 }
 
-func (p *allFailCancelProducer) SendMessages(msgs []*sarama.ProducerMessage) error { return nil }
-func (p *allFailCancelProducer) Close() error                                      { p.closed.Store(true); return nil }
-func (p *allFailCancelProducer) TxnStatus() sarama.ProducerTxnStatusFlag           { return 0 }
-func (p *allFailCancelProducer) IsTransactional() bool                             { return false }
-func (p *allFailCancelProducer) BeginTxn() error                                   { return nil }
-func (p *allFailCancelProducer) CommitTxn() error                                  { return nil }
-func (p *allFailCancelProducer) AbortTxn() error                                   { return nil }
-
-func (p *allFailCancelProducer) AddOffsetsToTxn(offsets map[string][]*sarama.PartitionOffsetMetadata, groupId string) error {
-	return nil
-}
-
-func (p *allFailCancelProducer) AddOffsetsToTxnWithGroupMetadata(offsets map[string][]*sarama.PartitionOffsetMetadata, groupMetadata *sarama.ConsumerGroupMetadata) error {
-	return nil
-}
-
-func (p *allFailCancelProducer) AddMessageToTxn(msg *sarama.ConsumerMessage, groupId string, metadata *string) error {
-	return nil
-}
-
-func (p *allFailCancelProducer) AddMessageToTxnWithGroupMetadata(msg *sarama.ConsumerMessage, groupMetadata *sarama.ConsumerGroupMetadata, metadata *string) error {
-	return nil
-}
+func (p *allFailCancelProducer) Close() error { p.closed.Store(true); return nil }
 
 // TestWorker_BatchAbortsAfterConsecutiveSendFailures 3 条记录、阈值 2：
 // 第 2 次连续失败即熔断——evt-3 不被认领、不发起发送。

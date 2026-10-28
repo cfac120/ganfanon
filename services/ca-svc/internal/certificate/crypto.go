@@ -7,9 +7,9 @@ import (
 	"fmt"
 )
 
-// EncryptPrivateKey 用 AES-256-GCM 加密 plaintext。
+// encryptPrivateKey 用 AES-256-GCM 加密 plaintext（仅本包消费：ca_root 私钥落库前加密）。
 // 返回 nonce(12 字节) + ciphertext(含 16 字节 auth tag)，调用方负责持久化前做编码。
-func EncryptPrivateKey(key, plaintext []byte) ([]byte, error) {
+func encryptPrivateKey(key, plaintext []byte) ([]byte, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("crypto: key must be 32 bytes, got %d", len(key))
 	}
@@ -34,8 +34,8 @@ func EncryptPrivateKey(key, plaintext []byte) ([]byte, error) {
 	return ciphertext, nil
 }
 
-// DecryptPrivateKey 解密 nonce + ciphertext 格式的密文，返回原始私钥明文。
-func DecryptPrivateKey(key, ciphertext []byte) ([]byte, error) {
+// decryptPrivateKey 解密 nonce + ciphertext 格式的密文，返回原始私钥明文（仅本包消费）。
+func decryptPrivateKey(key, ciphertext []byte) ([]byte, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("crypto: key must be 32 bytes, got %d", len(key))
 	}

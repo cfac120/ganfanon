@@ -10,6 +10,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cfac120/ganfanon/pkg/db"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -263,8 +264,9 @@ func TestWithTx_Panic(t *testing.T) {
 }
 
 // 回滚失败时：fn 的 error 必须仍可被 errors.Is 判定，回滚错误一并回传。
-// 本测试不初始化 pkg/logger —— 同时覆盖「logger 未就绪不得 panic」的回归。
+// 回滚失败分支会经 logger.L() 写 WARN（L13：logger 须先初始化），经 testutil 注入。
 func TestWithTx_RollbackFailureReturnsFnError(t *testing.T) {
+	testutil.BubbleSafeLogger(t)
 	sqlDB, mock := newMock(t)
 	mock.ExpectBegin()
 	mock.ExpectRollback().WillReturnError(errors.New("rollback boom"))
@@ -277,8 +279,10 @@ func TestWithTx_RollbackFailureReturnsFnError(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// panic + 回滚失败：必须原样重抛 fn 的 panic，不得被 logger 未初始化的 panic 顶替。
+// panic + 回滚失败：必须原样重抛 fn 的 panic（回滚失败 WARN 经 testutil 注入的
+// logger 落盘；L13 下不再有「未初始化 panic 顶替」形态）。
 func TestWithTx_PanicRollbackFailureRethrows(t *testing.T) {
+	testutil.BubbleSafeLogger(t)
 	sqlDB, mock := newMock(t)
 	mock.ExpectBegin()
 	mock.ExpectRollback().WillReturnError(errors.New("rollback boom"))

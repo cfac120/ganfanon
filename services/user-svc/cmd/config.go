@@ -31,16 +31,10 @@ type svcConfig struct {
 	ShutdownGrace time.Duration
 }
 
-// userSvcRequiredKeys 是 C8 校验清单中属于 user-svc 的子集（user-svc = 6 个持库服务
-// 之一 + 8 个用 Redis 服务之一 + 6 个 Kafka 客户端之一；不持 Mongo（notify-svc 专属）、
-// 不持 S3（product / order 专属））。键名口径以需求 §3.2 C8 为唯一事实源。
-func userSvcRequiredKeys() []string {
-	return []string{
-		"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name",
-		"redis.addr",
-		"jwt.secret",
-		"kafka.brokers",
-	}
+// userSvcRequiredKeys 从 pkg/config 的 GC43-B 中央目录读取 user-svc 子集；
+// cmd/config.go 不再自行复制一份必需键清单。
+func userSvcRequiredKeys() ([]string, error) {
+	return config.RequiredKeys("user-svc")
 }
 
 // loadSvcConfig 读取服务专项 env：BindEnv 集中声明 + 端口缺省。
@@ -49,7 +43,11 @@ func userSvcRequiredKeys() []string {
 // 注意全部服务专项键一律走 config.BindEnv（ST8）——viper.BindEnv 只覆盖 os env，
 // 「仅 .env 文件」场景（本地裸跑）取不到值。
 func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
-	if err := config.Validate(userSvcRequiredKeys()); err != nil {
+	requiredKeys, err := userSvcRequiredKeys()
+	if err != nil {
+		return svcConfig{}, fmt.Errorf("user-svc: 必需配置键目录: %w", err)
+	}
+	if err := config.Validate(requiredKeys); err != nil {
 		return svcConfig{}, fmt.Errorf("user-svc: 必需配置校验失败: %w", err)
 	}
 

@@ -4,14 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/cfac120/ganfanon/pkg/db"
 )
 
 // UpdateRoleTx 变更用户角色（U18 角色变更，事务内）：单角色模型下就是一条
 // UPDATE users.role（替代旧 user_roles DELETE+INSERT 语义）。
-func (s *mysqlStore) UpdateRoleTx(ctx context.Context, tx *sql.Tx, userID, role string) error {
-	if _, err := tx.ExecContext(ctx, "UPDATE users SET role = ? WHERE id = ?", role, userID); err != nil {
+func (s *mysqlStore) UpdateRoleTx(ctx context.Context, tx *sql.Tx, userID, role string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE users SET role = ?, updated_at = ? WHERE id = ?", role, now, userID); err != nil {
 		return fmt.Errorf("store: update role: %w", err)
 	}
 	return nil

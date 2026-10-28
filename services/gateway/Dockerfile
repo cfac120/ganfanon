@@ -16,5 +16,5 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 COPY --from=builder /out/gateway /usr/local/bin/gateway
 USER app
-EXPOSE 8080
+EXPOSE 8080 9080
 ENTRYPOINT ["gateway"]

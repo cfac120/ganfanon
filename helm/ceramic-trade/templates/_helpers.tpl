@@ -64,4 +64,5 @@ readinessProbe:
     service: ready
   initialDelaySeconds: 5
   periodSeconds: 5
+  timeoutSeconds: 2
 {{- end }}

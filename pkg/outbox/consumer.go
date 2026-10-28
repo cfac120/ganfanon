@@ -313,31 +313,6 @@ func (pe *ProcessedEvents) writeDLQTx(ctx context.Context, p ProcessParams, retr
 	})
 }
 
-// Retry 按 service 级别的重试策略执行 fn（指数退避 + 日志）。
-// topic 和 consumerGroup 为消息级别参数，仅用于日志字段。
-//
-// Deprecated: 优先使用 Process（框架闭环：去重→重试→死信落库→指标）。
-// 本方法**不含死信落库**，故**不递增 kafka_dlq_total**——该指标以
-// 「写入 consumer_dead_letter 落盘成功」为唯一递增点（由 Process 在写库成功后执行），
-// 在此递增会让 DLQ 写失败时指标已增、告警误报为「已死信」。本方法只重试并在耗尽时
-// 返回 RetryExhaustedError，由调用方自行决定后续（并自行写库）。
-func (pe *ProcessedEvents) Retry(ctx context.Context, topic, consumerGroup string, fn func(context.Context) error) error {
-	err := retryWithBackoff(ctx, pe.retryCfg, func(ctx context.Context) error {
-		return fn(ctx)
-	})
-	if err != nil {
-		if ree, ok := errors.AsType[RetryExhaustedError](err); ok {
-			logger.LFromContext(ctx).Warn("kafka consume retry exhausted",
-				zap.String("topic", topic),
-				zap.String("consumer_group", consumerGroup),
-				zap.Int("attempts", ree.RetryCount()),
-				zap.Error(ree.Unwrap()),
-			)
-		}
-	}
-	return err
-}
-
 // MoveToDeadLetter 将消费重试耗尽的消息写入 service 级别的死信表。
 // 重复 event_id（同一消息在写死信与 commit 之间崩溃后重投）幂等容忍：
 // 已有死信行即视为达成目标状态，返回 nil；其余写入失败正常返回 error

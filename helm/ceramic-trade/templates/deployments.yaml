@@ -62,7 +62,7 @@ spec:
                 # GC43：每服务一个 Secret（不共享 envFrom）
                 name: {{ $.Release.Name }}-{{ $name }}-secrets
       {{- end }}
-      # GC53：Pod grace 必须 > SHUTDOWN_GRACE（25s）+ preStop（5s）
+      # GC53：Pod grace 必须 > preStop（5s）+ HTTP 排空（grace+5s）+ Outbox worker 排空（grace）
       terminationGracePeriodSeconds: {{ $.Values.global.terminationGracePeriodSeconds }}
       containers:
         - name: {{ $name }}

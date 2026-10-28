@@ -2,9 +2,11 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
+	"net"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/middleware"
@@ -13,50 +15,67 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// authSvc 窄接口：AuthHandler 仅消费 AuthService 的 4 个方法。
+// authSvc 窄接口：AuthHandler 仅消费 AuthService 的认证域方法。
 // 接口定义在使用处（消费方惯例），service 为具体结构体，handler 测试靠窄接口 mock。
 type authSvc interface {
-	Login(ctx context.Context, email, password string) (*service.LoginTokens, error)
+	Login(ctx context.Context, email, password, clientIP string) (*service.LoginTokens, error)
 	Refresh(ctx context.Context, oldRefreshToken string) (accessToken, refreshToken string, err error)
 	ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) error
 	Logout(ctx context.Context, userID string) error
+	SendResetOTP(ctx context.Context, email string) error
+	ResetPassword(ctx context.Context, email, code, newPassword string) error
 }
 
-// registerSvc 窄接口：AuthHandler 仅消费 RegisterService.Register。
+// registerSvc 窄接口：AuthHandler 消费 RegisterService.Register 与注册 OTP 编排。
 type registerSvc interface {
 	Register(ctx context.Context, req service.RegisterReq) (*service.RegisterResponse, error)
+	SendRegisterOTP(ctx context.Context, email string) error
 }
 
-// otpSvc 窄接口：AuthHandler 仅消费 OTPService.SendOTP。
-type otpSvc interface {
-	SendOTP(ctx context.Context, to string) (string, error)
+// challengeSvc 窄接口：注册 PoP nonce 签发。
+type challengeSvc interface {
+	Create(ctx context.Context) (nonceID, nonce string, err error)
 }
 
-// AuthHandler 登录/刷新/改密/登出/OTP 发送/注册 6 端点（U2/U4/U5/U6）。
+// AuthHandler challenge / OTP 发送 / 注册 / 登录 / 刷新 / 改密 / 登出 /
+// 密码重置 9 端点（U2/U4/U5/U6）。
 // 入站薄壳：binding → 调 service → 错误映射 → 响应，业务逻辑不落本层。
 type AuthHandler struct {
 	authSvc     authSvc
 	registerSvc registerSvc
-	otpSvc      otpSvc
+	challenge   challengeSvc
 }
 
 // NewAuthHandler 构造 AuthHandler（依赖注入即构造函数参数）。
-func NewAuthHandler(authSvc authSvc, registerSvc registerSvc, otpSvc otpSvc) *AuthHandler {
-	return &AuthHandler{authSvc: authSvc, registerSvc: registerSvc, otpSvc: otpSvc}
+func NewAuthHandler(authSvc authSvc, registerSvc registerSvc, challengeSvc challengeSvc) *AuthHandler {
+	return &AuthHandler{authSvc: authSvc, registerSvc: registerSvc, challenge: challengeSvc}
+}
+
+// Challenge GET /api/v1/auth/challenge（公开，U2）：取注册/补发 PoP nonce，
+// 响应 {nonce_id, nonce}——nonce_id 是 Redis 键 user:challenge:{nonce_id} 的定位符，
+// 注册 / 补发请求必须回传。
+func (h *AuthHandler) Challenge(c *gin.Context) {
+	nonceID, nonce, err := h.challenge.Create(c.Request.Context())
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"nonce_id": nonceID, "nonce": nonce})
 }
 
 type otpSendReq struct {
 	Email string `json:"email" binding:"required,email"`
 }
 
-// OTPSend POST /api/v1/auth/otp/send（公开，U2）。成功 204 不返回验证码。
+// OTPSend POST /api/v1/auth/otp/send（公开，U2）。成功 204 不返回验证码；
+// 已注册邮箱同样 204 但改发「账号已存在」提示邮件（防枚举）。
 func (h *AuthHandler) OTPSend(c *gin.Context) {
 	var req otpSendReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid email format"))
 		return
 	}
-	if _, err := h.otpSvc.SendOTP(c.Request.Context(), req.Email); err != nil {
+	if err := h.registerSvc.SendRegisterOTP(c.Request.Context(), req.Email); err != nil {
 		respondError(c, err)
 		return
 	}
@@ -70,19 +89,24 @@ type registerReq struct {
 	Country  string `json:"country" binding:"required"`
 	// 只做 required（存在性）校验，**不在 binding 层写 min/max 值域**：区域值域的唯一
 	// 判据是 pkg/locale.ValidRegionIDInt（服务层 register.go 已复查），此处再抄一份
-	// `min=1,max=9` 只会形成无同步机制的第二事实源——locale 区域表一旦调整，
+	// `min=1,max=9` 只会形成无同步机制的第一事实源——locale 区域表一旦调整，
 	// binding 层会静默放行越界值。
 	RegionID     int    `json:"region_id" binding:"required"`
 	Language     string `json:"language" binding:"required"`
 	PublicKeyPem string `json:"public_key_pem" binding:"required"`
 	// role 白名单 customer/supplier（公开端点提权防线），缺省 customer；
 	// 内部角色（admin/senior_admin/sales/…）一律 400，员工经 U18 员工创建入口。
-	Role    string `json:"role" binding:"omitempty,oneof=customer supplier"`
-	SalesNO string `json:"sales_no"`
-	Code    string `json:"code" binding:"required"`
+	Role            string `json:"role" binding:"omitempty,oneof=customer supplier"`
+	SalesEmployeeNo string `json:"sales_employee_no"`
+	Code            string `json:"code" binding:"required"`
+	// PoP（U2）：nonce_id 必填（服务端凭它 GETDEL 定位 nonce）；pop_signature 为
+	// base64 编码的 RSASSA-PKCS1-v1_5 签名（对 SHA-256(email‖pem‖nonce) 摘要签名）。
+	NonceID      string `json:"nonce_id" binding:"required"`
+	PopSignature string `json:"pop_signature" binding:"required"`
 }
 
-// Register POST /api/v1/auth/register（公开，U4）。成功 201。
+// Register POST /api/v1/auth/register（公开，U2/U4）。成功 201，响应
+// {user_id, role, status, cert_id, sales_id, sales_bind_fallback}（§9.1 L966）。
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req registerReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -92,28 +116,35 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// 密码强度/姓名服务端复查：与 service 层同规则（单一事实源 model.ValidPassword/MaxNameLen），
 	// 提前拦截弱输入（GC6），service 层仍做最终防线。
 	if !model.ValidPassword(req.Password) {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: at least 8 characters containing letters and digits"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: at least 10 characters containing letters and digits"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
+	if name == "" || runeCount(name) > model.MaxNameLen {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}
+	popSig, err := base64.StdEncoding.DecodeString(req.PopSignature)
+	if err != nil || len(popSig) == 0 {
+		respondError(c, apperr.ErrInvalidParam.WithMessage("pop_signature must be base64-encoded"))
+		return
+	}
 	if req.Role == "" {
-		req.Role = model.RoleCustomer
+		req.Role = jwtx.RoleCustomer
 	}
 	resp, err := h.registerSvc.Register(c.Request.Context(), service.RegisterReq{
-		Email:        req.Email,
-		Password:     req.Password,
-		Name:         name,
-		Country:      req.Country,
-		RegionID:     req.RegionID,
-		Language:     req.Language,
-		PublicKeyPem: req.PublicKeyPem,
-		Role:         req.Role,
-		SalesNO:      req.SalesNO,
-		Code:         req.Code,
+		Email:           req.Email,
+		Password:        req.Password,
+		Name:            name,
+		Country:         req.Country,
+		RegionID:        req.RegionID,
+		Language:        req.Language,
+		PublicKeyPem:    req.PublicKeyPem,
+		Role:            req.Role,
+		SalesEmployeeNo: req.SalesEmployeeNo,
+		Code:            req.Code,
+		NonceID:         req.NonceID,
+		PopSignature:    popSig,
 	})
 	if err != nil {
 		respondError(c, err)
@@ -127,14 +158,18 @@ type loginReq struct {
 	Password string `json:"password" binding:"required"`
 }
 
-// Login POST /api/v1/auth/login（公开，U5）。成功 200 {access_token, refresh_token, must_change_password}。
+// Login POST /api/v1/auth/login（公开，U5）。成功 200
+// {access_token, refresh_token, expires_in, must_change_password}（U6 权威清单）。
+// clientIP 取 gateway 覆盖后的 X-Forwarded-For 首段（GW2）；取不到或格式非法时
+// 传空（service 跳过 IP 维度计数，邮箱维度照常）——不得退化为取 TCP RemoteAddr
+// （user-svc 直连对端是 gateway，取 RemoteAddr 会把 gateway Pod IP 锁成全站共锁）。
 func (h *AuthHandler) Login(c *gin.Context) {
 	var req loginReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("email or password is required"))
 		return
 	}
-	tokens, err := h.authSvc.Login(c.Request.Context(), req.Email, req.Password)
+	tokens, err := h.authSvc.Login(c.Request.Context(), req.Email, req.Password, forwardedForIP(c))
 	if err != nil {
 		respondError(c, err)
 		return
@@ -142,11 +177,27 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	c.JSON(http.StatusOK, tokens)
 }
 
+// forwardedForIP 提取 X-Forwarded-For 首段并校验格式（U5 {ip} 取值口径）；
+// 空串 = 跳过 IP 维度（含无头 / 格式非法两种情形）。
+func forwardedForIP(c *gin.Context) string {
+	xff := c.GetHeader("X-Forwarded-For")
+	if xff == "" {
+		return ""
+	}
+	first := strings.TrimSpace(strings.SplitN(xff, ",", 2)[0])
+	if ip := net.ParseIP(first); ip == nil {
+		return ""
+	}
+	return first
+}
+
 type refreshReq struct {
 	RefreshToken string `json:"refresh_token" binding:"required"`
 }
 
-// Refresh POST /api/v1/auth/refresh（公开，U6）。成功 200 {access_token, refresh_token}。
+// Refresh POST /api/v1/auth/refresh（公开，U6，豁免 JWTAuth——以请求体 refresh token
+// 认证）。成功 200 {access_token, refresh_token, expires_in}（U6 权威清单：
+// 不重复下发 must_change_password——该标记以 GET /users/me 为准）。
 func (h *AuthHandler) Refresh(c *gin.Context) {
 	var req refreshReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -158,7 +209,11 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"access_token": accessToken, "refresh_token": refreshToken})
+	c.JSON(http.StatusOK, gin.H{
+		"access_token":  accessToken,
+		"refresh_token": refreshToken,
+		"expires_in":    service.AccessTokenTTLSeconds,
+	})
 }
 
 type changePasswordReq struct {
@@ -187,7 +242,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 }
 
 // Logout POST /api/v1/auth/logout（登录态全角色，U6）。
-// 服务端吊销全部 refresh token（revoked-at 时间戳），前端清除本地 token（CL5）。
+// 服务端吊销全部 refresh token，前端清除本地 token（CL5）。
 func (h *AuthHandler) Logout(c *gin.Context) {
 	userID := middleware.CtxUserID(c)
 	if userID == "" {
@@ -199,4 +254,54 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+type passwordResetOTPSendReq struct {
+	Email string `json:"email" binding:"required,email"`
+}
+
+// PasswordResetOTPSend POST /api/v1/auth/password-reset/otp/send（公开，U6）：
+// 按邮箱发送重置 OTP（复用 U2 两道闸门，purpose=reset）。已注册邮箱才发信，
+// 未注册同样返回 204 不发信以维持防枚举。
+func (h *AuthHandler) PasswordResetOTPSend(c *gin.Context) {
+	var req passwordResetOTPSendReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid email format"))
+		return
+	}
+	if err := h.authSvc.SendResetOTP(c.Request.Context(), req.Email); err != nil {
+		respondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+type passwordResetReq struct {
+	Email       string `json:"email" binding:"required,email"`
+	Code        string `json:"code" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required"`
+}
+
+// PasswordReset POST /api/v1/auth/password-reset（公开，U6）：校验 OTP + 新口令
+// （强度同 U25）重置；成功后 RevokeAll 吊销全部会话（fail-closed 同改密时序）。
+func (h *AuthHandler) PasswordReset(c *gin.Context) {
+	var req passwordResetReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, apperr.ErrInvalidParam.WithMessage("email, code and new_password are required"))
+		return
+	}
+	if err := h.authSvc.ResetPassword(c.Request.Context(), req.Email, req.Code, req.NewPassword); err != nil {
+		respondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// runeCount 统计 rune 数（避免各 handler 重复 import unicode/utf8）。
+func runeCount(s string) int {
+	n := 0
+	for range s {
+		n++
+	}
+	return n
 }

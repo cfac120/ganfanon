@@ -70,20 +70,10 @@ func assertRateLimitEnvelope(t *testing.T, w *httptest.ResponseRecorder) {
 }
 
 func TestIPRateLimit_AllowsUnderLimit(t *testing.T) {
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(10, 20))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
+	do := newIPTestRouter(t, middleware.WithIPLimit(10, 20))
 	ok := true
 	for range 10 {
-		req := httptest.NewRequest("GET", "/ip_limit", nil)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
+		if do("", "").Code != http.StatusOK {
 			ok = false
 		}
 	}
@@ -93,28 +83,16 @@ func TestIPRateLimit_AllowsUnderLimit(t *testing.T) {
 
 func TestIPRateLimit_BlocksOverLimit(t *testing.T) {
 	initTestLogger(t)
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(2, 2))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
+	do := newIPTestRouter(t, middleware.WithIPLimit(2, 2))
 	ok := true
 	for range 2 {
-		req := httptest.NewRequest("GET", "/ip_limit", nil)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
+		if do("", "").Code != http.StatusOK {
 			ok = false
 		}
 	}
 	require.True(t, ok)
 
-	req := httptest.NewRequest("GET", "/ip_limit", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := do("", "")
 
 	assert.Equal(t, http.StatusTooManyRequests, w.Code)
 	assert.Equal(t, "1", w.Header().Get("Retry-After"))
@@ -124,35 +102,16 @@ func TestIPRateLimit_BlocksOverLimit(t *testing.T) {
 
 func TestIPRateLimit_DifferentIPsIndependent(t *testing.T) {
 	initTestLogger(t)
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(1, 1))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
+	do := newIPTestRouter(t)
 
 	// IP-A 用完配额
-	req := httptest.NewRequest("GET", "/ip_limit", nil)
-	req.RemoteAddr = "192.168.1.1:12345"
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusOK, do("192.168.1.1:12345", "").Code)
 
 	// IP-A 应该被限
-	reqA := httptest.NewRequest("GET", "/ip_limit", nil)
-	reqA.RemoteAddr = "192.168.1.1:12345"
-	wA := httptest.NewRecorder()
-	router.ServeHTTP(wA, reqA)
-	assert.Equal(t, http.StatusTooManyRequests, wA.Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("192.168.1.1:12345", "").Code)
 
 	// IP-B 不受影响
-	reqB := httptest.NewRequest("GET", "/ip_limit", nil)
-	reqB.RemoteAddr = "10.0.0.2:54321"
-	wB := httptest.NewRecorder()
-	router.ServeHTTP(wB, reqB)
-	assert.Equal(t, http.StatusOK, wB.Code)
+	assert.Equal(t, http.StatusOK, do("10.0.0.2:54321", "").Code)
 }
 
 // TestIPRateLimit_XRealIPNotTrusted 锁限流 IP 只取 XFF 首段或（无 XFF 时）
@@ -189,106 +148,46 @@ func TestIPRateLimit_XRealIPNotTrusted(t *testing.T) {
 // （gateway 覆盖该头为 Ingress 已校验的客户端 IP）。
 func TestIPRateLimit_XForwardedForFirstSegment(t *testing.T) {
 	initTestLogger(t)
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(1, 1))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
-
-	do := func(remoteAddr, xff string) int {
-		req := httptest.NewRequest("GET", "/ip_limit", nil)
-		req.RemoteAddr = remoteAddr
-		req.Header.Set("X-Forwarded-For", xff)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		return w.Code
-	}
+	do := newIPTestRouter(t)
 
 	// 首段相同、第二段不同 → 同一桶：第二次 429（取首段）。
-	assert.Equal(t, http.StatusOK, do("192.0.2.9:9999", "1.2.3.4, 10.0.0.1"))
-	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.9:9999", "1.2.3.4, 10.0.0.2"))
+	assert.Equal(t, http.StatusOK, do("192.0.2.9:9999", "1.2.3.4, 10.0.0.1").Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.9:9999", "1.2.3.4, 10.0.0.2").Code)
 
 	// 首段不同 → 独立桶（200）。
-	assert.Equal(t, http.StatusOK, do("192.0.2.9:9999", "5.6.7.8, 10.0.0.1"))
+	assert.Equal(t, http.StatusOK, do("192.0.2.9:9999", "5.6.7.8, 10.0.0.1").Code)
 }
 
 func TestIPRateLimit_IPv6Address(t *testing.T) {
 	initTestLogger(t)
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(1, 1))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
+	do := newIPTestRouter(t)
 
 	// IPv6 地址首次请求通过
-	req1 := httptest.NewRequest("GET", "/ip_limit", nil)
-	req1.RemoteAddr = "[::1]:12345"
-	w1 := httptest.NewRecorder()
-	router.ServeHTTP(w1, req1)
-	assert.Equal(t, http.StatusOK, w1.Code)
+	assert.Equal(t, http.StatusOK, do("[::1]:12345", "").Code)
 
 	// 同一 IPv6 地址第二次请求被限
-	req2 := httptest.NewRequest("GET", "/ip_limit", nil)
-	req2.RemoteAddr = "[::1]:12345"
-	w2 := httptest.NewRecorder()
-	router.ServeHTTP(w2, req2)
-	assert.Equal(t, http.StatusTooManyRequests, w2.Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("[::1]:12345", "").Code)
 }
 
 func TestIPRateLimit_NoProxyHeaders_FallsBackToRemoteAddr(t *testing.T) {
 	initTestLogger(t)
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(1, 1))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
+	do := newIPTestRouter(t)
 
 	// 无 XFF（直连 / 本地调试与单测）→ 回退 RemoteAddr，同地址第二次 429。
-	do := func() int {
-		req := httptest.NewRequest("GET", "/ip_limit", nil)
-		req.RemoteAddr = "192.168.1.100:12345"
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		return w.Code
-	}
-	assert.Equal(t, http.StatusOK, do())
-	assert.Equal(t, http.StatusTooManyRequests, do())
-	assertRateLimitEnvelope(t, func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", "/ip_limit", nil)
-		req.RemoteAddr = "192.168.1.100:12345"
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		return w
-	}())
+	assert.Equal(t, http.StatusOK, do("192.168.1.100:12345", "").Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("192.168.1.100:12345", "").Code)
+	assertRateLimitEnvelope(t, do("192.168.1.100:12345", ""))
 }
 
 func TestIPRateLimit_Concurrent_NoDataRace(t *testing.T) {
 	initTestLogger(t)
-	pkgtestutil.PinGinTestMode()
-	router := gin.New()
-	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(10, 20))
-	require.NoError(t, err)
-	router.Use(handler)
-	router.GET("/ip_limit", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{})
-	})
+	do := newIPTestRouter(t, middleware.WithIPLimit(10, 20))
 
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
 			for range 20 {
-				req := httptest.NewRequest("GET", "/ip_limit", nil)
-				w := httptest.NewRecorder()
-				router.ServeHTTP(w, req)
+				do("", "")
 			}
 		})
 	}
@@ -717,9 +616,10 @@ func TestRoleRateLimit_Concurrent_NoDataRace(t *testing.T) {
 	wg.Wait()
 }
 
-// newIPTestRouter 起一个只开 IP 维度（1 req/s、burst=1）的路由，返回按
-// (RemoteAddr, XFF) 发请求的闭包。
-func newIPTestRouter(t *testing.T, opts ...middleware.Option) func(remoteAddr, xff string) int {
+// newIPTestRouter 起一个只开 IP 维度的路由（默认 1 req/s、burst=1；opts 在
+// 默认之后应用，可覆盖该默认值），返回按 (RemoteAddr, XFF) 发请求并拿
+// recorder 的闭包（需要断状态码时取 .Code）。
+func newIPTestRouter(t *testing.T, opts ...middleware.Option) func(remoteAddr, xff string) *httptest.ResponseRecorder {
 	t.Helper()
 	pkgtestutil.PinGinTestMode()
 	router := gin.New()
@@ -729,7 +629,7 @@ func newIPTestRouter(t *testing.T, opts ...middleware.Option) func(remoteAddr, x
 	router.Use(handler)
 	router.GET("/ip_limit", func(ctx *gin.Context) { ctx.JSON(http.StatusOK, gin.H{}) })
 
-	return func(remoteAddr, xff string) int {
+	return func(remoteAddr, xff string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "/ip_limit", nil)
 		req.RemoteAddr = remoteAddr
 		if xff != "" {
@@ -737,7 +637,7 @@ func newIPTestRouter(t *testing.T, opts ...middleware.Option) func(remoteAddr, x
 		}
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		return w.Code
+		return w
 	}
 }
 
@@ -773,10 +673,10 @@ func TestIPRateLimit_XForwardedForBlankFirstSegment_FallsBackToRemoteAddr(t *tes
 	do := newIPTestRouter(t)
 
 	// 首段空白 → 回退 RemoteAddr：两个不同来源各自独立桶，均放行。
-	assert.Equal(t, http.StatusOK, do("192.0.2.1:1111", " , 1.2.3.4"))
-	assert.Equal(t, http.StatusOK, do("192.0.2.2:2222", " , 1.2.3.4"))
+	assert.Equal(t, http.StatusOK, do("192.0.2.1:1111", " , 1.2.3.4").Code)
+	assert.Equal(t, http.StatusOK, do("192.0.2.2:2222", " , 1.2.3.4").Code)
 	// 同一来源第二次 → 429：证明桶键确为回退后的 RemoteAddr。
-	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.1:1111", " , 1.2.3.4"))
+	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.1:1111", " , 1.2.3.4").Code)
 }
 
 // TestIPRateLimit_XForwardedForNormalizedToOneBucket 锁 IP 归一化：同一客户端的
@@ -786,12 +686,12 @@ func TestIPRateLimit_XForwardedForNormalizedToOneBucket(t *testing.T) {
 	do := newIPTestRouter(t)
 
 	// 不同 RemoteAddr、同一 IPv6 的两种文本形式 → 同一桶：第二次 429。
-	assert.Equal(t, http.StatusOK, do("203.0.113.9:1111", "0:0:0:0:0:0:0:1"))
-	assert.Equal(t, http.StatusTooManyRequests, do("203.0.113.10:2222", "::1"))
+	assert.Equal(t, http.StatusOK, do("203.0.113.9:1111", "0:0:0:0:0:0:0:1").Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("203.0.113.10:2222", "::1").Code)
 
 	// IPv4-mapped 形式同样归一到 ::ffff:1.2.3.4 所在桶。
-	assert.Equal(t, http.StatusOK, do("203.0.113.11:3333", "::ffff:1.2.3.4"))
-	assert.Equal(t, http.StatusTooManyRequests, do("203.0.113.12:4444", "::ffff:0102:0304"))
+	assert.Equal(t, http.StatusOK, do("203.0.113.11:3333", "::ffff:1.2.3.4").Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("203.0.113.12:4444", "::ffff:0102:0304").Code)
 }
 
 // TestIPRateLimit_XForwardedForInvalidFallsBackToRemoteAddr 锁非法首段：非 IP 串
@@ -801,11 +701,11 @@ func TestIPRateLimit_XForwardedForInvalidFallsBackToRemoteAddr(t *testing.T) {
 	initTestLogger(t)
 	do := newIPTestRouter(t)
 
-	assert.Equal(t, http.StatusOK, do("203.0.113.20:1111", "not-an-ip"))
+	assert.Equal(t, http.StatusOK, do("203.0.113.20:1111", "not-an-ip").Code)
 	// 超长串同样回退：与上一请求同桶（burst=1）→ 429，证明它未另立一桶。
-	assert.Equal(t, http.StatusTooManyRequests, do("203.0.113.20:1111", strings.Repeat("a", 128)))
+	assert.Equal(t, http.StatusTooManyRequests, do("203.0.113.20:1111", strings.Repeat("a", 128)).Code)
 	// 换 RemoteAddr 即换桶 → 200：非法首段本身从不参与桶键。
-	assert.Equal(t, http.StatusOK, do("203.0.113.21:2222", "not-an-ip"))
+	assert.Equal(t, http.StatusOK, do("203.0.113.21:2222", "not-an-ip").Code)
 }
 
 // TestRateLimit_CleanupStopsOnContextCancel 锁**公开构造函数**把 ctx 透传到清理循环
@@ -858,21 +758,20 @@ func TestConfig_InvalidLifecycleOptions(t *testing.T) {
 	require.NotNil(t, handler)
 }
 
-// TestRateLimit_AuditWithoutLogger 锁「429 出口不依赖 logger 就绪」：pkg/logger 未初始化
-// 时 logger.LFromContext 回退为 no-op，限流仍须返回 429 + Retry-After: 1，AuditFailure
-// 不得让请求 panic（即便 router 未装 gin Recovery）。
-func TestRateLimit_AuditWithoutLogger(t *testing.T) {
-	logger.Reset() // 故意不初始化；本包不得假设调用方 bootstrap 顺序
-	t.Cleanup(logger.Reset)
+// TestRateLimit_AuditEmitted 锁「429 出口必落 ratelimit_exceeded 审计」：限流仍返回
+// 429 + Retry-After: 1，AuditFailure 经注入的 observer logger 落盘（L13：logger 须先
+// 初始化；middleware 运行于 main 侧 MustNew 之后的请求路径）。
+func TestRateLimit_AuditEmitted(t *testing.T) {
+	recorded := pkgtestutil.ObserverLogger(t) // 429 审计走 WARN 审计链（L13：logger 须先初始化）
 
 	pkgtestutil.PinGinTestMode()
-	router := gin.New() // 刻意不加 Recovery：回退为 no-op 后本就不该有 panic 冒出
+	router := gin.New() // 刻意不加 Recovery：审计链路自身不产生 panic
 	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(1, 1))
 	require.NoError(t, err)
 	router.Use(handler)
 	router.GET("/ip", func(ctx *gin.Context) { ctx.JSON(http.StatusOK, gin.H{}) })
 
-	// 第 1 次放行，第 2 次触发 IP 限流 → 审计日志写向 no-op logger，不得 panic。
+	// 第 1 次放行，第 2 次触发 IP 限流 → 审计日志落盘，不得 panic。
 	require.NotPanics(t, func() {
 		for range 2 {
 			w := httptest.NewRecorder()
@@ -883,6 +782,8 @@ func TestRateLimit_AuditWithoutLogger(t *testing.T) {
 			}
 		}
 	})
+	assert.Greater(t, recorded.FilterMessage("audit_failure").Len(), 0,
+		"429 必须落一条 ratelimit_exceeded 审计")
 }
 
 // readErrorCode 从错误信封中取 code（唯一出口 NewErrorResponse）。
@@ -908,11 +809,11 @@ func TestIPRateLimit_NoRemoteAddrAnywhere_UsesFixedPlaceholderKey(t *testing.T) 
 
 	// 第 1 次占用 unknown 桶的唯一令牌（burst=1），第 2 次必须 429：
 	// 证明两者确实落进了**同一个**桶，而非各自独立。
-	assert.Equal(t, http.StatusOK, do("", ""))
-	assert.Equal(t, http.StatusTooManyRequests, do("", ""),
+	assert.Equal(t, http.StatusOK, do("", "").Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("", "").Code,
 		"RemoteAddr 全空的所有请求必须共用固定占位桶（不得退化为空串桶各自独立）")
 
 	// 反向断言：占位键不得与真实 IP 混淆——来自正常 RemoteAddr 的请求不受该桶影响
-	assert.Equal(t, http.StatusOK, do("192.0.2.1:1111", ""))
-	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.1:1111", ""))
+	assert.Equal(t, http.StatusOK, do("192.0.2.1:1111", "").Code)
+	assert.Equal(t, http.StatusTooManyRequests, do("192.0.2.1:1111", "").Code)
 }

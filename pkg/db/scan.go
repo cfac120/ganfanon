@@ -1,4 +1,6 @@
-// Package db 提供 database/sql 轻量封装（列名映射、Scan 辅助）。
+// scan.go：ScanRows / ScanValues / ScanValue（db tag 列名映射扫描）。
+// package doc 见 helper.go。
+
 package db
 
 import (

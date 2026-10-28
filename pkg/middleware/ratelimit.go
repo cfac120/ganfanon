@@ -202,9 +202,9 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 				// 审计三元组——action=ratelimit_exceeded、
 				// result=quota_exceeded、resource="-"（无单一实体动作固定占位，不得写自由文本）
 				//
-				// 取 logger 走 logger.LFromContext（携带请求 span 的 trace_id）：pkg/logger
-				// 未初始化时已回退为 no-op（不再 panic），本 429 必经路径无须再兜底，日志
-				// 失败也不会把 429 退化成 panic/500。JWTAuth 侧（吊销降级 WARN、开发模式
+				// 取 logger 走 logger.LFromContext（携带请求 span 的 trace_id）：
+				// 中间件运行于请求路径，logger 已由 main 侧 MustNew 初始化
+				// （L13 未初始化即 panic）；JWTAuth 侧（吊销降级 WARN、开发模式
 				// 提示）同样直连 logger.LFromContext，口径一致。
 				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), "", "ratelimit_exceeded", "-", "quota_exceeded")
 				// 错误响应体唯一出口 NewErrorResponse（文案为哨兵默认值）；

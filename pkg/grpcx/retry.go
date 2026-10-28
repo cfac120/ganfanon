@@ -28,24 +28,22 @@ func IsRetryable(ctx context.Context) bool {
 	return ok && v
 }
 
-// maxRetriesLimit 是 RetryInterceptor 的防御性硬顶，非项目口径。
-//
-// 项目口径为「最多 2 次重试」（生产调用方 user-svc → ca-svc 亦传 2）。此处取 10 仅为防止
-// 调用方传入超大值使 computeBackoff 的 `1 << (attempt-1)` 位移溢出；attempt > 10 时
-// 退避必然被 clamp 到 5s 上限，加大重试次数无任何收益。构造期超过即 panic。
-const maxRetriesLimit = 10
+// maxRetriesLimit 是 RetryInterceptor 构造期上限，与项目口径同值（G8：最多 2 次重试）。
+// 超过即 panic：公共拦截器不得放行超出项目口径的调用方配置。
+const maxRetriesLimit = 2
 
-// contextStatusError 表示「首次调用前 ctx 已终止」的错误：
+// contextStatusError 表示「ctx 已终止（首次调用前 / 重试间隔内）」的错误：
 // Unwrap 保留 errors.Is(err, context.Canceled/DeadlineExceeded) 判定；
-// GRPCStatus 保留对应状态码——若仅用 fmt.Errorf 包裹，status.Code 退化为
-// Unknown，服务层按码分支（错误码映射）会失真。
+// GRPCStatus 保留对应状态码——若仅用 fmt.Errorf 包裹或返回旧下游错误，
+// status.Code 会退化为 Unknown 或残留旧码（如 Unavailable）；G10 要求
+// ctx 终止后的 status.Code 必须为 Canceled / DeadlineExceeded。
 type contextStatusError struct {
 	cause  error
 	status *status.Status
 }
 
 func (e *contextStatusError) Error() string {
-	return "grpcx: context cancelled before first attempt: " + e.cause.Error()
+	return "grpcx: context terminated: " + e.cause.Error()
 }
 
 func (e *contextStatusError) Unwrap() error { return e.cause }
@@ -86,18 +84,15 @@ func logRetryAbort(ctx context.Context, service, method string, attempt int, cau
 // never retried.
 //
 // When retries are exhausted, a WARN-level log is emitted. If the context
-// is cancelled during backoff, retry stops immediately and the last error
-// is returned.
-//
-// Retry decisions follow apperr.IsTransient — only Unavailable,
-// DeadlineExceeded, ResourceExhausted, and Aborted are retried.
-// ErrCircuitOpen and all caller errors abort retry immediately.
+// is cancelled before a call or during backoff, retry stops immediately and
+// a context-status error (Canceled / DeadlineExceeded, G10) is returned —
+// the stale downstream error must not leak its old gRPC code.
 func RetryInterceptor(service string, maxRetries int) grpc.UnaryClientInterceptor {
 	if maxRetries <= 0 {
 		panic("grpcx: RetryInterceptor maxRetries must be positive")
 	}
 	if maxRetries > maxRetriesLimit {
-		panic("grpcx: RetryInterceptor maxRetries must not exceed 10")
+		panic("grpcx: RetryInterceptor maxRetries must not exceed 2 (G8)")
 	}
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		if ctx.Err() != nil {
@@ -115,7 +110,9 @@ func RetryInterceptor(service string, maxRetries int) grpc.UnaryClientIntercepto
 		for attempt := 1; attempt <= maxRetries; attempt++ {
 			if ctx.Err() != nil {
 				logRetryAbort(ctx, service, method, attempt, ctx.Err())
-				return err
+				// G10：ctx 终止后的返回值必须保留 Canceled / DeadlineExceeded 状态码，
+				// 不得把旧下游错误（如 Unavailable）的 GRPCStatus 泄漏给调用方。
+				return &contextStatusError{cause: ctx.Err(), status: status.FromContextError(ctx.Err())}
 			}
 
 			// 指数退避 + 随机抖动，上限 5s（见 computeBackoff：先加抖动再
@@ -125,7 +122,7 @@ func RetryInterceptor(service string, maxRetries int) grpc.UnaryClientIntercepto
 			select {
 			case <-ctx.Done():
 				logRetryAbort(ctx, service, method, attempt, ctx.Err())
-				return err
+				return &contextStatusError{cause: ctx.Err(), status: status.FromContextError(ctx.Err())}
 			case <-time.After(backoff):
 				RetryAttemptsTotal.WithLabelValues(service, method).Inc()
 			}

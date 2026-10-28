@@ -168,7 +168,7 @@ func New(options ...WithOption) (func(), error) {
 		once.Do(func() {
 			syncQuietly(inst.l)
 			// 关闭文件句柄（仅 development 落点有）并解绑全局：cleanup 后置 global 为 nil，
-			// L() 随即回退为 no-op（不会返回指向已关闭写入器的 logger——lumberjack 会在下次
+			// L() 随即按 L13 panic（不会返回指向已关闭写入器的 logger——lumberjack 会在下次
 			// Write 时重新 open 新句柄，优雅停机排空期反而泄漏 fd）。仍持有旧 *zap.Logger 的
 			// 并发写者由 closedCore 在 core 层丢弃写入：closed 先于 Close 置位。
 			inst.closed.Store(true)
@@ -264,29 +264,15 @@ func NewFromEnv() (func(), error) {
 	return New(options...)
 }
 
-// fallbackLogger 是 L() 在「全局 logger 未初始化 / 已 Reset / 已 cleanup」时的兜底实例：
-// 进程级共享的 zap.Nop()（sync.OnceValue 惰性构造一次，返回恒为非 nil 的同一实例）。
-//
-// 为什么回退而非 panic：pkg/logger 被 gateway 与各 service 的共享组件（middleware /
-// health / grpcx / outbox …）在请求热路径与后台协程里广泛直连调用，任何一处都可能早于
-// 调用方 bootstrap 取用 logger。让 L() 在「未就绪」时降级为 no-op，比在几十处调用点各撒
-// 一层 recover 兜底更彻底——既消除了「可恢复的装配问题被升级成 panic / 崩进程」，也让所有
-// 共享组件（含此前直连的 grpcx）天然安全、口径统一，无需各自维持 safeLog / logSafe /
-// warnSafely 兜底。
-//
-// fail-fast 仍保留在装配边界：New / MustNew / NewFromEnv 在 main() 首行失败即 panic
-// （见 MustNewFromEnv），未配置 SERVICE_NAME 等装配错误照常暴露；本回退只兜「访问器被
-// 早于初始化调用」这一条，不吞任何配置错误。
-var fallbackLogger = sync.OnceValue(zap.NewNop)
-
-// L returns the global zap.Logger. 未初始化 / 已 Reset / 已 cleanup 时回退为进程级
-// no-op logger（恒非 nil、不 panic）：日志被静默丢弃但不影响控制流，装配正确性由
-// main() 的 MustNew* 保证（见 fallbackLogger 注释）。
+// L returns the global zap.Logger. 未初始化 / 已 Reset / 已 cleanup 时 panic（L13：
+// 调用方须先 MustNew / MustNewFromEnv 完成 bootstrap；静默丢弃业务与审计日志比
+// fail-fast 更危险，故不设 no-op 回退。包内旁路告警如 Pseudonymize / warnFieldPanic
+// 经 currentLogger() nil 判定自行降级，不经本 panic）。
 func L() *zap.Logger {
 	if l := currentLogger(); l != nil {
 		return l
 	}
-	return fallbackLogger()
+	panic("pkg/logger: logger is not initialized; call MustNew/MustNewFromEnv before L/S/LFromContext (L13)")
 }
 
 // S returns the global zap.SugaredLogger for printf-style logging.

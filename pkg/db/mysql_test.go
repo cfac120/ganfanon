@@ -28,13 +28,22 @@ func cancelledCtx(t *testing.T) context.Context {
 // 用例提前 t.Fatal 也不会留下指向已删除临时目录的进程级 logger。
 func newTestLogger(t *testing.T) func() {
 	t.Helper()
+	_, cleanup := newTestLoggerWithDir(t)
+	return cleanup
+}
+
+// newTestLoggerWithDir 同 newTestLogger，但额外返回日志目录——供需要读取
+// 落盘日志文件断言的用例使用（cleanup 仍可手动提前调用以刷新文件）。
+func newTestLoggerWithDir(t *testing.T) (string, func()) {
+	t.Helper()
 	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(t.TempDir()))
+	dir := t.TempDir()
+	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(dir))
 	t.Cleanup(func() {
 		cleanup()
 		logger.Reset()
 	})
-	return cleanup
+	return dir, cleanup
 }
 
 func TestNewMySQL_PingFailure(t *testing.T) {
@@ -74,13 +83,7 @@ func TestNewMySQL_InvalidDSN(t *testing.T) {
 }
 
 func TestNewMySQL_PingFailureLogsError(t *testing.T) {
-	logDir := t.TempDir()
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(logDir))
-	t.Cleanup(func() {
-		cleanup()
-		logger.Reset()
-	})
+	logDir, cleanup := newTestLoggerWithDir(t)
 
 	_, err := db.NewMySQL(cancelledCtx(t), "root:hunter2@tcp(127.0.0.1:13306)/testdb?parseTime=true")
 	if err == nil {
@@ -99,13 +102,7 @@ func TestNewMySQL_PingFailureLogsError(t *testing.T) {
 // 口令含 '@' 时脱敏必须以最后一个 '@' 为 userinfo 结束符，
 // 否则口令残余与主机一并落入日志。
 func TestNewMySQL_PingFailureMasksPasswordWithAt(t *testing.T) {
-	logDir := t.TempDir()
-	logger.Reset()
-	cleanup := logger.MustNew(logger.WithMode("development"), logger.WithLogDir(logDir))
-	t.Cleanup(func() {
-		cleanup()
-		logger.Reset()
-	})
+	logDir, cleanup := newTestLoggerWithDir(t)
 
 	_, err := db.NewMySQL(cancelledCtx(t), "root:p@ssw0rd@tcp(127.0.0.1:13306)/testdb?parseTime=true")
 	if err == nil {

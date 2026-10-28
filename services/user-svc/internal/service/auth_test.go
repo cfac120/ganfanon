@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -20,7 +21,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest/observer"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // 测试约定：tokenStore（redisTokenStore）经真实 Redis（miniredis）参与流程，
@@ -34,8 +34,8 @@ const (
 	testEmail     = "buyer@example.com"
 )
 
-// testPasswordHash 全测试共享一份 bcrypt hash（MinCost 加速，验证逻辑与 cost 无关）。
-var testPasswordHash, _ = bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
+// testPasswordHash 全测试共享一份 argon2id PHC 串（U25 口令策略）。
+var testPasswordHash, _ = model.HashPassword(testPassword)
 
 // --- mock store ---
 
@@ -70,7 +70,7 @@ func (m *authStore) GetUserByID(_ context.Context, userID string) (*model.User, 
 	return u, nil
 }
 
-func (m *authStore) UpdatePasswordTx(_ context.Context, _ *sql.Tx, userID, newHash string) error {
+func (m *authStore) UpdatePasswordTx(_ context.Context, _ *sql.Tx, userID, newHash string, _ bool, _ time.Time) error {
 	if m.updateErr != nil {
 		return m.updateErr
 	}
@@ -89,13 +89,14 @@ func (m *authStore) UpdatePasswordTx(_ context.Context, _ *sql.Tx, userID, newHa
 // fakeTx 直接执行事务闭包（tx 传 nil），不拖入真实 DB。
 func fakeTx(ctx context.Context, fn func(tx *sql.Tx) error) error { return fn(nil) }
 
-// newAuthSvc 用真实 Redis tokenStore 组装被测服务。
+// newAuthSvc 用真实 Redis tokenStore 组装被测服务（otp 传 nil：认证域用例不触
+// 密码重置 OTP 路径）。
 func newAuthSvc(t *testing.T, st store.Store) (*service.AuthService, *redis.Client) {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
-	return service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx), rdb
+	return service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx), rdb
 }
 
 // activeUser 构造指定状态的测试用户（密码 hash 共享，默认 customer 角色；
@@ -108,15 +109,15 @@ func activeUser(id, email, status string) *model.User {
 		PasswordHash: string(testPasswordHash),
 		Language:     locale.LanguageEnglish,
 		RegionID:     1,
-		Role:         model.RoleCustomer,
+		Role:         jwtx.RoleCustomer,
 		Status:       status,
 	}
 }
 
-// loginOK 便捷登录并要求成功。
+// loginOK 便捷登录并要求成功（clientIP 传空 = 跳过 IP 维度计数）。
 func loginOK(t *testing.T, svc *service.AuthService, email string) *service.LoginTokens {
 	t.Helper()
-	tokens, err := svc.Login(t.Context(), email, testPassword)
+	tokens, err := svc.Login(t.Context(), email, testPassword, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, tokens.AccessToken)
 	require.NotEmpty(t, tokens.RefreshToken)
@@ -124,11 +125,11 @@ func loginOK(t *testing.T, svc *service.AuthService, email string) *service.Logi
 }
 
 // requireAudit 断言存在一条指定 action/user_id/result 的审计记录
-// （成功走 info 级 "audit"，失败走 WARN 级 "audit_failure"）。
+// （成功走 info 级 "audit"，失败走 WARN 级 "audit_failure"；result 取值收敛 L19）。
 func requireAudit(t *testing.T, recorded *observer.ObservedLogs, action, userID, result string) {
 	t.Helper()
 	msg := "audit"
-	if result == "failure" {
+	if result == "failed" {
 		msg = "audit_failure"
 	}
 	for _, e := range recorded.FilterMessage(msg).All() {
@@ -152,7 +153,7 @@ func TestLogin_Success(t *testing.T) {
 	recorded := newObserverLogger(t)
 	st := &authStore{
 		byEmail: map[string]*model.User{
-			testEmail: {ID: testUserID, Email: testEmail, PasswordHash: string(testPasswordHash), RegionID: 1, Role: model.RoleSales, Status: model.UserStatusActive, MustChangePassword: true},
+			testEmail: {ID: testUserID, Email: testEmail, PasswordHash: string(testPasswordHash), RegionID: 1, Role: jwtx.RoleSales, Status: model.UserStatusActive, MustChangePassword: true},
 		},
 	}
 	svc, _ := newAuthSvc(t, st)
@@ -163,7 +164,7 @@ func TestLogin_Success(t *testing.T) {
 	claims, err := jwtx.ValidateAccessToken(tokens.AccessToken, testJWTSecret)
 	require.NoError(t, err)
 	assert.Equal(t, testUserID, claims.Subject)
-	assert.Equal(t, model.RoleSales, claims.Role)
+	assert.Equal(t, jwtx.RoleSales, claims.Role)
 	// 首登改密标记透传（U18 员工账号强制改密）
 	assert.True(t, tokens.MustChangePassword)
 
@@ -181,18 +182,18 @@ func TestLogin_WrongPassword(t *testing.T) {
 	t.Run("密码错误", func(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
-		_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+		_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
-		// 失败审计 WARN 级，user_id 承载邮箱（此时未通过认证）
-		requireAudit(t, recorded, "login", logger.Pseudonymize(testEmail), "failure")
+		// 已定位权威用户行：失败审计 user_id 一律传 UUID（L26）
+		requireAudit(t, recorded, "login", testUserID, "failed")
 	})
 
 	t.Run("邮箱不存在-消息一致", func(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
-		_, err := svc.Login(t.Context(), "nobody@example.com", testPassword)
+		_, err := svc.Login(t.Context(), "nobody@example.com", testPassword, "")
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
-		requireAudit(t, recorded, "login", logger.Pseudonymize("nobody@example.com"), "failure")
+		requireAudit(t, recorded, "login", logger.Pseudonymize("nobody@example.com"), "failed")
 	})
 }
 
@@ -207,20 +208,20 @@ func TestLogin_ForbiddenStatus(t *testing.T) {
 	t.Run("禁用账号403", func(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
-		_, err := svc.Login(t.Context(), "disabled@example.com", testPassword)
+		_, err := svc.Login(t.Context(), "disabled@example.com", testPassword, "")
 		assertAppErr(t, err, apperr.ErrForbidden.Code, "account is disabled, please contact your administrator")
-		requireAudit(t, recorded, "login", logger.Pseudonymize("disabled@example.com"), "failure")
+		requireAudit(t, recorded, "login", "U-D", "failed")
 	})
 
 	t.Run("供应商待审核403", func(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, _ := newAuthSvc(t, st)
-		_, err := svc.Login(t.Context(), "pending@example.com", testPassword)
+		_, err := svc.Login(t.Context(), "pending@example.com", testPassword, "")
 		var appErr *apperr.AppError
 		require.ErrorAs(t, err, &appErr)
 		assert.Equal(t, apperr.ErrForbidden.Code, appErr.Code)
 		assert.Contains(t, appErr.Message, "under review") // E10 ③ 登记文案关键词
-		requireAudit(t, recorded, "login", logger.Pseudonymize("pending@example.com"), "failure")
+		requireAudit(t, recorded, "login", "U-P", "failed")
 	})
 }
 
@@ -339,6 +340,31 @@ func TestRefresh_ReuseDegradedWhenChainBroken(t *testing.T) {
 		"降级路径不计异常、不得吊销")
 }
 
+// TestRefresh_ReuseDegradedWhenReplacedByMissing：used 条目 replaced_by 字段本身缺失
+// （非指向条目被删）也必须降级新发 + WARN + 审计，且不递增 reuse 指标（J9 / GC32）。
+func TestRefresh_ReuseDegradedWhenReplacedByMissing(t *testing.T) {
+	recorded := newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+		byID:    map[string]*model.User{testUserID: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	svc, rdb := newAuthSvc(t, st)
+	tokens := loginOK(t, svc, testEmail)
+	_, t2, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+
+	oldHash := jwtx.HashRefreshToken(tokens.RefreshToken)
+	require.NoError(t, rdb.HDel(t.Context(), "user:refresh:"+testUserID+":"+oldHash, "replaced_by").Err())
+	before := testutil.ToFloat64(jwtx.RefreshTokenReuseTotal)
+	_, degraded, err := svc.Refresh(t.Context(), tokens.RefreshToken)
+	require.NoError(t, err)
+	assert.NotEmpty(t, degraded)
+	assert.NotEqual(t, t2, degraded)
+	assert.Equal(t, before, testutil.ToFloat64(jwtx.RefreshTokenReuseTotal), "脏数据降级不计泄露")
+	assert.Equal(t, int64(0), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
+	requireAudit(t, recorded, "refresh", testUserID, "reuse_detected")
+}
+
 // TestRefresh_ReuseBeyondWindowRevokesAll 锁 J9 / J10：超过 60s 的复用判定凭据泄露——
 // **首次即**吊销该用户全部 refresh token（不设累计阈值）+ 指标递增，受害者活 token 同样失效。
 func TestRefresh_ReuseBeyondWindowRevokesAll(t *testing.T) {
@@ -401,7 +427,7 @@ func TestRefresh_InvalidToken(t *testing.T) {
 
 	t.Run("access token 误用", func(t *testing.T) {
 		newObserverLogger(t)
-		access, err := jwtx.GenerateAccessToken(testUserID, model.RoleCustomer, 1, testJWTSecret)
+		access, err := jwtx.GenerateAccessToken(testUserID, jwtx.RoleCustomer, 1, testJWTSecret)
 		require.NoError(t, err)
 		_, _, err = svc.Refresh(t.Context(), access)
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
@@ -423,7 +449,7 @@ func TestRefresh_StoreDown(t *testing.T) {
 		t.Cleanup(func() { _ = rdb.Close() })
 		rdb.AddHook(failCmdHook{names: map[string]bool{"get": true}})
 
-		svc := service.NewAuthService(&authStore{}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+		svc := service.NewAuthService(&authStore{}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
 		tok, err := jwtx.GenerateRefreshToken()
 		require.NoError(t, err)
 		_, _, err = svc.Refresh(t.Context(), tok)
@@ -439,13 +465,70 @@ func TestRefresh_StoreDown(t *testing.T) {
 		mr := miniredis.RunT(t)
 		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 		t.Cleanup(func() { _ = rdb.Close() })
-		svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+		svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
 		tokens := loginOK(t, svc, testEmail) // 登录不经过 eval，先完成建档
 
 		rdb.AddHook(failCmdHook{names: map[string]bool{"eval": true}})
 		_, _, err := svc.Refresh(t.Context(), tokens.RefreshToken)
 		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "token service is unavailable")
 	})
+}
+
+// --- 自助密码重置（U6 / U25）---
+
+func newResetAuthSvc(t *testing.T, st store.Store, ts *fakeTokenStore) (*service.AuthService, *redis.Client, *testSMTPSender) {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	sender := &testSMTPSender{dst: make(map[string][]string)}
+	otpSvc := service.NewOTPService(rdb, sender)
+	return service.NewAuthService(st, ts, rdb, testJWTSecret, otpSvc, fakeTx), rdb, sender
+}
+
+// TestResetPassword_UnregisteredSilent 未注册邮箱静默成功且不发信（防枚举）。
+func TestResetPassword_UnregisteredSilent(t *testing.T) {
+	ts := &fakeTokenStore{}
+	svc, _, sender := newResetAuthSvc(t, &authStore{byEmail: map[string]*model.User{}}, ts)
+	require.NoError(t, svc.SendResetOTP(t.Context(), "nobody@example.com"))
+	assert.Empty(t, sender.dst)
+}
+
+// TestResetPassword_SuccessConsumesOTPAndRevokes 校验通过后单次消费 OTP、
+// 落新 hash、吊销全部会话并审计 password_reset。
+func TestResetPassword_SuccessConsumesOTPAndRevokes(t *testing.T) {
+	recorded := newObserverLogger(t)
+	st := &authStore{byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)}}
+	ts := &fakeTokenStore{}
+	svc, rdb, sender := newResetAuthSvc(t, st, ts)
+	require.NoError(t, svc.SendResetOTP(t.Context(), testEmail))
+	require.Len(t, sender.dst[testEmail], 1)
+	code := otpCodeFromRaw(t, rdb.Get(t.Context(), "user:otp:"+testEmail).Val())
+
+	require.NoError(t, svc.ResetPassword(t.Context(), testEmail, code, "NewPass456"))
+	assert.Equal(t, []string{testUserID}, ts.revoked)
+	require.NotEmpty(t, st.updated[testUserID])
+	assert.True(t, model.VerifyPassword(st.updated[testUserID], "NewPass456"))
+	assert.Zero(t, rdb.Exists(t.Context(), "user:otp:"+testEmail).Val(), "reset OTP 必须单次消费")
+	requireAudit(t, recorded, "password_reset", testUserID, "success")
+
+	err := svc.ResetPassword(t.Context(), testEmail, code, "OtherPass789")
+	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "verification code has expired or was never sent")
+}
+
+// TestResetPassword_RevokeFailsNoHash 吊销失败 503 且不落新 hash（fail-closed）。
+func TestResetPassword_RevokeFailsNoHash(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)}}
+	ts := &fakeTokenStore{}
+	svc, rdb, _ := newResetAuthSvc(t, st, ts)
+	require.NoError(t, svc.SendResetOTP(t.Context(), testEmail))
+	code := otpCodeFromRaw(t, rdb.Get(t.Context(), "user:otp:"+testEmail).Val())
+	ts.revokeErr = errors.New("redis down")
+
+	err := svc.ResetPassword(t.Context(), testEmail, code, "NewPass456")
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code)
+	assert.Empty(t, st.updated, "吊销失败不得落新 hash")
 }
 
 // --- ChangePassword（U6 fail-closed 时序）---
@@ -471,13 +554,13 @@ func TestChangePassword(t *testing.T) {
 
 		// 新 hash 已落库且可与旧 hash 区分
 		require.NotEqual(t, string(testPasswordHash), st.updated[testUserID])
-		assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(st.updated[testUserID]), []byte("NewPass456")))
+		assert.True(t, model.VerifyPassword(st.updated[testUserID], "NewPass456"))
 
 		// 旧 refresh token 立即失效（活 token 无 key，靠 revoked_at 时间戳拦截）
 		_, _, err := svc.Refresh(t.Context(), tokens.RefreshToken)
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 
-		requireAudit(t, recorded, "password_changed", testUserID, "success")
+		requireAudit(t, recorded, "change_password", testUserID, "success")
 	})
 
 	t.Run("旧密码错误", func(t *testing.T) {
@@ -488,12 +571,12 @@ func TestChangePassword(t *testing.T) {
 		svc, rdb := newAuthSvc(t, st)
 
 		err := svc.ChangePassword(t.Context(), testUserID, "WrongOld1", "NewPass456")
-		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect old password")
+		assertAppErr(t, err, apperr.ErrInvalidParam.Code, "incorrect old password")
 
 		// 不得吊销会话、不得落库
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
 		assert.Empty(t, st.updated)
-		requireAudit(t, recorded, "password_changed", testUserID, "failure")
+		requireAudit(t, recorded, "change_password", testUserID, "failed")
 	})
 }
 
@@ -505,9 +588,9 @@ func TestChangePassword_RevokeFails(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
-	rdb.AddHook(failCmdHook{names: map[string]bool{"set": true}})
+	mr.Close() // 真实 Redis 不可用：RevokeAll 首条 SET 即失败
 
-	svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+	svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
 
 	err := svc.ChangePassword(t.Context(), testUserID, testPassword, "NewPass456")
 	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "failed to revoke session, please try again later")
@@ -550,8 +633,7 @@ func TestLogout(t *testing.T) {
 		// 登出后 refresh 语义同改密：吊销时刻之前的 token 全部失效
 		_, _, err := svc.Refresh(t.Context(), tokens.RefreshToken)
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
-
-		requireAudit(t, recorded, "logout", testUserID, "success")
+		_ = recorded // logout 不写审计（L18 user-svc 组无该 action）
 	})
 
 	t.Run("redis故障-503", func(t *testing.T) {
@@ -559,9 +641,9 @@ func TestLogout(t *testing.T) {
 		mr := miniredis.RunT(t)
 		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 		t.Cleanup(func() { _ = rdb.Close() })
-		rdb.AddHook(failCmdHook{names: map[string]bool{"set": true}})
+		mr.Close() // 真实 Redis 不可用：RevokeAll 首条 SET 即失败
 
-		svc := service.NewAuthService(&authStore{}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+		svc := service.NewAuthService(&authStore{}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
 		err := svc.Logout(t.Context(), testUserID)
 		assertAppErr(t, err, apperr.ErrServiceUnavailable.Code)
 	})
@@ -579,9 +661,9 @@ func TestLogin_FailCountTTLSetOnce(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	svc := service.NewAuthService(&authStore{
 		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
-	}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+	}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
 
-	_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+	_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 
 	ttl1, err := rdb.TTL(t.Context(), loginFailRedisKey(testEmail)).Result()
@@ -590,7 +672,7 @@ func TestLogin_FailCountTTLSetOnce(t *testing.T) {
 
 	// 后续失败不得重置 TTL（若重设，ttl2 会回到 ~24h 而大于 ttl1）
 	mr.FastForward(2 * time.Second)
-	_, err = svc.Login(t.Context(), testEmail, "WrongPass1")
+	_, err = svc.Login(t.Context(), testEmail, "WrongPass1", "")
 	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 	ttl2, err := rdb.TTL(t.Context(), loginFailRedisKey(testEmail)).Result()
 	require.NoError(t, err)
@@ -608,9 +690,9 @@ func TestLogin_FailCountTTL_UsesBusinessLocation(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	svc := service.NewAuthService(&authStore{
 		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
-	}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx, loc)
+	}, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx, loc)
 
-	_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+	_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 	assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 
 	ttl, err := rdb.TTL(t.Context(), loginFailRedisKey(testEmail)).Result()
@@ -632,13 +714,13 @@ func TestLogin_DailyFailLockout(t *testing.T) {
 	t.Run("错满5次后正确密码也拒-429", func(t *testing.T) {
 		recorded := newObserverLogger(t)
 		svc, rdb := newAuthSvc(t, newStore())
-		for i := 0; i < 5; i++ {
-			_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+		for range 5 {
+			_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 			assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 		}
 
 		// 锁定闸门先于凭证校验：密码正确也被拒
-		_, err := svc.Login(t.Context(), testEmail, testPassword)
+		_, err := svc.Login(t.Context(), testEmail, testPassword, "")
 		assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code, "too many incorrect password attempts today, please try again tomorrow")
 
 		// 计数键 TTL 指向次日零点（自然日窗口：0 < TTL ≤ 24h，到点自动解锁）
@@ -646,29 +728,29 @@ func TestLogin_DailyFailLockout(t *testing.T) {
 		require.NoError(t, err)
 		assert.Greater(t, ttl, time.Duration(0))
 		assert.LessOrEqual(t, ttl, 24*time.Hour)
-		requireAudit(t, recorded, "login", logger.Pseudonymize(testEmail), "failure")
+		requireAudit(t, recorded, "login", logger.Pseudonymize(testEmail), "failed")
 	})
 
 	t.Run("登录成功清零计数", func(t *testing.T) {
 		newObserverLogger(t)
 		svc, rdb := newAuthSvc(t, newStore())
-		for i := 0; i < 2; i++ {
-			_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+		for range 2 {
+			_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 			assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 		}
 		loginOK(t, svc, testEmail)
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), loginFailRedisKey(testEmail)).Val(), "成功后计数应清零")
 
 		// 清零后再错从 1 重新计，不残留误锁
-		_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+		_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 	})
 
 	t.Run("邮箱不存在同样计数-防枚举一致", func(t *testing.T) {
 		newObserverLogger(t)
 		svc, rdb := newAuthSvc(t, newStore())
-		for i := 0; i < 5; i++ {
-			_, err := svc.Login(t.Context(), "nobody@example.com", testPassword)
+		for range 5 {
+			_, err := svc.Login(t.Context(), "nobody@example.com", testPassword, "")
 			assertAppErr(t, err, apperr.ErrUnauthorized.Code)
 		}
 		assert.Equal(t, "5", rdb.Get(t.Context(), loginFailRedisKey("nobody@example.com")).Val())
@@ -680,8 +762,8 @@ func TestLogin_DailyFailLockout(t *testing.T) {
 			byEmail: map[string]*model.User{"disabled@example.com": activeUser("U-D", "disabled@example.com", model.UserStatusDisabled)},
 		}
 		svc, rdb := newAuthSvc(t, st)
-		for i := 0; i < 6; i++ {
-			_, err := svc.Login(t.Context(), "disabled@example.com", testPassword)
+		for range 6 {
+			_, err := svc.Login(t.Context(), "disabled@example.com", testPassword, "")
 			assertAppErr(t, err, apperr.ErrForbidden.Code, "account is disabled, please contact your administrator")
 		}
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), loginFailRedisKey("disabled@example.com")).Val(),
@@ -693,13 +775,12 @@ func TestLogin_FailOpenOnRedisDown(t *testing.T) {
 	st := &authStore{
 		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
 	}
-	// 挂 get/incr/del：限频组件 Redis 故障（fail-open，仅记日志放行，可用性优先）。
-	// Login 本身不查 tokenStore，登录不受影响。
+	// 仅挂 incr/del：限频计数组件故障（fail-open，仅记日志放行），tokenStore 保持可用。
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
-	rdb.AddHook(failCmdHook{names: map[string]bool{"get": true, "incr": true, "del": true}})
-	svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, fakeTx)
+	rdb.AddHook(failCmdHook{names: map[string]bool{"incr": true, "del": true}})
+	svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
 
 	t.Run("正确密码照常登录", func(t *testing.T) {
 		newObserverLogger(t)
@@ -708,9 +789,82 @@ func TestLogin_FailOpenOnRedisDown(t *testing.T) {
 
 	t.Run("错误密码仍401不误报锁定", func(t *testing.T) {
 		newObserverLogger(t)
-		_, err := svc.Login(t.Context(), testEmail, "WrongPass1")
+		_, err := svc.Login(t.Context(), testEmail, "WrongPass1", "")
 		assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect email or password")
 	})
+}
+
+// --- U5 IP 维度限流（20 次/小时 → 独立锁键 900s，锁定期全部拒绝 + 审计）---
+
+const testClientIP = "203.0.113.9"
+
+func loginLockIPKey(ip string) string { return "user:login_lock_ip:" + ip }
+func loginFailIPKey(ip string) string { return "user:login_fail_ip:" + ip }
+
+// TestLogin_IPLock_ThresholdWritesLockKey 锁 IP 维度契约（U5）：计数键达 20 次/小时
+// 即写独立锁键（TTL 900s——锁定时长由锁键承载）；计数键 TTL 为 1h，不得兼任锁定时长。
+// 用 20 个不同邮箱（各自不触 5 次/日邮箱锁）打满同一 IP 的凭证失败计数。
+func TestLogin_IPLock_ThresholdWritesLockKey(t *testing.T) {
+	newObserverLogger(t)
+	svc, rdb := newAuthSvc(t, &authStore{}) // 邮箱均不存在 → 401 且计 IP 维度
+
+	for i := range 20 {
+		_, err := svc.Login(t.Context(), fmt.Sprintf("user%d@example.com", i), testPassword, testClientIP)
+		assertAppErr(t, err, apperr.ErrUnauthorized.Code)
+	}
+
+	require.Equal(t, int64(1), rdb.Exists(t.Context(), loginLockIPKey(testClientIP)).Val(),
+		"达 20 次/小时必须写独立锁键")
+	lockTTL := rdb.TTL(t.Context(), loginLockIPKey(testClientIP)).Val()
+	assert.Greater(t, lockTTL, time.Duration(0), "锁键必须带 TTL")
+	assert.LessOrEqual(t, lockTTL, 900*time.Second, "锁键 TTL=900s（锁定时长由锁键承载）")
+	countTTL := rdb.TTL(t.Context(), loginFailIPKey(testClientIP)).Val()
+	assert.Greater(t, countTTL, 900*time.Second, "计数键 TTL 为 1h，不得兼任 900s 锁定时长")
+	assert.LessOrEqual(t, countTTL, time.Hour)
+}
+
+// TestLogin_IPLock_RejectsAllLoginsAndAudits 锁定期内该 IP 全部登录直接 429
+// （凭证正确也被拒、发生在凭证校验之前故不计数），审计 action=login_locked
+// result=quota_exceeded（L19 登记值）。
+func TestLogin_IPLock_RejectsAllLoginsAndAudits(t *testing.T) {
+	recorded := newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	svc, rdb := newAuthSvc(t, st)
+	require.NoError(t, rdb.Set(t.Context(), loginLockIPKey(testClientIP), "1", 900*time.Second).Err())
+
+	_, err := svc.Login(t.Context(), testEmail, testPassword, testClientIP)
+	assertAppErr(t, err, apperr.ErrRateLimitExceeded.Code,
+		"too many incorrect password attempts today, please try again tomorrow")
+	// 锁定期拒绝先于凭证校验：邮箱维度计数不得被写入
+	assert.Equal(t, int64(0), rdb.Exists(t.Context(), loginFailRedisKey(testEmail)).Val(),
+		"锁定期拒绝不是密码错误，不得计数")
+
+	audits := recorded.FilterMessage("audit_failure").All()
+	require.Len(t, audits, 1, "IP 锁拒绝应恰好写一条失败审计")
+	fields := audits[0].ContextMap()
+	assert.Equal(t, "login_locked", fields["action"])
+	assert.Equal(t, "quota_exceeded", fields["result"])
+	assert.Equal(t, logger.Pseudonymize(testEmail), fields["user_id"])
+}
+
+// TestLogin_IPLock_FailOpenOnRedisDown IP 维度 Redis 故障按未锁定放行
+// （fail-open，同邮箱维度计数口径；可用性优先，gateway IP 限流兜底）。
+func TestLogin_IPLock_FailOpenOnRedisDown(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{
+		byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)},
+	}
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	rdb.AddHook(failCmdHook{names: map[string]bool{"exists": true}}) // ipLocked 的 Exists 失败
+	svc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, testJWTSecret, nil, fakeTx)
+
+	tokens, err := svc.Login(t.Context(), testEmail, testPassword, testClientIP)
+	require.NoError(t, err, "IP 维度 Redis 故障必须放行登录（fail-open）")
+	require.NotEmpty(t, tokens.RefreshToken)
 }
 
 func TestChangePassword_DailyFailLockout(t *testing.T) {
@@ -725,9 +879,9 @@ func TestChangePassword_DailyFailLockout(t *testing.T) {
 		recorded := newObserverLogger(t)
 		st := newStore()
 		svc, rdb := newAuthSvc(t, st)
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			err := svc.ChangePassword(t.Context(), testUserID, "WrongOld1", "NewPass456")
-			assertAppErr(t, err, apperr.ErrUnauthorized.Code, "incorrect old password")
+			assertAppErr(t, err, apperr.ErrInvalidParam.Code, "incorrect old password")
 		}
 
 		err := svc.ChangePassword(t.Context(), testUserID, testPassword, "NewPass456")
@@ -735,19 +889,17 @@ func TestChangePassword_DailyFailLockout(t *testing.T) {
 		// 锁定拒绝不产生副作用：不吊销会话、不落新 hash
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), revokedAtRedisKey(testUserID)).Val())
 		assert.Empty(t, st.updated)
-		requireAudit(t, recorded, "password_changed", testUserID, "failure")
+		requireAudit(t, recorded, "change_password", testUserID, "failed")
 	})
 
 	t.Run("成功改密清零计数", func(t *testing.T) {
 		newObserverLogger(t)
 		svc, rdb := newAuthSvc(t, newStore())
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			err := svc.ChangePassword(t.Context(), testUserID, "WrongOld1", "NewPass456")
-			assertAppErr(t, err, apperr.ErrUnauthorized.Code)
+			assertAppErr(t, err, apperr.ErrInvalidParam.Code)
 		}
 		require.NoError(t, svc.ChangePassword(t.Context(), testUserID, testPassword, "NewPass456"))
 		assert.Equal(t, int64(0), rdb.Exists(t.Context(), pwdFailRedisKey(testUserID)).Val(), "成功后计数应清零")
 	})
 }
-
-

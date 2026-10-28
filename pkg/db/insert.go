@@ -1,4 +1,5 @@
-// Package db 提供 database/sql 轻量封装（列名映射、Scan 辅助）。
+// insert.go：InsertRow（db tag 结构体插入）。package doc 见 helper.go。
+
 package db
 
 import (

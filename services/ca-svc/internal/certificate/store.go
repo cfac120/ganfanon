@@ -50,10 +50,14 @@ type Store interface {
 	// FindByCertID 按 cert_id 查询证书，未找到返回 nil, nil。
 	FindByCertID(ctx context.Context, certID string) (*CertRecord, error)
 
-	// UpdateStatus 将 active 证书更新为 revoked，同步设置 revoked_at 和 reason。
-	// revoked_at 由方法内部取 NOW()，调用方无需传入。
-	// 带 status='active' 条件防并发双吊销竞态；affected=0 时返回 ErrStatusNotChanged。
-	UpdateStatus(ctx context.Context, certID string, status string, reason string) error
+	// Revoke 把 active 证书置为 revoked，同语句写 revoked_at / updated_at 与 reason。
+	// 方法名只表达「吊销」这一个合法迁移（CA4 / CA7 ENUM('active','revoked')），
+	// 不接 status 形参——否则调用方可传 'active' 产出「status=active 但 revoked_at 非空」的矛盾行，
+	// 而 CA9 as-of 的第 ③ 段判据正是 revoked_at。
+	// 时刻由调用方传入（GC56 ③ 应用侧显式更新 + ④ 时钟域单一：不得同一语句内混用 DB NOW()
+	// 与应用侧参数时间，否则 revoked_at 与调用方 verify_at 不在同一时钟域）。
+	// 带 status='active' 条件防并发双吊销；affected=0 时返回 ErrStatusNotChanged。
+	Revoke(ctx context.Context, certID string, reason string, revokedAt time.Time) error
 
 	// GetRootCA 获取根 CA 记录（id=1），未找到返回 nil, nil。
 	GetRootCA(ctx context.Context) (*RootCARecord, error)
@@ -67,8 +71,8 @@ type mysqlStore struct {
 	db *sql.DB
 }
 
-// NewMySQLStore 创建 mysqlStore。
-func NewMySQLStore(database *sql.DB) *mysqlStore {
+// NewMySQLStore 创建 Store 的 MySQL 实现（返回接口而非具体类型，便于调用方声明与替换）。
+func NewMySQLStore(database *sql.DB) Store {
 	return &mysqlStore{db: database}
 }
 
@@ -108,30 +112,34 @@ func (s *mysqlStore) FindByCertID(ctx context.Context, certID string) (*CertReco
 	return results[0], nil
 }
 
-// UpdateStatus 将 active 证书更新为 revoked 并设置 revoked_at = NOW()。
-// revoked_at 由方法内部计算，调用方无需传入——吊销操作总是取当前时间。
+// Revoke 把 active 证书置为 revoked，revoked_at / updated_at 均取调用方传入的时刻。
+// 时刻不取 DB NOW()：GC56 ③ 要求时间列应用侧显式更新，④ 钉死 UTC——CA9 as-of 拿
+// revoked_at 与调用方传入的 verify_at 比较，两者必须同处应用时钟域（与 contract.MarkSignedTx 同源）。
 // WHERE 带 status='active' 条件：并发双吊销时仅一方 affected=1，
-// 另一方 affected=0 返回 ErrStatusNotChanged，由 handler 重读后幂等返回成功。
-func (s *mysqlStore) UpdateStatus(ctx context.Context, certID string, status string, reason string) error {
+// 另一方 affected=0 返回 ErrStatusNotChanged，由调用方重读后幂等返回成功。
+func (s *mysqlStore) Revoke(ctx context.Context, certID string, reason string, revokedAt time.Time) error {
 	if certID == "" {
-		return fmt.Errorf("store: UpdateStatus: certID must not be empty")
+		return fmt.Errorf("store: Revoke: certID must not be empty")
+	}
+	if revokedAt.IsZero() {
+		return fmt.Errorf("store: Revoke: revokedAt must not be zero")
 	}
 
 	// NULLIF(?, '') 将空字符串 reason 转为 NULL
-	// updated_at = NOW()：000003 去 DEFAULT / ON UPDATE 后由应用侧显式更新（GC56 ③）
+	// 三列同取一个时刻：status / revoked_at / updated_at 的变更属同一次吊销操作（GC56 ③）
 	result, err := s.db.ExecContext(ctx,
 		`UPDATE certificates
-		 SET status = ?, revoked_at = NOW(), reason = NULLIF(?, ''), updated_at = NOW()
+		 SET status = 'revoked', revoked_at = ?, updated_at = ?, reason = NULLIF(?, '')
 		 WHERE cert_id = ? AND status = 'active'`,
-		status, reason, certID,
+		revokedAt, revokedAt, reason, certID,
 	)
 	if err != nil {
-		return fmt.Errorf("store: update certificate status: %w", err)
+		return fmt.Errorf("store: revoke certificate: %w", err)
 	}
 
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: update certificate status: rows affected: %w", err)
+		return fmt.Errorf("store: revoke certificate: rows affected: %w", err)
 	}
 	if affected == 0 {
 		return ErrStatusNotChanged
@@ -166,7 +174,7 @@ func (s *mysqlStore) InsertRootCAIgnore(ctx context.Context, r *RootCARecord) (b
 		return false, fmt.Errorf("store: InsertRootCAIgnore: record is nil")
 	}
 
-	// created_at / updated_at 显式写入：000003 去掉列 DEFAULT 后 strict mode 下依赖默认值必失败
+	// created_at / updated_at 显式写入：CA1 列无 DEFAULT，strict mode 下依赖默认值必失败
 	result, err := s.db.ExecContext(ctx,
 		`INSERT IGNORE INTO ca_root (id, cert_pem, private_key_enc, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?)`,

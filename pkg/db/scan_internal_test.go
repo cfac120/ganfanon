@@ -10,9 +10,9 @@ import (
 
 // concurrentFlatModel / concurrentNestedModel 是本文件专属的测试类型。
 //
-// 刻意声明在**函数内**：函数内声明的具名类型其 identity 全局唯一，不会被其他用例
-// 提前塞进 typeCache，故首次访问必然走 Load(miss) → buildTypeEntry → Store 的写
-// 路径，即 typeCache 唯一有写竞争的路径。
+// 刻意选「无其他用例引用」的类型：首次访问必然走 Load(miss) → buildTypeEntry
+// → Store 的写路径，即 typeCache 唯一有写竞争的路径（改用他处已入过缓存的
+// 类型会让本文件只覆盖读路径）。
 type concurrentFlatModel struct {
 	ID   int64     `db:"id"`
 	Name string    `db:"name"`

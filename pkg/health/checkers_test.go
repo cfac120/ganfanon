@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/IBM/sarama"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/cfac120/ganfanon/pkg/health"
 	"github.com/redis/go-redis/v9"
@@ -83,73 +81,4 @@ func TestRedisChecker_Name(t *testing.T) {
 
 	checker := health.NewRedisChecker(client)
 	assert.Equal(t, "redis", checker.Name())
-}
-
-type mockKafkaClient struct {
-	brokers []*sarama.Broker
-}
-
-func (m *mockKafkaClient) Brokers() []*sarama.Broker { return m.brokers }
-
-func TestKafkaChecker_Healthy(t *testing.T) {
-	mockBroker := sarama.NewMockBroker(t, 0)
-	defer mockBroker.Close()
-	broker := sarama.NewBroker(mockBroker.Addr())
-	cfg := sarama.NewConfig()
-	cfg.Net.DialTimeout = 2 * time.Second
-	cfg.Net.ReadTimeout = 2 * time.Second
-	cfg.Net.WriteTimeout = 2 * time.Second
-	err := broker.Open(cfg)
-	require.NoError(t, err)
-	defer func() { _ = broker.Close() }()
-
-	client := &mockKafkaClient{brokers: []*sarama.Broker{broker}}
-	checker := health.NewKafkaChecker(client)
-	err = checker.Check(context.Background())
-	assert.NoError(t, err)
-}
-
-func TestKafkaChecker_NoBrokers(t *testing.T) {
-	client := &mockKafkaClient{brokers: nil}
-	checker := health.NewKafkaChecker(client)
-	err := checker.Check(context.Background())
-	assert.EqualError(t, err, "kafka: no brokers")
-}
-
-// TestKafkaChecker_DisconnectedWithoutConnErr 锁定「有 broker 但 Connected() 返回
-// (false, nil)」的兜底文案：sarama 的 Connected() 实现为 `return b.conn != nil, b.connErr`，
-// 对**从未 Open 过**的 Broker 即返回 (false, nil)，该分支真实可达（无需时序构造）。
-// 与 TestKafkaChecker_Disconnected 的带 connErr 形态区分：此时不得追加 ": %w" 后缀。
-func TestKafkaChecker_DisconnectedWithoutConnErr(t *testing.T) {
-	// 不调 Open()：broker 处于未连接且无 connErr 状态
-	broker := sarama.NewBroker("127.0.0.1:1")
-	client := &mockKafkaClient{brokers: []*sarama.Broker{broker}}
-
-	checker := health.NewKafkaChecker(client)
-	err := checker.Check(context.Background())
-	assert.EqualError(t, err, "kafka: no connected brokers",
-		"无 connErr 时应只返回通用文案，不追加底层原因后缀")
-}
-
-func TestKafkaChecker_Disconnected(t *testing.T) {
-	mockBroker := sarama.NewMockBroker(t, 0)
-	addr := mockBroker.Addr()
-	mockBroker.Close()
-
-	broker := sarama.NewBroker(addr)
-	cfg := sarama.NewConfig()
-	cfg.Net.DialTimeout = 2 * time.Second
-	cfg.Net.ReadTimeout = 2 * time.Second
-	cfg.Net.WriteTimeout = 2 * time.Second
-	err := broker.Open(cfg)
-	require.NoError(t, err)
-	defer func() { _ = broker.Close() }()
-
-	client := &mockKafkaClient{brokers: []*sarama.Broker{broker}}
-	checker := health.NewKafkaChecker(client)
-	err = checker.Check(context.Background())
-	require.Error(t, err)
-	// 通用文案 + broker 的底层原因（sarama Broker.Connected 返回的 connErr）都要保留
-	assert.Contains(t, err.Error(), "kafka: no connected brokers")
-	assert.Contains(t, err.Error(), "connection refused")
 }

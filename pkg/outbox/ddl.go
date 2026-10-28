@@ -1,5 +1,7 @@
 package outbox
 
+// OutboxTableDDL 是发布端 outbox 表 DDL（与 helm 迁移逐字一致，
+// services/*/migrations 的 .up.sql 以其为对照源）。
 const OutboxTableDDL = `CREATE TABLE outbox (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层生成',
 	aggregate_id VARCHAR(36) NOT NULL COMMENT '聚合根 ID（业务实体主键）',
@@ -15,6 +17,7 @@ const OutboxTableDDL = `CREATE TABLE outbox (
 	INDEX idx_aggregate_id (aggregate_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`
 
+// DeadLetterTableDDL 是发布端死信表 DDL（重试耗尽移入，original_id 唯一）。
 const DeadLetterTableDDL = `CREATE TABLE outbox_dead_letter (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层 google/uuid 生成',
 	original_id VARCHAR(36) NOT NULL COMMENT '原 outbox 行 ID',
@@ -31,6 +34,7 @@ const DeadLetterTableDDL = `CREATE TABLE outbox_dead_letter (
 	INDEX idx_event_type (event_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`
 
+// ProcessedEventsTableDDL 是消费端幂等去重表 DDL（event_id 主键去重）。
 const ProcessedEventsTableDDL = `CREATE TABLE processed_events (
 	event_id VARCHAR(255) NOT NULL PRIMARY KEY COMMENT 'Kafka event ID',
 	event_type VARCHAR(128) NOT NULL COMMENT 'dot.case 格式',

@@ -35,43 +35,69 @@ func (s *Service) render(ctx context.Context, req *ca.ContractRenderRequest) (*c
 	// 幂等 = 命中既有行返回既有值（CT2）：不重渲染、不覆盖、不重复审计
 	record, err := s.store.FindContractByOrderID(ctx, req.OrderId)
 	if err != nil {
+		log.Error("render: find contract failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: find contract: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: find contract: %w", ErrDependency, err)
 	}
 	if record != nil {
-		if record.Status == StatusVoided {
-			// CT7 2026-10-20 登记：voided 命中既有行 → FailedPrecondition + 审计 rejected
-			logger.AuditFailure(log, req.CustomerId, "contract_render", "contract:"+record.ID, "rejected")
-			return nil, ErrContractVoided
-		}
-		return &ca.ContractRenderResponse{
-			ContractId:   record.ID,
-			HtmlContent:  record.Content,
-			DocumentHash: record.DocumentHash,
-		}, nil
+		return s.renderIdempotentHit(log, req, record)
 	}
 
-	// 首渲：discount = Σ items[].subtotal − total_amount（CT2 唯一源；负值即金额链不自洽）
+	// 首渲：行金额**一次遍历**解析（不再与 discount 各解析一遍），discount = Σ subtotal −
+	// total_amount（CT2 唯一源；负值即金额链不自洽）。
 	total, err := parseAmount(req.GetTotalAmount().GetAmount())
 	if err != nil {
+		log.Warn("render: parse total amount failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: parse total amount: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: parse total amount: %w", ErrDependency, err)
 	}
-	discount, err := discountAmount(req.Items, total)
+	lines, sum, err := parseContractLines(req.Items)
 	if err != nil {
-		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "rejected")
-		return nil, err
+		// 行金额解析失败属防御分支（protovalidate 金额 pattern 后不可达）：与 total
+		// 同口径包 ErrDependency → Unavailable、审计 failed；cause 经 %w 保留链、并经本行
+		// log.Warn 留诊断面（否则仅留一条无诊断文本的 result=failed 审计）。
+		log.Warn("render: parse line amounts failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
+		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
+		return nil, fmt.Errorf("%w: parse line amounts: %w", ErrDependency, err)
+	}
+	discount, err := discountAmount(sum, total)
+	if err != nil {
+		if errors.Is(err, ErrAmountInconsistent) {
+			logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "rejected")
+			return nil, err
+		}
+		// discountAmount 已不再解析输入，本行不可达；仍按依赖故障兜底，不静默放行
+		log.Warn("render: derive discount failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
+		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
+		return nil, fmt.Errorf("%w: derive discount: %w", ErrDependency, err)
 	}
 	deposit, balance := depositAndBalance(total)
 
-	content, err := s.buildContractContent(req, total, discount, deposit, balance)
+	content, err := s.buildContractContent(req, lines, total, discount, deposit, balance)
 	if err != nil {
+		log.Error("render: build contract content failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
 		return nil, err
 	}
 
-	// 2MB 闸门（CT2「服务端保证 content ≤ 2MB」→ FailedPrecondition）
-	if len(content) > maxContractContentBytes {
+	// 2MB 闸门（CT2「服务端保证 content ≤ 2MB」→ FailedPrecondition）；阈值取实例字段
+	// （登记值 defaultMaxContractContentBytes），不用包级可变 var。
+	if len(content) > s.maxContentBytes {
 		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
 		return nil, ErrContentTooLarge
 	}
@@ -82,15 +108,39 @@ func (s *Service) render(ctx context.Context, req *ca.ContractRenderRequest) (*c
 		ID:           uuid.NewString(),
 		OrderID:      req.OrderId,
 		CustomerID:   req.CustomerId,
-		Status:       StatusGenerated,
+		Status:       statusGenerated,
 		Content:      content,
 		DocumentHash: sha256Hex([]byte(content)),
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
 	if err := s.store.CreateContract(ctx, record); err != nil {
+		if errors.Is(err, ErrDuplicateKey) {
+			// 并发首渲竞态败者（uk_contracts_order_id 1062，CT2 幂等的数据库层判据）：
+			// 回读既有行按幂等命中返回（不落审计，同上方命中分支）——不得报 Unavailable，
+			// 那会把幂等竞态误报成依赖故障、计入调用方熔断（E8）并误落 result=failed 审计。
+			existing, rerr := s.store.FindContractByOrderID(ctx, req.OrderId)
+			if rerr != nil {
+				log.Error("render: re-read contract after duplicate key failed",
+					zap.String("order_id", req.OrderId),
+					zap.Error(rerr),
+				)
+				logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
+				return nil, fmt.Errorf("%w: re-read contract after duplicate key: %w", ErrDependency, rerr)
+			}
+			if existing != nil {
+				return s.renderIdempotentHit(log, req, existing)
+			}
+			// 1062 后回读无行（数据不一致，正常不可达）：按依赖故障拒绝
+			logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
+			return nil, fmt.Errorf("%w: contract missing after duplicate key", ErrDependency)
+		}
+		log.Error("render: create contract failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, req.CustomerId, "contract_render", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: create contract: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: create contract: %w", ErrDependency, err)
 	}
 
 	logger.Audit(log, req.CustomerId, "contract_render", "contract:"+record.ID, "success")
@@ -101,33 +151,42 @@ func (s *Service) render(ctx context.Context, req *ca.ContractRenderRequest) (*c
 	}, nil
 }
 
+// renderIdempotentHit 幂等命中既有合同行的统一出口（CT2）：直接返回既有 content 与
+// document_hash、不重渲染、不覆盖、不落审计；命中 voided 行 → FailedPrecondition +
+// 审计 rejected（CT7 2026-10-20 登记①）。前置 Find 命中与 1062 竞态回读共用本出口。
+func (s *Service) renderIdempotentHit(log *zap.Logger, req *ca.ContractRenderRequest, record *ContractRecord) (*ca.ContractRenderResponse, error) {
+	if record.Status == statusVoided {
+		logger.AuditFailure(log, req.CustomerId, "contract_render", "contract:"+record.ID, "rejected")
+		return nil, ErrContractVoided
+	}
+	return &ca.ContractRenderResponse{
+		ContractId:   record.ID,
+		HtmlContent:  record.Content,
+		DocumentHash: record.DocumentHash,
+	}, nil
+}
+
 // buildContractContent 组装渲染视图并执行模板；返回的字节串即 canonical_text（CT2 逐字节原文）。
-func (s *Service) buildContractContent(req *ca.ContractRenderRequest, total, discount, deposit, balance *big.Rat) (string, error) {
-	items := make([]contractItemView, len(req.Items))
-	for i, it := range req.Items {
-		unit, err := parseAmount(it.GetUnitPrice().GetAmount())
-		if err != nil {
-			return "", fmt.Errorf("%w: parse unit price: %v", ErrDependency, err)
-		}
-		sub, err := parseAmount(it.GetSubtotal().GetAmount())
-		if err != nil {
-			return "", fmt.Errorf("%w: parse subtotal: %v", ErrDependency, err)
-		}
+// 行金额已由 parseContractLines 一次性解析，本函数只做格式化，不再重复 parseAmount。
+func (s *Service) buildContractContent(req *ca.ContractRenderRequest, lines []parsedLine, total, discount, deposit, balance *big.Rat) (string, error) {
+	items := make([]contractItemView, len(lines))
+	for i, ln := range lines {
+		it := req.Items[i]
 		items[i] = contractItemView{
 			ProductName:   it.GetProductName(),
 			Specification: it.GetSpecification(),
 			Quantity:      it.GetQuantity(),
-			UnitPrice:     formatMoney(unit),
-			Subtotal:      formatMoney(sub),
+			UnitPrice:     formatMoney(ln.unit),
+			Subtotal:      formatMoney(ln.sub),
 		}
 	}
 
 	// 质量等级名称取共享枚举（common.v1.QualityStandard_name 唯一源，CT2）——
 	// 取值 0–5 全覆盖、经 protovalidate lte:5 校验后查表不可能 miss，不设 fallback（YAGNI）。
 	view := contractView{
-		SellerLegalName: template.HTML(SellerLegalName),
-		PaymentTerms:    template.HTML(PaymentTerms),
-		DeliveryTerms:   template.HTML(DeliveryTerms),
+		SellerLegalName: template.HTML(sellerLegalName),
+		PaymentTerms:    template.HTML(paymentTerms),
+		DeliveryTerms:   template.HTML(deliveryTerms),
 		BuyerName:       req.GetBuyer().GetName(),
 		BuyerAddress:    req.GetBuyer().GetAddress(),
 		SalesName:       req.GetSalesName(),
@@ -177,8 +236,12 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 	existing, err := s.store.FindSignatureByOrderID(ctx, req.OrderId)
 	if err != nil {
 		// 合同行尚未读到、无属主可取 → user_id 记 `-`（L26 第三情形）
+		log.Error("submit: find signature failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, "-", "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: find signature: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: find signature: %w", ErrDependency, err)
 	}
 	if existing != nil {
 		return &ca.SubmitSignatureResponse{
@@ -192,8 +255,12 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 	// 逐字节原文，不得重渲染）；不等即拒、不落库、不验签
 	record, err := s.store.FindContractByOrderID(ctx, req.OrderId)
 	if err != nil {
+		log.Error("submit: find contract failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, "-", "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: find contract: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: find contract: %w", ErrDependency, err)
 	}
 	if record == nil {
 		// 合同记录缺席：无属主可取 → `-`（L26 第三情形）
@@ -207,6 +274,13 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 	auditUser := record.CustomerID
 
 	contentHash := sha256Hex([]byte(record.Content))
+	// CT3 ② 必须先于客户端哈希比对：库内 content 重算 ≠ document_hash 列属服务端数据
+	// 损坏，即使客户端哈希同时不符也必须返 Internal，不得误报为 InvalidArgument。
+	if contentHash != record.DocumentHash {
+		log.Warn("submit: stored document_hash mismatch", zap.String("order_id", req.OrderId))
+		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
+		return nil, ErrStoredHashMismatch
+	}
 	if contentHash != hex.EncodeToString(req.DocumentHash) {
 		log.Warn("submit: document hash mismatch", zap.String("order_id", req.OrderId))
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "hash_mismatch")
@@ -215,34 +289,32 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 
 	// ④ 状态前置 generated（两类服务端不一致只可能来自外部篡改，正常写入不可达）
 	switch record.Status {
-	case StatusVoided:
+	case statusVoided:
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "rejected")
 		return nil, ErrContractVoided
-	case StatusSigned:
+	case statusSigned:
 		// CT3 ①：signed 但无签名行（重放分支已查过）→ FailedPrecondition + WARN，
 		// 不得当作首次签章重写签名（否则补写出第二条签名、突破 order_id UNIQUE）
 		log.Warn("submit: contract signed without signature row", zap.String("order_id", req.OrderId))
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "rejected")
 		return nil, ErrSignedNoSignature
 	}
-	if contentHash != record.DocumentHash {
-		// CT3 ②：库内 content 重算 ≠ document_hash 列 → Internal + WARN，
-		// 不得返 hash_mismatch / InvalidArgument（会把服务端数据损坏误报成客户端提错哈希）
-		log.Warn("submit: stored document_hash mismatch", zap.String("order_id", req.OrderId))
-		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, ErrStoredHashMismatch
-	}
 
 	// ⑤ 证书归属：cert.user_id == contract.customer_id（CT3 ④）
 	cert, err := s.certFinder.FindByCertID(ctx, req.CertId)
 	if err != nil {
+		log.Error("submit: find certificate failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: find certificate: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: find certificate: %w", ErrDependency, err)
 	}
 	if cert == nil {
-		// 证书记录不存在 → FailedPrecondition（与 CA3 ① 记录不存在分支同码），审计 rejected
+		// 证书记录不存在 → FailedPrecondition（与 CA3 ① 记录不存在分支同码），审计 rejected。
+		// 独立哨兵 ErrCertNotFound：不与合同缺席共用 ErrContractNotFound 语义。
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "rejected")
-		return nil, ErrContractNotFound
+		return nil, ErrCertNotFound
 	}
 	if cert.UserID != record.CustomerID {
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "cert_owner_mismatch")
@@ -252,8 +324,12 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 	// CT4 审计摘要先行（纯计算，先于事务；失败即防御分支——protovalidate ip:true 后不可达）
 	ipDigest, err := ipDigestHMAC(s.masterKey, req.ClientIp)
 	if err != nil {
+		log.Warn("submit: ip digest failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: ip digest: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: ip digest: %w", ErrDependency, err)
 	}
 
 	// ⑥ 进程内验签（CA3 四段；证书模块自动落 verify_cert 审计与 ca_signature_verifications_total）
@@ -263,8 +339,12 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 		Signature:    req.Signature,
 	})
 	if err != nil {
+		log.Error("submit: verify signature failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: verify signature: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: verify signature: %w", ErrDependency, err)
 	}
 	if !verifyRes.Valid {
 		// OK + verified=false + reason 原值透传（CT3 登记：与 PR17 同口径，业务失败走状态字段）
@@ -292,12 +372,12 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 
 	txErr := s.withTx(ctx, func(tx *sql.Tx) error {
 		// 并发窗口防线：tx 内重查签名行（应用层防线；order_id UNIQUE 是数据库层权威判据）
-		existing, txErr := s.store.FindSignatureByOrderIDTx(ctx, tx, req.OrderId)
+		inTx, txErr := s.store.FindSignatureByOrderIDTx(ctx, tx, req.OrderId)
 		if txErr != nil {
-			return fmt.Errorf("%w: find signature (tx): %v", ErrDependency, txErr)
+			return fmt.Errorf("%w: find signature (tx): %w", ErrDependency, txErr)
 		}
-		if existing != nil {
-			return replayOutcome{sig: existing}
+		if inTx != nil {
+			return replayOutcome{sig: inTx}
 		}
 
 		if txErr := s.store.MarkSignedTx(ctx, tx, req.OrderId, signedAt); txErr != nil {
@@ -305,7 +385,7 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 				// CAS 未命中：回滚后新读分类（见 statusChangedOutcome 注释）
 				return statusChangedOutcome{}
 			}
-			return fmt.Errorf("%w: mark contract signed: %v", ErrDependency, txErr)
+			return fmt.Errorf("%w: mark contract signed: %w", ErrDependency, txErr)
 		}
 
 		if txErr := s.store.InsertSignatureTx(ctx, tx, sigRecord); txErr != nil {
@@ -313,7 +393,7 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 				// 唯一索引兜底：并发插入竞态 → 回滚后读回、幂等返回既有
 				return replayOutcome{}
 			}
-			return fmt.Errorf("%w: insert signature: %v", ErrDependency, txErr)
+			return fmt.Errorf("%w: insert signature: %w", ErrDependency, txErr)
 		}
 		return nil
 	})
@@ -322,16 +402,20 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 			return s.classifyStatusChanged(ctx, log, req, auditUser)
 		}
 		if replay, ok := errors.AsType[replayOutcome](txErr); ok {
-			existing := replay.sig
-			if existing == nil {
-				// 注意：必须用 `=` 写回外层 existing（`:=` 会遮蔽、块外仍为 nil）
+			sigRow := replay.sig
+			if sigRow == nil {
+				// InsertSignatureTx 命中 1062 后事务已回滚，胜者行需非事务新读
 				var rerr error
-				existing, rerr = s.store.FindSignatureByOrderID(ctx, req.OrderId)
+				sigRow, rerr = s.store.FindSignatureByOrderID(ctx, req.OrderId)
 				if rerr != nil {
+					log.Error("submit: re-read signature after rollback failed",
+						zap.String("order_id", req.OrderId),
+						zap.Error(rerr),
+					)
 					logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-					return nil, fmt.Errorf("%w: re-read signature after rollback: %v", ErrDependency, rerr)
+					return nil, fmt.Errorf("%w: re-read signature after rollback: %w", ErrDependency, rerr)
 				}
-				if existing == nil {
+				if sigRow == nil {
 					logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
 					return nil, fmt.Errorf("%w: signature missing after duplicate key rollback", ErrDependency)
 				}
@@ -339,20 +423,21 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 			// 幂等返回既有（不落审计，同重放分支）
 			return &ca.SubmitSignatureResponse{
 				Verified:    true,
-				SignatureId: existing.ID,
-				Timestamp:   tsProto(&existing.SignedAt),
+				SignatureId: sigRow.ID,
+				Timestamp:   tsProto(&sigRow.SignedAt),
 			}, nil
 		}
-		auditResult := "rejected"
-		if errors.Is(txErr, ErrDependency) {
-			auditResult = "failed"
-			log.Error("submit: transaction failed",
-				zap.String("order_id", req.OrderId),
-				zap.Error(txErr),
-			)
-		}
-		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, auditResult)
-		return nil, txErr
+		// 剩余 txErr 集合恒为依赖故障：事务闭包只可能返回 ErrDependency 包装或两个
+		// outcome 哨兵（后者已在上方先行分流），故 db.WithTx 自身的 BeginTx / Commit /
+		// rollback 失败一并按依赖故障处理——§4.5 弹性注「MySQL 不可用 / 写入失败一律
+		// Unavailable」与 CT7「依赖层失败记 failed」；不得落 Internal + rejected，那会把
+		// 基础设施故障记成业务拒绝，并令调用方失去重试与熔断计数（Internal ∉ E8 瞬态集合）。
+		log.Error("submit: transaction failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(txErr),
+		)
+		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
+		return nil, fmt.Errorf("%w: signature transaction: %w", ErrDependency, txErr)
 	}
 
 	// CT7：signed 审计 + CT4 附加字段 ip_digest（hex，附于 result=signed 行）
@@ -369,31 +454,40 @@ func (s *Service) submit(ctx context.Context, req *ca.SubmitSignatureRequest) (*
 // （回滚后每条语句各自开新事务，一致读不再受旧快照影响）：
 // 已 voided → 409 拒绝；已 signed 且有签名行 → CT8 幂等重放（不落审计）；
 // 已 signed 无签名行 → CT3 ①；缺席 → 409；仍 generated → 服务端异常。
+// 本路径只需状态与 id，走元数据投影（不取 content LONGTEXT）。
 func (s *Service) classifyStatusChanged(ctx context.Context, log *zap.Logger, req *ca.SubmitSignatureRequest, auditUser string) (*ca.SubmitSignatureResponse, error) {
-	current, rerr := s.store.FindContractByOrderID(ctx, req.OrderId)
+	current, rerr := s.store.FindContractMetaByOrderID(ctx, req.OrderId)
 	if rerr != nil {
+		log.Error("submit: re-read contract after CAS miss failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(rerr),
+		)
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: re-read contract after CAS miss: %v", ErrDependency, rerr)
+		return nil, fmt.Errorf("%w: re-read contract after CAS miss: %w", ErrDependency, rerr)
 	}
 	switch {
 	case current == nil:
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "rejected")
 		return nil, ErrContractNotFound
-	case current.Status == StatusVoided:
+	case current.Status == statusVoided:
 		logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "rejected")
 		return nil, ErrContractVoided
-	case current.Status == StatusSigned:
-		existing, rerr := s.store.FindSignatureByOrderID(ctx, req.OrderId)
+	case current.Status == statusSigned:
+		sigRow, rerr := s.store.FindSignatureByOrderID(ctx, req.OrderId)
 		if rerr != nil {
+			log.Error("submit: re-read signature after CAS miss failed",
+				zap.String("order_id", req.OrderId),
+				zap.Error(rerr),
+			)
 			logger.AuditFailure(log, auditUser, "sign_contract", "order:"+req.OrderId, "failed")
-			return nil, fmt.Errorf("%w: re-read signature after CAS miss: %v", ErrDependency, rerr)
+			return nil, fmt.Errorf("%w: re-read signature after CAS miss: %w", ErrDependency, rerr)
 		}
-		if existing != nil {
+		if sigRow != nil {
 			// 并发签章的胜者已落库 → 幂等返回既有（不落审计，同重放分支）
 			return &ca.SubmitSignatureResponse{
 				Verified:    true,
-				SignatureId: existing.ID,
-				Timestamp:   tsProto(&existing.SignedAt),
+				SignatureId: sigRow.ID,
+				Timestamp:   tsProto(&sigRow.SignedAt),
 			}, nil
 		}
 		log.Warn("submit: contract signed without signature row", zap.String("order_id", req.OrderId))
@@ -412,19 +506,24 @@ func (s *Service) classifyStatusChanged(ctx context.Context, log *zap.Logger, re
 
 // void 作废主流程：以 order_id 定位——已 voided 幂等成功（重放留痕）；generated / signed
 // CAS 置 voided；不存在 → NotFound（order-svc 据此视为空操作继续取消编排）。
+// 全程只需元数据（id / status），走显式列投影、不取 content LONGTEXT。
 func (s *Service) void(ctx context.Context, req *ca.VoidContractRequest) (*ca.VoidContractResponse, error) {
 	log := logger.LFromContext(ctx)
 
-	record, err := s.store.FindContractByOrderID(ctx, req.OrderId)
+	record, err := s.store.FindContractMetaByOrderID(ctx, req.OrderId)
 	if err != nil {
+		log.Error("void: find contract failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
 		logger.AuditFailure(log, "-", "void_contract", "order:"+req.OrderId, "failed")
-		return nil, fmt.Errorf("%w: find contract: %v", ErrDependency, err)
+		return nil, fmt.Errorf("%w: find contract: %w", ErrDependency, err)
 	}
 	if record == nil {
 		logger.AuditFailure(log, "-", "void_contract", "order:"+req.OrderId, "rejected")
 		return nil, ErrContractNotFound
 	}
-	if record.Status == StatusVoided {
+	if record.Status == statusVoided {
 		// 已 voided → 幂等成功，重放留痕（CT7 审计表）
 		logger.Audit(log, "-", "void_contract", "contract:"+record.ID, "success")
 		return &ca.VoidContractResponse{Success: true}, nil
@@ -432,20 +531,32 @@ func (s *Service) void(ctx context.Context, req *ca.VoidContractRequest) (*ca.Vo
 
 	if err := s.store.VoidContract(ctx, req.OrderId, time.Now()); err != nil {
 		if !errors.Is(err, ErrStatusNotChanged) {
+			log.Error("void: void contract failed",
+				zap.String("order_id", req.OrderId),
+				zap.Error(err),
+			)
 			logger.AuditFailure(log, "-", "void_contract", "order:"+req.OrderId, "failed")
-			return nil, fmt.Errorf("%w: void contract: %v", ErrDependency, err)
+			return nil, fmt.Errorf("%w: void contract: %w", ErrDependency, err)
 		}
 		// CAS 未命中（并发窗口）：重读分类——已 voided 幂等 / 不存在 NotFound
-		current, rerr := s.store.FindContractByOrderID(ctx, req.OrderId)
+		current, rerr := s.store.FindContractMetaByOrderID(ctx, req.OrderId)
 		if rerr != nil {
+			log.Error("void: re-read contract failed",
+				zap.String("order_id", req.OrderId),
+				zap.Error(rerr),
+			)
 			logger.AuditFailure(log, "-", "void_contract", "order:"+req.OrderId, "failed")
-			return nil, fmt.Errorf("%w: re-read contract: %v", ErrDependency, rerr)
+			return nil, fmt.Errorf("%w: re-read contract: %w", ErrDependency, rerr)
 		}
 		if current == nil {
 			logger.AuditFailure(log, "-", "void_contract", "order:"+req.OrderId, "rejected")
 			return nil, ErrContractNotFound
 		}
-		if current.Status != StatusVoided {
+		if current.Status != statusVoided {
+			log.Error("void: contract status unchanged after failed CAS",
+				zap.String("order_id", req.OrderId),
+				zap.String("current_status", current.Status),
+			)
 			logger.AuditFailure(log, "-", "void_contract", "order:"+req.OrderId, "failed")
 			return nil, fmt.Errorf("%w: contract status unchanged after failed CAS", ErrDependency)
 		}
@@ -463,17 +574,24 @@ func (s *Service) void(ctx context.Context, req *ca.VoidContractRequest) (*ca.Vo
 
 // getStatus 只读查询：审计 / 对账 / 争议查询与 §9.3 合同页三态展示取数。
 // 无审计落点（CT7 未登记）；不在消费热路径上（PENDING → CONFIRMED 判据为
-// order-svc 本地 orders.contract_signed_at）。
+// order-svc 本地 orders.contract_signed_at）。取元数据投影、不拉 content。
 func (s *Service) getStatus(ctx context.Context, req *ca.GetContractStatusRequest) (*ca.GetContractStatusResponse, error) {
-	record, err := s.store.FindContractByOrderID(ctx, req.OrderId)
+	log := logger.LFromContext(ctx)
+
+	record, err := s.store.FindContractMetaByOrderID(ctx, req.OrderId)
 	if err != nil {
-		return nil, fmt.Errorf("%w: find contract: %v", ErrDependency, err)
+		// 只读查询无审计落点（CT7 未登记），依赖故障的诊断信息仅经本行 log.Error 保留
+		log.Error("status: find contract failed",
+			zap.String("order_id", req.OrderId),
+			zap.Error(err),
+		)
+		return nil, fmt.Errorf("%w: find contract: %w", ErrDependency, err)
 	}
 	if record == nil {
 		return nil, ErrContractNotFound
 	}
 	return &ca.GetContractStatusResponse{
-		Status:       contractStatusToProto(record.Status),
+		Status:       contractStatusToProto(log, record.Status),
 		DocumentHash: record.DocumentHash,
 		SignedAt:     tsProto(record.SignedAt),
 		VoidedAt:     tsProto(record.VoidedAt),

@@ -56,8 +56,8 @@ spec:
               mountPath: /docker-entrypoint-initdb.d
       volumes:
         - name: initdb
-          configMap:
-            name: {{ .Release.Name }}-mysql-initdb
+          secret:
+            secretName: {{ .Release.Name }}-mysql-initdb
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -403,6 +403,25 @@ spec:
       name: console
   selector:
     app.kubernetes.io/component: rustfs
+{{- end }}
+{{- if not .Values.infra.rustfs.enabled }}
+{{- $endpoint := tpl .Values.global.rustfs.endpoint . | regexReplaceAll "^[a-zA-Z][a-zA-Z0-9+.-]*://" "" }}
+{{- $externalHost := first (splitList ":" $endpoint) }}
+---
+# 外部托管 RustFS 的后端 Service：Ingress 第三条路由固定引用 <release>-rustfs:9000（DP1b）。
+# ExternalName 不承载应用流量以外的控制台端口；9001 仍不进入 Ingress。
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-rustfs
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: {{ $externalHost }}
+  ports:
+    - port: 9000
+      name: api
 {{- end }}
 
 {{- if .Values.infra.elasticsearch.enabled }}

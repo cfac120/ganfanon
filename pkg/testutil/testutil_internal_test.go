@@ -23,7 +23,7 @@ func TestRestoreLoggerNilPath(t *testing.T) {
 
 	restoreLogger(nil)()
 	assert.Nil(t, logger.Current(), "nil 前值必须复位为未初始化态")
-	assert.NotNil(t, logger.L(), "Reset 后 Current() 为 nil，但 L() 回退为非 nil no-op（不再 panic）")
+	assert.Panics(t, func() { logger.L() }, "Reset 后 L() 按 L13 panic（不设 no-op 回退）")
 }
 
 // TestRestoreLoggerNonNilPath 锁非 nil 分支：原实例被 SetTestLogger 原样装回。

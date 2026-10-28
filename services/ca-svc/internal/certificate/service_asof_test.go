@@ -135,6 +135,15 @@ func TestVerifySignature_AsOf_RevokedAtJudgement(t *testing.T) {
 			wantReason: "",
 		},
 		{
+			// CA9 ② 的等号边界：实现写的是 `!revokedAt.After(verifyAt)`（即 ≤ 即拒），
+			// 不盖这一行则「恰好同时刻」的回退（改成严格 <）不会让任何用例失败。
+			name:       "revoked_at == verify_at → 拒（等号边界）",
+			revokedAt:  &verifyAt,
+			status:     "revoked",
+			wantValid:  false,
+			wantReason: "certificate revoked",
+		},
+		{
 			name:       "status=revoked 且 revoked_at 缺失 → 放行（as-of 忽略 status）",
 			revokedAt:  nil,
 			status:     "revoked",
@@ -181,10 +190,11 @@ func TestVerifySignature_AsOf_ValidityWindow(t *testing.T) {
 	signature := signSHA256(t, privKey, docHash[:])
 
 	tests := []struct {
-		name       string
-		verifyAt   time.Time
-		wantValid  bool
-		wantReason string
+		name        string
+		verifyAt    time.Time
+		wantValid   bool
+		wantReason  string
+		wrongSigner bool // true = 用另一密钥签名（CA9 ③：验签公式不变的负向用例）
 	}{
 		{
 			name:       "verify_at 早于 not_before → 尚未生效",
@@ -206,17 +216,33 @@ func TestVerifySignature_AsOf_ValidityWindow(t *testing.T) {
 		},
 		{
 			// CA9 ③：验签公式不变（SHA256(document_hash) + PKCS1v15），错误签名仍拒
-			name:       "窗口内但签名错误 → signature_invalid",
-			verifyAt:   notBefore.Add(time.Hour),
-			wantValid:  false,
-			wantReason: "signature verification failed",
+			name:        "窗口内但签名错误 → signature_invalid",
+			verifyAt:    notBefore.Add(time.Hour),
+			wantValid:   false,
+			wantReason:  "signature verification failed",
+			wrongSigner: true,
+		},
+		{
+			// CA9 ③ 的等号边界：实现取 `not_before ≤ verify_at ≤ not_after`（含端点）——
+			// 两个端点各占一行，回退为严格不等时立即失败。
+			name:       "verify_at == not_before → 窗口内（左端点）",
+			verifyAt:   notBefore,
+			wantValid:  true,
+			wantReason: "",
+		},
+		{
+			name:       "verify_at == not_after → 窗口内（右端点）",
+			verifyAt:   notAfter,
+			wantValid:  true,
+			wantReason: "",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// 错签名场景由表字段驱动（旧写法按 tt.name 文本比对分支，改用例名即静默走错路）
 			sig := signature
-			if tt.name == "窗口内但签名错误 → signature_invalid" {
+			if tt.wrongSigner {
 				_, wrongKey := validKeyPair(t)
 				sig = signSHA256(t, wrongKey, docHash[:])
 			}
@@ -239,7 +265,7 @@ func TestVerifySignature_AsOf_UnrecordedValidity(t *testing.T) {
 
 	issueRes, privKey := issueAsOfCert(t, svc, "user-asof-004")
 	record := findIssuedCert(t, store, issueRes.CertId)
-	// 存量未回填行：000003 落地前签发的证书若未回填，两列为零值
+	// 损坏行构造：CA7 建表即 NOT NULL、签发路径必写两列，正常不可达，此处手工置零值验证兜底分支
 	record.NotBefore = time.Time{}
 	record.NotAfter = time.Time{}
 

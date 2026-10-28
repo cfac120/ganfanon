@@ -4,6 +4,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -12,8 +13,8 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/outbox"
-	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/moby/moby/api/types/container"
@@ -104,7 +105,11 @@ func startKafka(t *testing.T) []string {
 	kc, err := testcontainers.GenericContainer(ctx,
 		testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	require.NoError(t, err, "start Kafka container")
-	t.Cleanup(func() { _ = kc.Terminate(ctx) })
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = kc.Terminate(cleanupCtx)
+	})
 
 	return []string{fmt.Sprintf("localhost:%d", hostPort)}
 }
@@ -125,13 +130,17 @@ func TestIntegration_OutboxWorker_PublishesEvents(t *testing.T) {
 	st := store.NewMySQLStore(database)
 	txFunc := newTxFunc(database)
 
-	cust := baseUser(model.RoleCustomer, "rename@example.com")
+	cust := baseUser(jwtx.RoleCustomer, "rename@example.com")
 	userID := seedUserWithPassword(t, database, st, cust, "CustPass1")
 
 	// 真实 span context：outbox.InsertRecord 经 TraceContextFromCtx 提取，
 	// serializer 注入 traceparent 头（无 span 则 trace_context NULL、无头）
 	tp := sdktrace.NewTracerProvider()
-	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = tp.Shutdown(cleanupCtx)
+	})
 	otel.SetTracerProvider(tp)
 	spanCtx, span := otel.Tracer("it").Start(ctx, "rename")
 	defer span.End()
@@ -155,8 +164,16 @@ func TestIntegration_OutboxWorker_PublishesEvents(t *testing.T) {
 	t.Cleanup(func() { _ = group.Close() })
 
 	msgCh := make(chan kafkaMessage, 4)
+	consumeErr := make(chan error, 1)
 	go func() {
-		_ = group.Consume(ctx, []string{"user-events"}, collectHandler{ch: msgCh})
+		for ctx.Err() == nil {
+			if err := group.Consume(ctx, []string{"user-events"}, collectHandler{ch: msgCh}); err != nil {
+				if ctx.Err() == nil {
+					consumeErr <- err
+				}
+				return
+			}
+		}
 	}()
 
 	// --- 启动 Worker：200ms 轮询，快速投递 ---
@@ -179,6 +196,8 @@ func TestIntegration_OutboxWorker_PublishesEvents(t *testing.T) {
 	var msg kafkaMessage
 	select {
 	case msg = <-msgCh:
+	case err := <-consumeErr:
+		t.Fatalf("consume user-events: %v", err)
 	case <-time.After(30 * time.Second):
 		t.Fatal("timeout: 30s 内未消费到 user.name.changed 事件")
 	}

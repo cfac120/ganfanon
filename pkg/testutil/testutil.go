@@ -6,7 +6,7 @@
 // （前值为 nil 则 Reset，不可走 SetTestLogger(nil)——会 panic）。因此不可与
 // t.Parallel() 混用（全局态互踩）；恢复以「最近一次安装」为准，嵌套安装后外层
 // 不能依赖安装前的 logger 继续断言——复位为 nil 后 logger.Current() 返回 nil，
-// logger.L()/S() 回退为进程级 no-op（不 panic，但日志被静默丢弃，断言落空）。
+// logger.L()/S() 按 L13 panic，恢复后不得再调用（断言须在安装窗口内完成）。
 // 按日志条数 / 内容断言一律基于 ObserverLogger 返回的 recorded（计数 helper 不在
 // 本包契约内），不得绕开本包自行安装 observer 全局 core（破坏保存-恢复）。
 package testutil

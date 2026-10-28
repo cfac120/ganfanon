@@ -3,6 +3,13 @@ package client_test
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"net"
 	"strings"
 	"testing"
@@ -39,6 +46,98 @@ func newFakeSMTP(t *testing.T, conn net.Conn) *fakeSMTP {
 
 func (f *fakeSMTP) close() { _ = f.conn.Close() }
 
+// tlsSMTPConfig 生成仅测试使用的自签服务端证书；返回客户端根池。
+func tlsSMTPConfig(t *testing.T) (*tls.Config, *x509.CertPool) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, pool
+}
+
+// smtpTLSHandshake 完成 greeting → EHLO → STARTTLS → TLS → EHLO，返回加密后的会话。
+func smtpTLSHandshake(t *testing.T, conn net.Conn, cfg *tls.Config) (*fakeSMTP, error) {
+	t.Helper()
+	s := newFakeSMTP(t, conn)
+	if err := s.replyErr("220 fake.example.com ready"); err != nil {
+		return nil, err
+	}
+	if _, err := s.read(); err != nil {
+		return nil, err
+	}
+	if err := s.replyErr("250-fake.example.com\r\n250 STARTTLS"); err != nil {
+		return nil, err
+	}
+	line, err := s.read()
+	if err != nil || line != "STARTTLS" {
+		return nil, err
+	}
+	if err := s.replyErr("220 2.0.0 continue"); err != nil {
+		return nil, err
+	}
+	tlsConn := tls.Server(conn, cfg)
+	if err := tlsConn.Handshake(); err != nil {
+		return nil, err
+	}
+	s = newFakeSMTP(t, tlsConn)
+	if _, err := s.read(); err != nil { // post-STARTTLS EHLO
+		return nil, err
+	}
+	if err := s.replyErr("250 fake.example.com"); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func smtpEnvelope(s *fakeSMTP) (string, string, error) {
+	mailFrom, err := s.read()
+	if err != nil {
+		return "", "", err
+	}
+	if err := s.replyErr("250 ok"); err != nil {
+		return "", "", err
+	}
+	rcptTo, err := s.read()
+	if err != nil {
+		return "", "", err
+	}
+	if err := s.replyErr("250 ok"); err != nil {
+		return "", "", err
+	}
+	if _, err := s.read(); err != nil { // DATA
+		return "", "", err
+	}
+	if err := s.replyErr("354 go ahead"); err != nil {
+		return "", "", err
+	}
+	return mailFrom, rcptTo, nil
+}
+
+func (f *fakeSMTP) replyErr(line string) error {
+	if _, err := f.w.WriteString(line + "\r\n"); err != nil {
+		return err
+	}
+	return f.w.Flush()
+}
+
 // read 读一行命令（去 CRLF）。连接断开返回错误。
 func (f *fakeSMTP) read() (string, error) {
 	line, err := f.r.ReadString('\n')
@@ -48,45 +147,27 @@ func (f *fakeSMTP) read() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// expect 读一行命令，断言连接未断开。
+// expect 读一行命令；后台 goroutine 只允许 Errorf（禁止 require/FailNow）。
 func (f *fakeSMTP) expect() string {
 	f.t.Helper()
 	line, err := f.read()
-	require.NoError(f.t, err)
+	if err != nil {
+		f.t.Errorf("fake SMTP read failed: %v", err)
+		return ""
+	}
 	return line
 }
 
-// reply 写一行应答并 flush。
+// reply 写一行应答并 flush；后台 goroutine 只允许 Errorf（禁止 require/FailNow）。
 func (f *fakeSMTP) reply(line string) {
 	f.t.Helper()
-	_, err := f.w.WriteString(line + "\r\n")
-	require.NoError(f.t, err)
-	require.NoError(f.t, f.w.Flush())
-}
-
-// smtpPreamble 走完 greeting → EHLO → MAIL → RCPT → DATA 头，
-// 返回捕获的 MAIL/RCPT 命令。任一步连接断开（客户端可能已中止）即返回错误。
-func smtpPreamble(s *fakeSMTP) (string, string, error) {
-	s.reply("220 fake.example.com ready")
-	if _, err := s.read(); err != nil {
-		return "", "", err // EHLO
+	if _, err := f.w.WriteString(line + "\r\n"); err != nil {
+		f.t.Errorf("fake SMTP write failed: %v", err)
+		return
 	}
-	s.reply("250 fake.example.com")
-	mailFrom, err := s.read()
-	if err != nil {
-		return "", "", err // MAIL
+	if err := f.w.Flush(); err != nil {
+		f.t.Errorf("fake SMTP flush failed: %v", err)
 	}
-	s.reply("250 ok")
-	rcptTo, err := s.read()
-	if err != nil {
-		return "", "", err // RCPT
-	}
-	s.reply("250 ok")
-	if _, err := s.read(); err != nil {
-		return "", "", err // DATA
-	}
-	s.reply("354 go ahead")
-	return mailFrom, rcptTo, nil
 }
 
 // startFakeSMTP 起一个只接受单连接的 fake 服务，返回 host/port 供 NewSMTPMailer 使用。
@@ -130,7 +211,7 @@ func TestSend_ContextAlreadyCanceled(t *testing.T) {
 	cancel()
 
 	// Act
-	err := m.Send(ctx, "buyer@example.com", "654321")
+	err := m.Send(ctx, "buyer@example.com", "Your verification code", "This is your register code: 654321")
 
 	// Assert
 	assert.ErrorIs(t, err, context.Canceled)
@@ -143,7 +224,7 @@ func TestSend_DialError(t *testing.T) {
 	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "")
 
 	// Act
-	err := m.Send(context.Background(), "buyer@example.com", "654321")
+	err := m.Send(context.Background(), "buyer@example.com", "Your verification code", "This is your register code: 654321")
 
 	// Assert
 	require.Error(t, err)
@@ -159,11 +240,34 @@ func TestSend_HelloError(t *testing.T) {
 	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "")
 
 	// Act
-	err := m.Send(context.Background(), "buyer@example.com", "654321")
+	err := m.Send(context.Background(), "buyer@example.com", "Your verification code", "This is your register code: 654321")
 
 	// Assert
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "smtp hello")
+}
+
+// TestSend_NoSTARTTLS 服务端不提供 STARTTLS 时必须失败且不得发送 MAIL FROM。
+func TestSend_NoSTARTTLS(t *testing.T) {
+	mailSeen := make(chan string, 1)
+	host, port := startFakeSMTP(t, func(conn net.Conn) {
+		s := newFakeSMTP(t, conn)
+		defer s.close()
+		_ = s.replyErr("220 fake.example.com ready")
+		s.expect()
+		_ = s.replyErr("250 fake.example.com")
+		line, _ := s.read()
+		mailSeen <- line
+	})
+	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "")
+	err := m.Send(context.Background(), "buyer@example.com", "Subject", "body")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "server does not advertise STARTTLS")
+	select {
+	case line := <-mailSeen:
+		assert.Empty(t, line, "未加密时不得进入 MAIL FROM")
+	case <-time.After(3 * time.Second):
+	}
 }
 
 // TestSend_StartTLSError EHLO 广告 STARTTLS 但服务端拒绝升级 → "smtp starttls"。
@@ -178,13 +282,13 @@ func TestSend_StartTLSError(t *testing.T) {
 		_, _ = s.w.WriteString("250-fake.example.com at your service\r\n")
 		_, _ = s.w.WriteString("250-STARTTLS\r\n")
 		s.reply("250 OK")
-		require.Equal(t, "STARTTLS", s.expect())
+		assert.Equal(t, "STARTTLS", s.expect())
 		s.reply("454 4.7.0 TLS not available")
 	})
 	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "")
 
 	// Act
-	err := m.Send(context.Background(), "buyer@example.com", "654321")
+	err := m.Send(context.Background(), "buyer@example.com", "Your verification code", "This is your register code: 654321")
 
 	// Assert
 	require.Error(t, err)
@@ -197,29 +301,30 @@ func TestSend_StartTLSError(t *testing.T) {
 func TestSend_AuthError(t *testing.T) {
 	// Arrange
 	closed := make(chan struct{}, 1)
+	tlsCfg, rootCAs := tlsSMTPConfig(t)
 	host, port := startFakeSMTP(t, func(conn net.Conn) {
-		s := newFakeSMTP(t, conn)
+		s, err := smtpTLSHandshake(t, conn, tlsCfg)
+		if err != nil {
+			return
+		}
 		defer s.close()
-		s.reply("220 fake.localhost ready")
-		s.expect() // EHLO
-		s.reply("250 localhost Hello")
 		auth := s.expect() // AUTH PLAIN <creds>
-		require.True(t, strings.HasPrefix(auth, "AUTH PLAIN "), "unexpected command: %s", auth)
-		s.reply("535 5.7.8 authentication failed")
+		assert.True(t, strings.HasPrefix(auth, "AUTH PLAIN "), "unexpected command: %s", auth)
+		_ = s.replyErr("535 5.7.8 authentication failed")
 		// AUTH 失败后 net/smtp 自行中止协议：发 "*"（期待 501）→ QUIT（期待 221）→ 关闭连接。
-		// 服务端如实应答，最后以 EOF 断言客户端确实关闭（也锁住该中止序列）。
-		require.Equal(t, "*", s.expect())
-		s.reply("501 5.7.0 abort")
-		require.Equal(t, "QUIT", s.expect())
-		s.reply("221 2.0.0 bye")
+		assert.Equal(t, "*", s.expect())
+		_ = s.replyErr("501 5.7.0 abort")
+		assert.Equal(t, "QUIT", s.expect())
+		_ = s.replyErr("221 2.0.0 bye")
 		if _, err := s.read(); err != nil {
 			closed <- struct{}{}
 		}
 	})
-	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "sender", "secret")
+	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "sender", "secret",
+		&tls.Config{RootCAs: rootCAs})
 
 	// Act
-	err := m.Send(context.Background(), "buyer@example.com", "654321")
+	err := m.Send(context.Background(), "buyer@example.com", "Your verification code", "This is your register code: 654321")
 
 	// Assert
 	require.Error(t, err)
@@ -236,11 +341,17 @@ func TestSend_AuthError(t *testing.T) {
 func TestSend_Success(t *testing.T) {
 	// Arrange
 	captured := make(chan capturedMail, 1)
+	tlsCfg, rootCAs := tlsSMTPConfig(t)
 	host, port := startFakeSMTP(t, func(conn net.Conn) {
-		s := newFakeSMTP(t, conn)
+		s, err := smtpTLSHandshake(t, conn, tlsCfg)
+		if err != nil {
+			return
+		}
 		defer s.close()
-		mailFrom, rcptTo, err := smtpPreamble(s)
-		require.NoError(t, err)
+		mailFrom, rcptTo, err := smtpEnvelope(s)
+		if err != nil {
+			return
+		}
 		var body []string
 		for {
 			line := s.expect()
@@ -250,14 +361,15 @@ func TestSend_Success(t *testing.T) {
 			body = append(body, line)
 		}
 		captured <- capturedMail{mailFrom: mailFrom, rcptTo: rcptTo, body: strings.Join(body, "\n")}
-		s.reply("250 queued")
+		_ = s.replyErr("250 queued")
 		s.expect() // QUIT
-		s.reply("221 bye")
+		_ = s.replyErr("221 bye")
 	})
-	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "")
+	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "",
+		&tls.Config{RootCAs: rootCAs})
 
 	// Act
-	err := m.Send(context.Background(), "buyer@example.com", "654321")
+	err := m.Send(context.Background(), "buyer@example.com", "Your verification code", "This is your register code: 654321")
 
 	// Assert：Send 返回意味着服务端已走完整个会话，captured 必有值
 	require.NoError(t, err)
@@ -277,10 +389,14 @@ func TestSend_Success(t *testing.T) {
 func TestSend_CancelDuringSend(t *testing.T) {
 	// Arrange
 	hangReached := make(chan struct{}, 1)
+	tlsCfg, rootCAs := tlsSMTPConfig(t)
 	host, port := startFakeSMTP(t, func(conn net.Conn) {
-		s := newFakeSMTP(t, conn)
+		s, err := smtpTLSHandshake(t, conn, tlsCfg)
+		if err != nil {
+			return
+		}
 		defer s.close()
-		if _, _, err := smtpPreamble(s); err != nil {
+		if _, _, err := smtpEnvelope(s); err != nil {
 			return // 客户端可能已中止，直接退出
 		}
 		for {
@@ -295,11 +411,14 @@ func TestSend_CancelDuringSend(t *testing.T) {
 		hangReached <- struct{}{}
 		_, _ = s.read() // 阻塞，等客户端关闭连接
 	})
-	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "")
+	m := client.NewSMTPMailer(host, port, "noreply@ceramic.example", "", "",
+		&tls.Config{RootCAs: rootCAs})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
-	go func() { errCh <- m.Send(ctx, "buyer@example.com", "654321") }()
+	go func() {
+		errCh <- m.Send(ctx, "buyer@example.com", "Your verification code", "This is your register code: 654321")
+	}()
 
 	// 等服务端到达挂起点再取消
 	select {
@@ -334,7 +453,9 @@ func TestSend_CancelDuringHello(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
-	go func() { errCh <- m.Send(ctx, "buyer@example.com", "654321") }()
+	go func() {
+		errCh <- m.Send(ctx, "buyer@example.com", "Your verification code", "This is your register code: 654321")
+	}()
 
 	// 等连接被 accept（保证已过 dial，进入 greeting 读取）
 	select {

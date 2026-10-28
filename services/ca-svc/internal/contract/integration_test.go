@@ -36,8 +36,8 @@ import (
 	"github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/pkg/db/dbtest"
 	"github.com/cfac120/ganfanon/pkg/testutil"
-	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
+	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -51,10 +51,10 @@ import (
 // =============================================================================
 
 var (
-	containerOnce sync.Once
-	containerErr  error
-	mysqlHost     string
-	mysqlPort     int
+	containerOnce  sync.Once
+	containerErr   error
+	mysqlHost      string
+	mysqlPort      int
 	mysqlContainer testcontainers.Container
 )
 
@@ -63,7 +63,9 @@ func initContainers() {
 	containerOnce.Do(func() {
 		ctx := context.Background()
 		mysqlReq := testcontainers.ContainerRequest{
-			Image:        "mysql:8.4",
+			Image: "mysql:8.4",
+			// 与本地 compose / helm 同口径钉死服务端时区 UTC（详见证书模块 integration_test.go 同款注释）
+			Cmd:          []string{"--default-time-zone=+00:00"},
 			ExposedPorts: []string{"3306/tcp"},
 			Env: map[string]string{
 				"MYSQL_ROOT_PASSWORD": "test",
@@ -104,7 +106,8 @@ func skipIfShort(t *testing.T) {
 	}
 }
 
-// integrationDB 创建带纳秒时间戳的隔离测试数据库，执行 000001–000005 后返回 *sql.DB。
+// integrationDB 创建带纳秒时间戳的隔离测试数据库，执行 000001 / 000002 / 000004 / 000005
+// （序号 3 空缺，见需求 CT1 迁移登记块 ①）后返回 *sql.DB。
 func integrationDB(t *testing.T) *sql.DB {
 	t.Helper()
 	initContainers()
@@ -127,7 +130,7 @@ func integrationDB(t *testing.T) *sql.DB {
 
 	dsn := db.MySQLDSN("root", "test", mysqlHost, mysqlPort, dbName)
 
-	// 迁移专用连接：000003 单文件含多条 DDL，需 multiStatements（同证书模块样板）
+	// 迁移专用连接：multiStatements 保留为样板统一项（合并原 000003 后各迁移文件均为单条 DDL）
 	migrateDB, err := sql.Open("mysql", dsn+"&multiStatements=true")
 	require.NoError(t, err, "connect for migrations")
 	runMigrations(t, migrateDB)
@@ -145,7 +148,6 @@ func runMigrations(t *testing.T, database *sql.DB) {
 	migrations := []string{
 		"../../migrations/000001_create_certificates.up.sql",
 		"../../migrations/000002_create_ca_root.up.sql",
-		"../../migrations/000003_alter_certificates_as_of.up.sql",
 		"../../migrations/000004_create_contracts.up.sql",
 		"../../migrations/000005_create_signatures.up.sql",
 	}
@@ -311,7 +313,7 @@ func TestIntegration_SignHashMismatch(t *testing.T) {
 	var statusCol string
 	err = database.QueryRow("SELECT status FROM contracts WHERE order_id = ?", "order-hm").Scan(&statusCol)
 	require.NoError(t, err)
-	assert.Equal(t, StatusGenerated, statusCol)
+	assert.Equal(t, statusGenerated, statusCol)
 
 	requireAudit(t, collectAudits(recorded), "sign_contract", "hash_mismatch")
 }
@@ -350,24 +352,23 @@ func TestIntegration_ConcurrentSignSingleRow(t *testing.T) {
 	var statusCol string
 	err = database.QueryRow("SELECT status FROM contracts WHERE order_id = ?", "order-cc").Scan(&statusCol)
 	require.NoError(t, err)
-	assert.Equal(t, StatusSigned, statusCol)
+	assert.Equal(t, statusSigned, statusCol)
 
-	// 落库值：服务端计算 hex、base64 可解码且验签通过、signed_ip 明文
+	// 落库值：服务端计算 hex、base64 标准编码可解码并可用证书公钥重验、signed_ip 明文
 	var storedHash, storedSig, storedIP string
 	err = database.QueryRow(
 		"SELECT document_hash, signature, signed_ip FROM signatures WHERE order_id = ?", "order-cc",
 	).Scan(&storedHash, &storedSig, &storedIP)
 	require.NoError(t, err)
 	assert.Equal(t, res.DocumentHash, storedHash)
-	decodedSig, err := base64DecodeStd(storedSig)
+	decodedSig, err := base64.StdEncoding.DecodeString(storedSig)
 	require.NoError(t, err)
-	require.Len(t, decodedSig, len(req.Signature))
+	assert.Equal(t, req.Signature, decodedSig, "库内 base64 解码后必须逐字节等于提交的签名")
+	// 按注释所言真的重验一次（只校长度即永真断言）：库内 hash 经 SHA-256 后验 base64 解码值
+	digest := sha256.Sum256(decodeHex32(t, storedHash))
+	require.NoError(t, rsa.VerifyPKCS1v15(&privKey.PublicKey, crypto.SHA256, digest[:], decodedSig),
+		"库内签名必须可由签发证书公钥验证")
 	assert.Equal(t, req.ClientIp, storedIP)
-}
-
-// base64DecodeStd 解码标准 base64（无换行，CT1）。
-func base64DecodeStd(s string) ([]byte, error) {
-	return base64.StdEncoding.DecodeString(s)
 }
 
 // TestIntegration_FullFlow：签发 → 渲染 → 签章 → 状态 → 作废 → 重放全链路（CT7 两行审计）。

@@ -160,11 +160,8 @@ func (s *DefaultSerializer) MessageKey(record *OutboxRecord) string {
 // ③ json.Marshal(payload) 为 Value
 // ④ 返回 *sarama.ProducerMessage
 func (s *DefaultSerializer) Serialize(record *OutboxRecord) (*sarama.ProducerMessage, error) {
-	// ① event_type 双轨制映射
-	kafkaEventType := record.EventType
-	if mapped, ok := s.eventTypeMap[record.EventType]; ok {
-		kafkaEventType = mapped
-	}
+	// ① event_type 双轨制映射（查表 + fallback 口径同 MapEventType）
+	kafkaEventType := s.MapEventType(record.EventType)
 
 	// ② 构造 Kafka headers
 	headers := []sarama.RecordHeader{

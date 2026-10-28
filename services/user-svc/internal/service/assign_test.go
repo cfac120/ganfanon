@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 )
 
@@ -73,7 +73,7 @@ func salesUser(id, language string, createdAt time.Time) *model.User {
 		Email:     id + "@staff.example.com",
 		Name:      id,
 		Language:  language,
-		Role:      model.RoleSales,
+		Role:      jwtx.RoleSales,
 		Status:    model.UserStatusActive,
 		CreatedAt: createdAt,
 	}
@@ -96,7 +96,7 @@ func requireAuditAssigned(t *testing.T, recorded *observer.ObservedLogs, email, 
 	fields := entries[0].ContextMap()
 	assert.Equal(t, logger.Pseudonymize(email), fields["user_id"],
 		"L26：注册路径无 UUID，user_id 承载伪匿名标识")
-	assert.Equal(t, "sales_assigned", fields["action"])
+	assert.Equal(t, "sales_assign", fields["action"])
 	assert.Equal(t, "user:"+salesID, fields["resource"])
 	assert.Equal(t, "success", fields["result"])
 	assert.Equal(t, salesID, fields["sales_id"])
@@ -115,9 +115,9 @@ func TestAssign_ExplicitSalesNo(t *testing.T) {
 				Email:      "s1@staff.example.com",
 				Name:       "Sales One",
 				Language:   "zh", // 与客户语言不同——显式绑定不做语言校验
-				Role:       model.RoleSales,
+				Role:       jwtx.RoleSales,
 				Status:     model.UserStatusActive,
-				EmployeeNo: strPtr("E-001"),
+				EmployeeNo: new("E-001"),
 			},
 		},
 	}
@@ -135,8 +135,8 @@ func TestAssign_ExplicitSalesNo(t *testing.T) {
 // 审计对实际分配到的销售写。
 func TestAssign_ExplicitInvalid_FallsBackToAuto(t *testing.T) {
 	now := time.Now()
-	disabledSales := &model.User{ID: "S-2", Role: model.RoleSales, Status: model.UserStatusDisabled, EmployeeNo: strPtr("E-002")}
-	adminStaff := &model.User{ID: "A-1", Role: model.RoleAdmin, Status: model.UserStatusActive, EmployeeNo: strPtr("E-003")}
+	disabledSales := &model.User{ID: "S-2", Role: jwtx.RoleSales, Status: model.UserStatusDisabled, EmployeeNo: new("E-002")}
+	adminStaff := &model.User{ID: "A-1", Role: jwtx.RoleAdmin, Status: model.UserStatusActive, EmployeeNo: new("E-003")}
 
 	tests := []struct {
 		name     string
@@ -298,12 +298,16 @@ func TestAssign_NoExactNoEnglish_Null(t *testing.T) {
 	assert.Empty(t, got)
 	assert.False(t, fallback, "未填工号不算回退")
 
-	warns := recorded.FilterLevelExact(zapcore.WarnLevel).All()
+	warns := recorded.FilterMessage("assign: no sales candidates match language").All()
 	require.Len(t, warns, 1, "无候选应记一条 WARN")
 	fields := warns[0].ContextMap()
 	assert.Equal(t, "fr", fields["language"])
-	assert.Equal(t, "buyer@example.com", fields["customer_email"])
-	assert.Zero(t, recorded.FilterMessage("audit").Len(), "无候选不写审计")
+	assert.Equal(t, logger.MaskEmail("buyer@example.com"), fields["customer_email"])
+	// U8 可观测性：无候选审计 sales_assign result=unassigned（AuditFailure，Warn 级）
+	audits := recorded.FilterMessage("audit_failure").All()
+	require.Len(t, audits, 1)
+	assert.Equal(t, "sales_assign", audits[0].ContextMap()["action"])
+	assert.Equal(t, "unassigned", audits[0].ContextMap()["result"])
 }
 
 // TestAssign_PerformanceMinorWeight 业绩为微调因子：
@@ -414,5 +418,3 @@ func TestAssign_StoreErrors(t *testing.T) {
 		assert.False(t, fallback)
 	})
 }
-
-func strPtr(s string) *string { return &s }

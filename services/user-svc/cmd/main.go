@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,6 +29,10 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/redis/go-redis/v9"
 )
+
+// maxRequestBodyBytes REST 请求体上限（GC53：1MB，超限 413——HTTP 层拦下，
+// 不进 handler、不产生业务 code，响应体为空，FE7 已登记例外）。
+const maxRequestBodyBytes = 1 << 20
 
 func main() {
 	//1. logger
@@ -87,7 +95,11 @@ func main() {
 		userLogger.Fatal(fmt.Sprintf("user-svc: client.NewCAConn: %s", err.Error()))
 	}
 	caClient := client.NewClient(caConn)
-	smtpSender := client.NewSMTPMailer(
+	// 下游长连接由装配层持有并 defer Close（§4.1 gRPC 调用方连接管理）：注册于业务
+	// 关停之前，LIFO 下排在 HTTP/gRPC 排空、outbox worker 停摆之后，关停窗口内的在途
+	// 调用先排空再断连接（避免 ca-svc 侧看到 RST 而非 GOAWAY）。
+	defer func() { _ = caConn.Close() }()
+	smtpMailer := client.NewSMTPMailer(
 		svcCfg.SMTPHost,
 		svcCfg.SMTPPort,
 		svcCfg.SMTPFrom,
@@ -96,19 +108,25 @@ func main() {
 	)
 
 	//8. service 层依赖组装（显式注入，模板约定：不上 DI 框架）
-	otpSvc := service.NewOTPService(rdb, smtpSender)
+	// 业务时区 Asia/Shanghai（GC17 附表 A「次日零点」TTL 族 / GC28 ④ 每日任务时刻）；
+	// 容器默认 UTC，缺省会令解锁时刻系统性偏移 8 小时。
+	bizLoc := service.ShanghaiLocation()
+	otpSvc := service.NewOTPService(rdb, smtpMailer, bizLoc)
+	challengeSvc := service.NewChallengeService(rdb)
 	assigner := service.NewAssigner(userStore)
 	tokenStore := store.NewRedisTokenStore(rdb)
 	txFunc := func(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return db.WithTx(ctx, database, fn)
 	}
-	// JWT_SECRET_PREV 只用于验签侧（M4 中间件，见下方 Deps.JWTSecretPrev），签发侧不注入
-	authSvc := service.NewAuthService(userStore, tokenStore, rdb, cfg.JWT.Secret, txFunc)
-	registerSvc := service.NewRegisterService(userStore, caClient, otpSvc, assigner, txFunc)
-	certAdminSvc := service.NewCertAdminService(userStore, caClient)
-	supplierSvc := service.NewSupplierService(userStore, txFunc)
+	// JWT_SECRET_PREV 只用于验签侧（M4 中间件 / gRPC GetUserStats 透传验签），
+	// 签发侧不注入
+	authSvc := service.NewAuthService(userStore, tokenStore, rdb, cfg.JWT.Secret, otpSvc, txFunc, bizLoc)
+	registerSvc := service.NewRegisterService(userStore, caClient, otpSvc, assigner, challengeSvc, smtpMailer, txFunc)
+	certAdminSvc := service.NewCertAdminService(userStore, caClient, challengeSvc)
+	supplierSvc := service.NewSupplierService(userStore, tokenStore, txFunc)
 	customerSvc := service.NewCustomerService(userStore, txFunc)
-	staffSvc := service.NewStaffService(userStore, tokenStore, txFunc)
+	staffSvc := service.NewStaffService(userStore, tokenStore, smtpMailer, txFunc)
+	deadLetterSvc := service.NewDeadLetterService(userStore, txFunc, svcCfg.KafkaTopicUser)
 
 	//9. REST router + gRPC server（同端口 h2c 复用）
 	router := handler.NewRouter(handler.Deps{
@@ -119,14 +137,16 @@ func main() {
 		JWTSecret:      cfg.JWT.Secret,
 		JWTSecretPrev:  cfg.JWT.SecretPrev,
 		Revocation:     tokenStore,
+		Store:          userStore,
 		AuthSvc:        authSvc,
 		RegisterSvc:    registerSvc,
-		OTPSvc:         otpSvc,
+		ChallengeSvc:   challengeSvc,
 		CertAdminSvc:   certAdminSvc,
 		CertReissueSvc: certAdminSvc,
 		CustomerSvc:    customerSvc,
 		SupplierSvc:    supplierSvc,
 		StaffSvc:       staffSvc,
+		DeadLetterSvc:  deadLetterSvc,
 	})
 	validator, err := grpcx.NewValidator()
 	if err != nil {
@@ -134,10 +154,22 @@ func main() {
 	}
 	// grpc cleanup 独立命名：避免覆盖 L37 的 logger cleanup（defer 求值虽各自
 	// 捕获正确函数值，同名遮蔽易误读）
-	grpcServer, grpcCleanup := usvcgrpc.NewServer(userStore, database, validator)
+	grpcServer, grpcCleanup := usvcgrpc.NewServer(userStore, database, validator, cfg.JWT.Secret, cfg.JWT.SecretPrev)
 	defer grpcCleanup()
+
+	// GC53 ③：SIGTERM 后 /ready 立即非 200（摘流量先于停连接）
+	var shuttingDown atomic.Bool
 	httpHandler := handler.NewServer(router, grpcServer)
-	httpServer := http.Server{Handler: httpHandler}
+	rootHandler := readyGateHandler(&shuttingDown, httpHandler)
+
+	// GC53：HTTP 参数硬化（ReadHeaderTimeout 5s / Read/Write 30s / Idle 120s）
+	httpServer := http.Server{
+		Handler:           rootHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	httpServer.Protocols = new(http.Protocols)
 	httpServer.Protocols.SetUnencryptedHTTP2(true)
 
@@ -150,7 +182,16 @@ func main() {
 	}
 	defer metricsStop()
 
-	//11. outbox worker（Kafka 事件异步投递）
+	//11. 每日供应商全量快照定时器（U22 / GC28）：00:00 Asia/Shanghai 发布
+	//     full_snapshot=true 的 user.supplier.changed；多副本经 leader 锁选举。
+	//     GC53 ⑥：stop 主动释放 leader 锁（Lua 校验 holder）。defer 注册必须早于下方
+	//     workerShutdown——LIFO 才能做到「④ outbox 排空先于⑥ 释锁」（释锁过早会让其
+	//     他副本在本副本仍在投递时接管 leadership）。
+	snapshotCron := service.NewSupplierSnapshotCron(userStore, rdb, txFunc)
+	cronStop := snapshotCron.Start(ctx)
+	defer cronStop()
+
+	//12. outbox worker（Kafka 事件异步投递）
 	//    OB3：轮询间隔与批量取 OUTBOX_POLL_INTERVAL / OUTBOX_BATCH_SIZE 注入值，
 	//    不得以 pkg/outbox 默认值代替。
 	//    GC19：topic 取 KAFKA_TOPIC_USER 注入值，不得硬编码字面量。
@@ -175,7 +216,7 @@ func main() {
 	workerShutdown := worker.Start(ctx)
 	defer workerShutdown(svcCfg.ShutdownGrace)
 
-	//12. 监听 + graceful shutdown
+	//13. 监听 + graceful shutdown
 	listener, err := net.Listen("tcp", svcCfg.HTTPAddr)
 	if err != nil {
 		userLogger.Fatal(fmt.Sprintf("user-svc: listen %s: %v", svcCfg.HTTPAddr, err))
@@ -191,32 +232,81 @@ func main() {
 	<-shutdownCtx.Done()
 	userLogger.Info("user-svc: received shutdown signal, gracefully stopping...")
 
+	// GC53 ①：先摘流量——/ready 立即非 200，再进入停连接 / 排空
+	shuttingDown.Store(true)
+
+	// 排空预算取 SHUTDOWN_GRACE（GC53 ②；配置修订项 #3 落地——不再硬编码 10s/15s）。
+	// 外层预算 = grace + 5s：须大于内层 Shutdown 超时，避免 http 耗满预算时
+	// GracefulStop 未获得任何宽限即被硬 Stop 覆盖的边界竞态。
 	gracefulDone := make(chan struct{})
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		sctx, cancel := context.WithTimeout(context.Background(), svcCfg.ShutdownGrace)
 		defer cancel()
-		if err := httpServer.Shutdown(ctx); err != nil {
+		if err := httpServer.Shutdown(sctx); err != nil {
 			userLogger.Warn(fmt.Sprintf("user-svc: http shutdown: %s", err.Error()))
 		}
+		// GC53 ①：先让 gRPC readiness 转为 NOT_SERVING 并结束健康 Watch，再排空 RPC。
+		// cleanup 幂等，defer 保留为异常路径兜底。
+		grpcCleanup()
 		grpcServer.GracefulStop()
 		close(gracefulDone)
 	}()
 	select {
 	case <-gracefulDone:
-	case <-time.After(15 * time.Second):
-		// 外层须大于内层 Shutdown 超时（10s）：等同时会边界竞态，
-		// http 耗满预算时 GracefulStop 未获得任何宽限即被硬 Stop 覆盖
-		userLogger.Warn("user-svc: graceful stop timeout (15s), forcing stop")
-		_ = httpServer.Close()
+	case <-time.After(svcCfg.ShutdownGrace + 5*time.Second):
 		// GracefulStop 无超时参数，超时后必须硬 Stop 兜底，否则下方 <-gracefulDone 永久阻塞；
 		// workerShutdown 内部 sync.Once，与退出时的 defer 重复调用无害（先触发的先生效）。
-		// 预算取 SHUTDOWN_GRACE（GC53 ②）：worker 侧只跳过新投递，仍等当前批次结束。
+		// worker 侧只跳过新投递，仍等当前批次结束（GC53 ④）。
+		userLogger.Warn("user-svc: graceful stop timeout, forcing stop")
+		_ = httpServer.Close()
 		grpcServer.Stop()
 		workerShutdown(svcCfg.ShutdownGrace)
 		<-gracefulDone
+		// GC53 ⑦：优雅排空被超时打断属异常停机，必须以非零码退出（K8s 据此
+		// 区分「优雅排空成功」与「被强制打断」），跳过 defers 与强制退出语义一致。
+		userLogger.Error("user-svc: forced shutdown after grace timeout")
+		os.Exit(1)
 	}
 	userLogger.Info("user-svc: http/grpc server stopped")
 
-	//13. metrics 由第 10 步的 defer 最后停（ST9：worker 排空 → metrics 下线）
+	//14. metrics 由第 10 步的 defer 最后停（ST9：worker 排空 → 释锁 → metrics 下线）
 	userLogger.Info("user-svc: shutdown complete")
+}
+
+// readyGateHandler GC53 ①：SIGTERM 后 /ready 立即返回 503（新请求摘流量），
+// 其余路径原样分发。REST 请求体上限 1MB（MaxBytesReader，超限 413、响应体为空）。
+func readyGateHandler(shuttingDown *atomic.Bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shuttingDown.Load() && r.URL.Path == "/ready" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		isGRPC := r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc")
+		if !isGRPC && r.Body != nil && r.ContentLength > maxRequestBodyBytes {
+			// 仅已知长度超限时直接 413；未知长度（chunked）交由下方 MaxBytesReader
+			// 流式限制，h2c REST 同样适用，gRPC 帧由 MaxRecvMsgSize 独立限制。
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		if !isGRPC && r.Body != nil {
+			limited := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+			if r.ContentLength < 0 {
+				// 未知长度无法在进入 handler 前判断；在中间件内按上限流式读取，
+				// 小请求回填 body，超限统一 413（而不是落成绑定 400）。
+				body, err := io.ReadAll(limited)
+				if err != nil {
+					if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+						w.WriteHeader(http.StatusRequestEntityTooLarge)
+					} else {
+						w.WriteHeader(http.StatusBadRequest)
+					}
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			} else {
+				r.Body = limited
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

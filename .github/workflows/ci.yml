@@ -19,16 +19,20 @@ env:
   # （synctest 测试引入 1.26.3 基线后曾出现下载超时）。
   GOTOOLCHAIN: local
 
+# 默认最小权限；镜像任务在 job 级单独申请 packages: write
+permissions:
+  contents: read
+
 jobs:
   # ==================== 单元测试（CI2：go test -race） ====================
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
           cache: true
@@ -65,10 +69,10 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
 
@@ -84,7 +88,7 @@ jobs:
 
       - name: golangci-lint
         # action v8 = golangci-lint v2 的官方配套（v7 仅声明支持 v1.x）
-        uses: golangci/golangci-lint-action@v8
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
         with:
           version: v2.12.2
           # 逐服务显式路径：./services/... 通配不匹配 go.work（历史提交 5389c53 的修复结论，
@@ -96,12 +100,12 @@ jobs:
     name: Proto Lint & Breaking
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
 
@@ -178,13 +182,16 @@ jobs:
         #   ——实测 `grep -rn "sourcing" services/gateway --include=*.go` 与 `grep -rn
         #   "GetSourcingStats\|SupplierDistribution" services/` 均无命中），
         #   故未走 P9 的 30 天废弃窗口。
-        #   **例外（ca/v1，本包是唯一已有 Go 实现的被审包）**：`operator_id` 删除后 Go 侧仍有 7 处引用
-        #   （`ca-svc/internal/certificate/service.go:246`、`user-svc/internal/client/caClient.go:96`，另
-        #   `service_test.go` 四处与 `integration_test.go` 一处），实测 `go build` 报 `req.OperatorId
-        #   undefined` 与 `unknown field OperatorId` → **ca-svc 与 user-svc 两个模块当前编译失败**；
-        #   需求侧 CA4 已登记「操作发起人取调用方 JWT 身份（GC50 透传），不作为入参」（含 U13 / U21 ②
-        #   与 GC50 的透传链），故属 Go 侧未同步而非契约缺失，修复归后续代码审查轮；
-        #   **收紧本步 continue-on-error 前必须先修完该编译破坏**。
+        #   **例外（ca/v1，本包是唯一已有 Go 实现的被审包，2026-10-16 登记）**：`operator_id` 删除后 Go 侧曾
+        #   有 7 处引用（`ca-svc/internal/certificate/service.go`、`user-svc/internal/client/caClient.go`，另
+        #   `service_test.go` 四处与 `integration_test.go` 一处），当时实测 `go build` 报 `req.OperatorId
+        #   undefined` 与 `unknown field OperatorId` → 属 Go 侧未同步而非契约缺失；**该编译破坏已修完**
+        #   （2026-10-22 复核：`cd services/ca-svc && GOFLAGS=-mod=readonly go build ./...` 与 `go vet ./...`
+        #   均 exit 0，两侧代码已无 `operator_id` 引用——见需求「ca-svc 开发前置项」① 核销）。
+        #   现行 CA4 口径：操作发起人不作入参、本服务无终端用户身份通道（proto 已 reserved `operator_id`，
+        #   且 GC43-B / C8 明定 ca-svc 不校 `jwt.secret`、不验 JWT）——吊销审计 `user_id` 记 `-`（L26 第三情形），
+        #   发起人留痕由 user-svc 自己的审计行以 `operator_id` 附加字段承载（U11 / L18）。
+        #   （本步 continue-on-error 维持现状；原「收紧前必须先修完该编译破坏」的前提已满足）。
         continue-on-error: true
         # subdir=proto 必需：buf 从 against 仓的模块根读 buf.yaml/buf.lock 与 import 路径，
         # 缺 subdir 时模块根为仓根（buf/validate 与 common/v1 均不可解析，整体报错而非检出门）。P1
@@ -196,12 +203,12 @@ jobs:
     name: Config Gates
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           # 注意：with 上下文不做 shell 环境变量展开（裸 ${VAR} 是字面量），必须用 GH 表达式
           version: ${{ env.HELM_VERSION }}
@@ -210,6 +217,9 @@ jobs:
       - name: Compose config
         run: |
           cp .env.example .env
+          for env_example in services/*/.env.example; do
+            cp "$env_example" "$(dirname "$env_example")/.env"
+          done
           docker compose -f docker-compose.infra.yml config -q
           docker compose config -q
 
@@ -252,7 +262,9 @@ jobs:
             "global.jwt.secret=change-me-in-production" \
             "services.gateway.ssrCookieKey=" \
             "services.ca-svc.masterKey=" \
-            "services.payment-svc.hmacKey="; do
+            "services.payment-svc.hmacKey=" \
+            "global.elasticsearch.apiKey=" \
+            "global.elasticsearch.writerApiKey="; do
             if helm template ceramic helm/ceramic-trade \
                  -f helm/ceramic-trade/values-staging.yaml \
                  --set "$override" > /dev/null 2>&1; then
@@ -273,6 +285,15 @@ jobs:
             exit 1
           fi
           echo "  迁移副本无漂移 OK"
+
+      - name: Notify MongoDB 初始化脚本漂移检查
+        run: diff -u scripts/init-mongo.js services/notify-svc/migrations/init-mongo.js
+
+      - name: 基础设施初始化脚本漂移检查
+        run: |
+          for script in init-kafka-topics.sh init-rustfs.sh init-es.sh; do
+            diff -u "scripts/$script" "helm/ceramic-trade/files/$script"
+          done
 
       - name: doclint（需求文档机械检查）
         run: python3 scripts/review/doclint.py --out /tmp/doclint.md
@@ -301,10 +322,10 @@ jobs:
           - ca-svc
           - notify-svc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
 
@@ -331,11 +352,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.check.outputs.has_code == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GHCR
         if: steps.check.outputs.has_code == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -344,7 +365,7 @@ jobs:
       # 同时推 :<sha>（不可变，CD 部署用）与 :latest（values-dev 默认 tag）
       - name: Build and push
         if: steps.check.outputs.has_code == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: services/${{ matrix.service }}/Dockerfile
@@ -360,10 +381,10 @@ jobs:
     name: Integration Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
 
@@ -406,7 +427,7 @@ jobs:
           MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
 
-      # G1b：断言迁移确实落库（user-svc 5 个 / ca-svc 2 个 up 迁移）
+      # G1b：断言迁移确实落库（user-svc 3 个（2026-10-24 未上线合并回并）/ ca-svc 5 个（序号 3 空缺）；期望值 = 各自 migrations/ 最大序号，DP3a）
       - name: Verify migrations applied
         run: |
           set -euo pipefail
@@ -417,7 +438,7 @@ jobs:
             echo "$1.schema_migrations.version = ${v:-<空>}（期望 ≥ $2）"
             [ -n "$v" ] && [ "$v" -ge "$2" ]
           }
-          check user_db 5
+          check user_db 3
           check ca_db 5
 
       - name: Run integration tests (services)
@@ -442,7 +463,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # e2e/ 目录尚无测试时整体跳过，避免门禁长期红灯（审查 P0#5）
       - name: Check e2e tests exist
@@ -457,7 +478,7 @@ jobs:
 
       - name: Set up Go
         if: steps.check.outputs.exists == 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
 
@@ -479,7 +500,11 @@ jobs:
       # .env 由 .env.example 提供，与本地 make setup 同源（compose 含多个无默认值的必填变量）
       - name: Create .env from template
         if: steps.check.outputs.exists == 'true'
-        run: cp .env.example .env
+        run: |
+          cp .env.example .env
+          for env_example in services/*/.env.example; do
+            cp "$env_example" "$(dirname "$env_example")/.env"
+          done
 
       - name: Start full stack
         if: steps.check.outputs.exists == 'true'

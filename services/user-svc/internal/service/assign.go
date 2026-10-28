@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/pkg/locale"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"go.uber.org/zap"
 )
 
-// 审计 action（审计随各 service 内联实现，§4.2 审计日志约定）。
-const auditActionSalesAssigned = "sales_assigned"
+// 审计 action（审计随各 service 内联实现，§4.2 审计日志约定；L18 登记值 sales_assign）。
+const auditActionSalesAssigned = "sales_assign"
 
 // U8 打分常量：score = -load*loadWeight + min(recent, recentCap)*recentWeight。
 // 负载权重最高（当前绑定 active 客户数每多 1 个扣 loadWeight 分），
@@ -64,7 +64,7 @@ func (a *Assigner) Assign(ctx context.Context, email, language, salesNo string) 
 			return "", false, err
 		}
 		logger.LFromContext(ctx).Warn("assign: explicit sales binding invalid, fallback to auto assignment",
-			zap.String("customer_email", email),
+			zap.String("customer_email", logger.MaskEmail(email)),
 			zap.String("sales_no", salesNo),
 			zap.String("reason", appErr.Message))
 		salesID, err = a.autoAssign(ctx, email, language)
@@ -91,7 +91,7 @@ func (a *Assigner) resolveSalesID(ctx context.Context, email, salesNo string) (s
 	if u.Status != model.UserStatusActive {
 		return "", apperr.ErrInvalidParam.WithMessage("sales account is not active")
 	}
-	if u.Role != model.RoleSales {
+	if u.Role != jwtx.RoleSales {
 		return "", apperr.ErrInvalidParam.WithMessage("that employee number does not hold a sales role")
 	}
 
@@ -112,9 +112,13 @@ func (a *Assigner) autoAssign(ctx context.Context, email, language string) (stri
 	// 语言为必要条件（语言不通无法服务，过滤优先于均衡），两级匹配在 filterByLanguage 内完成
 	matched := filterByLanguage(all, language)
 	if len(matched) == 0 {
+		// U8「无销售客户的可观测性」：分配失败（含自动分配无匹配）一律 WARN + 审计
+		// action=sales_assign result=unassigned（L19 登记值）
 		l.Warn("assign: no sales candidates match language",
-			zap.String("customer_email", email),
+			zap.String("customer_email", logger.MaskEmail(email)),
 			zap.String("language", language))
+		pseudo := logger.Pseudonymize(email)
+		logger.AuditFailure(l, pseudo, auditActionSalesAssigned, "user:"+pseudo, "unassigned")
 		return "", nil
 	}
 
@@ -147,7 +151,7 @@ func (a *Assigner) autoAssign(ctx context.Context, email, language string) (stri
 func filterByLanguage(users []*model.User, language string) []*model.User {
 	matched := filterExactLanguage(users, language)
 	if len(matched) == 0 {
-		matched = filterExactLanguage(users, locale.LanguageEnglish)
+		matched = filterExactLanguage(users, model.LanguageEnglish)
 	}
 	return matched
 }

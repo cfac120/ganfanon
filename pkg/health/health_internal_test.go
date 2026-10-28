@@ -47,3 +47,18 @@ func TestCheckWithRecover_PanicEmitsWarn(t *testing.T) {
 	panicField, _ := fields["panic"].(string)
 	assert.Contains(t, panicField, "checker exploded")
 }
+
+// TestCheckWithRecover_WarnSourcePanic 验证 H4 内层 recover：WARN 取源自身 panic
+// （如 logger 未初始化时 LFromContext 按 L13 panic）不得逃逸出 checkWithRecover，
+// 外层仍返回原 checker panic 对应的检查失败；经 warnFromContext 包级变量注入验证
+// H4 的可替换取源。
+func TestCheckWithRecover_WarnSourcePanic(t *testing.T) {
+	prev := warnFromContext
+	warnFromContext = func(context.Context) *zap.Logger { panic("warn source exploded") }
+	t.Cleanup(func() { warnFromContext = prev })
+
+	name, err := checkWithRecover(context.Background(), internalPanicChecker{})
+	require.Error(t, err)
+	assert.Equal(t, "mysql", name)
+	assert.Contains(t, err.Error(), "mysql: panic: checker exploded")
+}

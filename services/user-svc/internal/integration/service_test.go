@@ -6,6 +6,7 @@ package integration_test
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
@@ -63,40 +64,30 @@ func TestIntegration_RegisterSaga_Customer(t *testing.T) {
 	txFunc := newTxFunc(database)
 
 	// 预置一名在岗销售：客户注册自动分配的候选集
-	sales := baseUser(model.RoleSales, "sales@corp.com")
-	salesID := seedUserWithPassword(t, database, st, sales, "SalesPass1")
+	sales := baseUser(jwtx.RoleSales, "sales@corp.com")
+	salesID := seedUserWithPassword(t, database, st, sales, "SalesPass123")
 
 	mailer := newRecordingMailer()
 	ca := newFakeCA()
 	otpSvc := service.NewOTPService(rdb, mailer)
-	registerSvc := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), txFunc)
+	registerSvc := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), fakeChallenge{}, mailer, txFunc)
 
 	// 大小写混写的邮箱入口：归一化后与落库/限频同口径
-	code, err := otpSvc.SendOTP(ctx, "Cust.One@Example.COM")
+	code, err := otpSvc.SendOTP(ctx, "Cust.One@Example.COM", service.OTPPurposeRegister)
 	require.NoError(t, err)
 	require.NotEmpty(t, code)
 
-	resp, err := registerSvc.Register(ctx, service.RegisterReq{
-		Email:        "CUST.one@Example.com",
-		Password:     "CustPass1",
-		Name:         "Cust One",
-		Country:      "CN",
-		RegionID:     1,
-		Language:     "en",
-		PublicKeyPem: "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----",
-		Code:         code,
-	})
+	resp, err := registerSvc.Register(ctx, itRegisterReq("CUST.one@Example.com", "CustPass123", "Cust One", code))
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.UserID)
-	assert.Equal(t, "cust.one@example.com", resp.Email, "响应邮箱必须归一化")
 	assert.Equal(t, salesID, resp.SalesID, "无显式工号时自动分配唯一在岗销售")
 	assert.False(t, resp.SalesBindFallBack)
 
-	// 落库核验：归一化邮箱可查、证书三字段随行直写、客户即时 active
+	// 落库核验：归一化邮箱可查（响应不含 email——§9.1 L966 字段清单）、证书三字段随行直写、客户即时 active
 	u, err := st.GetUserByEmail(ctx, "cust.one@example.com")
-	require.NoError(t, err)
+	require.NoError(t, err, "大小写混写入口必须按归一化邮箱落库")
 	assert.Equal(t, resp.UserID, u.ID)
-	assert.Equal(t, model.RoleCustomer, u.Role)
+	assert.Equal(t, jwtx.RoleCustomer, u.Role)
 	assert.Equal(t, model.UserStatusActive, u.Status)
 	require.NotNil(t, u.CertID)
 	assert.Equal(t, resp.CertID, *u.CertID)
@@ -108,7 +99,7 @@ func TestIntegration_RegisterSaga_Customer(t *testing.T) {
 	assert.Nil(t, u.EmployeeNo)
 
 	// 客户注册不产生 outbox 事件（仅供应商注册写 #31）
-	assert.Empty(t, queryOutbox(t, database, "SupplierRegistrationSubmitted"))
+	assert.Empty(t, queryOutbox(t, database, "UserSupplierRegistrationSubmitted"))
 }
 
 func TestIntegration_RegisterSaga_Supplier_OutboxRow(t *testing.T) {
@@ -120,32 +111,25 @@ func TestIntegration_RegisterSaga_Supplier_OutboxRow(t *testing.T) {
 	txFunc := newTxFunc(database)
 
 	// #31 target 解析口径：仅 active 的 admin/senior_admin；禁用管理员不得入选
-	activeAdmin := baseUser(model.RoleAdmin, "admin-ok@corp.com")
-	activeAdminID := seedUserWithPassword(t, database, st, activeAdmin, "AdminPass1")
-	senior := baseUser(model.RoleSeniorAdmin, "senior@corp.com")
-	seniorID := seedUserWithPassword(t, database, st, senior, "SeniorPass1")
-	disabledAdmin := baseUser(model.RoleAdmin, "admin-off@corp.com")
+	activeAdmin := baseUser(jwtx.RoleAdmin, "admin-ok@corp.com")
+	activeAdminID := seedUserWithPassword(t, database, st, activeAdmin, "AdminPass123")
+	senior := baseUser(jwtx.RoleSeniorAdmin, "senior@corp.com")
+	seniorID := seedUserWithPassword(t, database, st, senior, "SeniorPass123")
+	disabledAdmin := baseUser(jwtx.RoleAdmin, "admin-off@corp.com")
 	disabledAdmin.Status = model.UserStatusDisabled
-	seedUserWithPassword(t, database, st, disabledAdmin, "AdminPass2")
+	seedUserWithPassword(t, database, st, disabledAdmin, "AdminPass456")
 
 	mailer := newRecordingMailer()
 	ca := newFakeCA()
 	otpSvc := service.NewOTPService(rdb, mailer)
-	registerSvc := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), txFunc)
+	registerSvc := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), fakeChallenge{}, mailer, txFunc)
 
-	code, err := otpSvc.SendOTP(ctx, "supplier@example.com")
+	code, err := otpSvc.SendOTP(ctx, "supplier@example.com", service.OTPPurposeRegister)
 	require.NoError(t, err)
 
-	resp, err := registerSvc.Register(ctx, service.RegisterReq{
-		Email:    "supplier@example.com",
-		Password: "SupPass12",
-		Name:     "Supplier One",
-		Country:  "CN",
-		RegionID: 1,
-		Language: "en",
-		Role:     model.RoleSupplier,
-		Code:     code,
-	})
+	req := itRegisterReq("supplier@example.com", "SupPass123", "Supplier One", code)
+	req.Role = jwtx.RoleSupplier
+	resp, err := registerSvc.Register(ctx, req)
 	require.NoError(t, err)
 	assert.Empty(t, resp.SalesID, "供应商不参与销售分配")
 
@@ -156,7 +140,7 @@ func TestIntegration_RegisterSaga_Supplier_OutboxRow(t *testing.T) {
 	assert.Nil(t, u.SalesID)
 
 	// #31 outbox 行与 users 同事务落行：event_type PascalCase、target 仅含在岗管理员
-	rows := queryOutbox(t, database, "SupplierRegistrationSubmitted")
+	rows := queryOutbox(t, database, "UserSupplierRegistrationSubmitted")
 	require.Len(t, rows, 1, "供应商注册必须同事务写 #31 事件")
 	assert.Equal(t, resp.UserID, rows[0].AggregateID)
 	var payload struct {
@@ -179,35 +163,57 @@ func TestIntegration_Register_DuplicateEmail_Conflict(t *testing.T) {
 	ctx := t.Context()
 	txFunc := newTxFunc(database)
 
-	otpSvc := service.NewOTPService(rdb, newRecordingMailer())
-	registerSvc := service.NewRegisterService(st, newFakeCA(), otpSvc, service.NewAssigner(st), txFunc)
+	mailer := newRecordingMailer()
+	otpSvc := service.NewOTPService(rdb, mailer)
+	registerSvc := service.NewRegisterService(st, newFakeCA(), otpSvc, service.NewAssigner(st), fakeChallenge{}, mailer, txFunc)
 
 	register := func(email string) error {
-		code, err := otpSvc.SendOTP(ctx, email)
+		code, err := otpSvc.SendOTP(ctx, email, service.OTPPurposeRegister)
 		require.NoError(t, err)
-		_, err = registerSvc.Register(ctx, service.RegisterReq{
-			Email: email, Password: "DupPass12", Name: "Dup", Country: "CN",
-			RegionID: 1, Language: "en", Code: code,
-		})
+		_, err = registerSvc.Register(ctx, itRegisterReq(email, "DupPass123", "Dup", code))
 		return err
 	}
 
 	require.NoError(t, register("dup@example.com"))
 
 	// 归一化后同一邮箱共用 60s 发送闸门：测试直接清闸门键，聚焦冲突语义本身
-	rdb.Del(ctx, "user:otp:send:dup@example.com")
+	rdb.Del(ctx, "user:otp_cooldown:dup@example.com")
 
 	// 大小写变体与已注册邮箱归一化同值：预检查命中 → 409，不产生孤儿证书
 	ca := newFakeCA()
-	registerSvc2 := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), txFunc)
-	code, err := otpSvc.SendOTP(ctx, "dup@example.com")
+	registerSvc2 := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), fakeChallenge{}, mailer, txFunc)
+	code, err := otpSvc.SendOTP(ctx, "dup@example.com", service.OTPPurposeRegister)
 	require.NoError(t, err)
-	_, err = registerSvc2.Register(ctx, service.RegisterReq{
-		Email: "DUP@Example.com", Password: "DupPass12", Name: "Dup", Country: "CN",
-		RegionID: 1, Language: "en", Code: code,
-	})
+	req := itRegisterReq("DUP@Example.com", "DupPass123", "Dup", code)
+	_, err = registerSvc2.Register(ctx, req)
 	requireAppErr(t, err, apperr.ErrFailedPrecondition.Code)
 	assert.Zero(t, ca.issuedCount(), "预检查拦截后不得调用 CA 签发")
+}
+
+// TestIntegration_Register_PoPInvalid PoP 验签失败 → 400，不写 users、不调 CA
+// （U2：签名按错误邮箱计算）。
+func TestIntegration_Register_PoPInvalid(t *testing.T) {
+	skipIfShort(t)
+	database := integrationDB(t)
+	rdb := integrationRedis(t)
+	st := store.NewMySQLStore(database)
+	ctx := t.Context()
+	txFunc := newTxFunc(database)
+
+	mailer := newRecordingMailer()
+	ca := newFakeCA()
+	otpSvc := service.NewOTPService(rdb, mailer)
+	registerSvc := service.NewRegisterService(st, ca, otpSvc, service.NewAssigner(st), fakeChallenge{}, mailer, txFunc)
+
+	const email = "pop@example.com"
+	code, err := otpSvc.SendOTP(ctx, email, service.OTPPurposeRegister)
+	require.NoError(t, err)
+
+	req := itRegisterReq(email, "PopPass123", "Pop", code)
+	req.PopSignature = itPopSig("other@example.com") // 签名按错误邮箱计算
+	_, err = registerSvc.Register(ctx, req)
+	requireAppErr(t, err, apperr.ErrInvalidParam.Code)
+	assert.Zero(t, ca.issuedCount(), "PoP 失败不得调 CA 签发")
 }
 
 // =============================================================================
@@ -222,17 +228,18 @@ func TestIntegration_AuthLifecycle_RealRedis(t *testing.T) {
 	ctx := t.Context()
 	txFunc := newTxFunc(database)
 
-	u := baseUser(model.RoleCustomer, "auth@example.com")
+	u := baseUser(jwtx.RoleCustomer, "auth@example.com")
 	userID := seedUserWithPassword(t, database, st, u, "OldPass123")
 
-	authSvc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, "it-secret", txFunc)
+	authSvc := service.NewAuthService(st, store.NewRedisTokenStore(rdb), rdb, "it-secret", nil, txFunc)
 
-	// 登录：双 token 签发
-	tokens, err := authSvc.Login(ctx, "AUTH@Example.com", "OldPass123")
+	// 登录：双 token 签发（clientIP 空 = 跳过 IP 维度）
+	tokens, err := authSvc.Login(ctx, "AUTH@Example.com", "OldPass123", "")
 	require.NoError(t, err, "大写邮箱入口与存储归一化同值")
 	require.NotEmpty(t, tokens.AccessToken)
 	require.NotEmpty(t, tokens.RefreshToken)
 	assert.False(t, tokens.MustChangePassword)
+	assert.Equal(t, service.AccessTokenTTLSeconds, tokens.ExpiresIn, "登录响应 expires_in=900（U6）")
 
 	// 轮换：旧条目 active → used 并签发新 token（J8 / U24）
 	access2, refresh2, err := authSvc.Refresh(ctx, tokens.RefreshToken)
@@ -244,18 +251,18 @@ func TestIntegration_AuthLifecycle_RealRedis(t *testing.T) {
 	// 窗口内复用旧 refresh（≤60s）：视为并发/重试，返回同一条 refresh2，不新发（J9）
 	_, again, err := authSvc.Refresh(ctx, tokens.RefreshToken)
 	require.NoError(t, err)
-	require.Equal(t, refresh2, again, "60s 内复用必须返回 replaced_by 指向的同一条 token")
+	assert.Equal(t, refresh2, again, "60s 内复用必须返回 replaced_by 指向的同一条 token")
 
 	// 改密：先吊销全部会话——改密前取得的 refresh 全部失效
-	require.NoError(t, authSvc.ChangePassword(ctx, userID, "OldPass123", "NewPass456"))
+	require.NoError(t, authSvc.ChangePassword(ctx, userID, "OldPass123", "NewPass4567"))
 
 	_, _, err = authSvc.Refresh(ctx, refresh2)
 	requireAppErr(t, err, apperr.ErrUnauthorized.Code)
 
-	_, err = authSvc.Login(ctx, "auth@example.com", "OldPass123")
+	_, err = authSvc.Login(ctx, "auth@example.com", "OldPass123", "")
 	requireAppErr(t, err, apperr.ErrUnauthorized.Code)
 
-	tokens3, err := authSvc.Login(ctx, "auth@example.com", "NewPass456")
+	tokens3, err := authSvc.Login(ctx, "auth@example.com", "NewPass4567", "")
 	require.NoError(t, err)
 
 	// 登出：全量吊销后最新 refresh 亦失效
@@ -276,20 +283,20 @@ func TestIntegration_OTP_GateAndRollback_RealRedis(t *testing.T) {
 
 	otpOK := service.NewOTPService(rdb, newRecordingMailer())
 
-	_, err := otpOK.SendOTP(ctx, email)
+	_, err := otpOK.SendOTP(ctx, email, service.OTPPurposeRegister)
 	require.NoError(t, err)
 
 	// 60s 闸门：窗口内第二次直接 429
-	_, err = otpOK.SendOTP(ctx, email)
+	_, err = otpOK.SendOTP(ctx, email, service.OTPPurposeRegister)
 	requireAppErr(t, err, apperr.ErrRateLimitExceeded.Code)
 
 	// 发送失败回滚：闸门 compare-and-del + 日计数 DECR（真实 Lua 路径），
 	// 回滚成功后同一邮箱可立即重发（无需等 60s）
 	otpFail := service.NewOTPService(rdb, failingMailer{})
-	_, err = otpFail.SendOTP(ctx, "rollback@example.com")
+	_, err = otpFail.SendOTP(ctx, "rollback@example.com", service.OTPPurposeRegister)
 	requireAppErr(t, err, apperr.ErrServiceUnavailable.Code)
 
-	_, err = otpOK.SendOTP(ctx, "rollback@example.com")
+	_, err = otpOK.SendOTP(ctx, "rollback@example.com", service.OTPPurposeRegister)
 	require.NoError(t, err, "发送失败回滚后 60s 闸门不得残留")
 }
 
@@ -300,19 +307,19 @@ func TestIntegration_OTP_ThreeStrikesInvalidate_RealRedis(t *testing.T) {
 	const email = "strike@example.com"
 
 	otpSvc := service.NewOTPService(rdb, newRecordingMailer())
-	code, err := otpSvc.SendOTP(ctx, email)
+	code, err := otpSvc.SendOTP(ctx, email, service.OTPPurposeRegister)
 	require.NoError(t, err)
 
 	// 前两次错误：非消耗读，码仍有效
-	require.Error(t, otpSvc.VerifyOTP(ctx, email, "000000"))
-	require.Error(t, otpSvc.VerifyOTP(ctx, email, "000001"))
+	require.Error(t, otpSvc.VerifyOTP(ctx, email, "000000", service.OTPPurposeRegister))
+	require.Error(t, otpSvc.VerifyOTP(ctx, email, "000001", service.OTPPurposeRegister))
 
 	// 第三次错误即作废该码
-	err = otpSvc.VerifyOTP(ctx, email, "000002")
+	err = otpSvc.VerifyOTP(ctx, email, "000002", service.OTPPurposeRegister)
 	requireAppErr(t, err, apperr.ErrInvalidParam.Code)
 
 	// 作废后即使正确码也拒绝
-	err = otpSvc.VerifyOTP(ctx, email, code)
+	err = otpSvc.VerifyOTP(ctx, email, code, service.OTPPurposeRegister)
 	requireAppErr(t, err, apperr.ErrInvalidParam.Code)
 }
 
@@ -328,9 +335,9 @@ func TestIntegration_SeedAdmin_Idempotent(t *testing.T) {
 	ctx := t.Context()
 	txFunc := newTxFunc(database)
 
-	staffSvc := service.NewStaffService(st, store.NewRedisTokenStore(rdb), txFunc)
+	staffSvc := service.NewStaffService(st, store.NewRedisTokenStore(rdb), newRecordingMailer(), txFunc)
 	cfg := service.SeedAdminConfig{
-		Email: "Root@Boot.com", Password: "BootPass1", Name: "Root Admin",
+		Email: "Root@Boot.com", Password: "BootPass123", Name: "Root Admin",
 		EmployeeNo: "E0001", RegionID: 1, Country: "CN", Language: "en",
 	}
 
@@ -339,12 +346,12 @@ func TestIntegration_SeedAdmin_Idempotent(t *testing.T) {
 	// 邮箱归一化落库 + senior_admin + 首登强制改密
 	u, err := st.GetUserByEmail(ctx, "root@boot.com")
 	require.NoError(t, err)
-	assert.Equal(t, model.RoleSeniorAdmin, u.Role)
+	assert.Equal(t, jwtx.RoleSeniorAdmin, u.Role)
 	assert.True(t, u.MustChangePassword)
 
 	// 二次引导幂等：不新建用户（禁用中的不算在岗，但此处无禁用项，行数为 1）
 	require.NoError(t, staffSvc.SeedAdmin(ctx, cfg))
-	ids, err := st.GetUserIDsByRoles(ctx, []string{model.RoleSeniorAdmin}, false)
+	ids, err := st.GetUserIDsByRoles(ctx, []string{jwtx.RoleSeniorAdmin}, false)
 	require.NoError(t, err)
 	assert.Len(t, ids, 1, "重复引导不得创建第二个 senior_admin")
 }
@@ -357,30 +364,33 @@ func TestIntegration_StaffCreate_FirstLoginMustChangePassword(t *testing.T) {
 	ctx := t.Context()
 	txFunc := newTxFunc(database)
 
-	operator := baseUser(model.RoleAdmin, "op@corp.com")
-	operatorID := seedUserWithPassword(t, database, st, operator, "OpPass123")
+	operator := baseUser(jwtx.RoleAdmin, "op@corp.com")
+	operatorID := seedUserWithPassword(t, database, st, operator, "OpPass1234")
 
 	tokenStore := store.NewRedisTokenStore(rdb)
-	staffSvc := service.NewStaffService(st, tokenStore, txFunc)
+	staffSvc := service.NewStaffService(st, tokenStore, newRecordingMailer(), txFunc)
 
 	item, err := staffSvc.Create(ctx, service.StaffCreateReq{
-		Email: "New.Sales@Corp.com", Password: "TempPass1", Name: "New Sales",
+		Email: "New.Sales@Corp.com", Password: "TempPass123", Name: "New Sales",
 		EmployeeNo: "S1001", RegionID: 1, Country: "CN", Language: "en",
-		Role: model.RoleSales,
+		Role: jwtx.RoleSales,
 	}, operatorID)
 	require.NoError(t, err)
 	assert.True(t, item.MustChangePassword)
 	assert.Equal(t, "new.sales@corp.com", item.Email)
+	// U18：创建响应体 = 详情结构，`created_at` 由 DB DEFAULT CURRENT_TIMESTAMP(3) 填充
+	//（db.InsertRow 跳过零值时间列），故实现必须回读权威行而非用内存对象拼响应。
+	assert.False(t, item.CreatedAt.IsZero(), "创建响应的 created_at 不得为零值")
 
-	// 首登返回强制改密标记（真实 bcrypt 校验 + Redis token 签发）
-	authSvc := service.NewAuthService(st, tokenStore, rdb, "it-secret", txFunc)
-	tokens, err := authSvc.Login(ctx, "new.sales@corp.com", "TempPass1")
+	// 首登返回强制改密标记（真实 argon2id 校验 + Redis token 签发）
+	authSvc := service.NewAuthService(st, tokenStore, rdb, "it-secret", nil, txFunc)
+	tokens, err := authSvc.Login(ctx, "new.sales@corp.com", "TempPass123", "")
 	require.NoError(t, err)
 	assert.True(t, tokens.MustChangePassword, "员工首登必须携带强制改密标记")
 
 	// 首登强制改密后标记清除
-	require.NoError(t, authSvc.ChangePassword(ctx, item.ID, "TempPass1", "RealPass9"))
-	tokens2, err := authSvc.Login(ctx, "new.sales@corp.com", "RealPass9")
+	require.NoError(t, authSvc.ChangePassword(ctx, item.UserID, "TempPass123", "RealPass99"))
+	tokens2, err := authSvc.Login(ctx, "new.sales@corp.com", "RealPass99", "")
 	require.NoError(t, err)
 	assert.False(t, tokens2.MustChangePassword)
 }
@@ -394,17 +404,17 @@ func TestIntegration_SupplierReview_ApproveEmitsEvent(t *testing.T) {
 	txFunc := newTxFunc(database)
 
 	// 走完整注册 Saga 产出待审核供应商
-	otpSvc := service.NewOTPService(rdb, newRecordingMailer())
-	registerSvc := service.NewRegisterService(st, newFakeCA(), otpSvc, service.NewAssigner(st), txFunc)
-	code, err := otpSvc.SendOTP(ctx, "review-me@example.com")
+	mailer := newRecordingMailer()
+	otpSvc := service.NewOTPService(rdb, mailer)
+	registerSvc := service.NewRegisterService(st, newFakeCA(), otpSvc, service.NewAssigner(st), fakeChallenge{}, mailer, txFunc)
+	code, err := otpSvc.SendOTP(ctx, "review-me@example.com", service.OTPPurposeRegister)
 	require.NoError(t, err)
-	resp, err := registerSvc.Register(ctx, service.RegisterReq{
-		Email: "review-me@example.com", Password: "SupPass12", Name: "Review Me",
-		Country: "CN", RegionID: 1, Language: "en", Role: model.RoleSupplier, Code: code,
-	})
+	req := itRegisterReq("review-me@example.com", "SupPass123", "Review Me", code)
+	req.Role = jwtx.RoleSupplier
+	resp, err := registerSvc.Register(ctx, req)
 	require.NoError(t, err)
 
-	supplierSvc := service.NewSupplierService(st, txFunc)
+	supplierSvc := service.NewSupplierService(st, nil, txFunc)
 	require.NoError(t, supplierSvc.Review(ctx, resp.UserID, "approve", "", "admin-1"))
 
 	// 状态翻转为 active
@@ -413,7 +423,7 @@ func TestIntegration_SupplierReview_ApproveEmitsEvent(t *testing.T) {
 	assert.Equal(t, model.UserStatusActive, u.Status)
 
 	// #32 审核结果事件同事务落行，target 为供应商本人
-	rows := queryOutbox(t, database, "SupplierReviewCompleted")
+	rows := queryOutbox(t, database, "UserSupplierReviewCompleted")
 	require.Len(t, rows, 1)
 	assert.Equal(t, resp.UserID, rows[0].AggregateID)
 	var payload struct {
@@ -423,6 +433,19 @@ func TestIntegration_SupplierReview_ApproveEmitsEvent(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rows[0].Payload, &payload))
 	assert.Equal(t, "approved", payload.Result)
 	assert.Equal(t, []string{resp.UserID}, payload.TargetUserIDs)
+
+	// U22：approve 同事务发布 supplier.changed（增量事件）
+	scRows := queryOutbox(t, database, "UserSupplierChanged")
+	require.Len(t, scRows, 1)
+	var scPayload struct {
+		SupplierID   string `json:"supplier_id"`
+		Status       string `json:"status"`
+		FullSnapshot bool   `json:"full_snapshot"`
+	}
+	require.NoError(t, json.Unmarshal(scRows[0].Payload, &scPayload))
+	assert.Equal(t, resp.UserID, scPayload.SupplierID)
+	assert.Equal(t, model.UserStatusActive, scPayload.Status)
+	assert.False(t, scPayload.FullSnapshot, "增量事件 full_snapshot=false")
 
 	// 重复审核：状态闸门拒绝（409）
 	err = supplierSvc.Review(ctx, resp.UserID, "approve", "", "admin-1")

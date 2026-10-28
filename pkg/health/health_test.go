@@ -39,6 +39,20 @@ func (c *MockNamedChecker) Name() string {
 	return c.svc
 }
 
+// serveReady 把 handler 挂到 GET /ready 并打一个 GET 请求，返回 recorder——
+// 收敛多个 ready 用例重复的「钉 gin 模式 + 建 router + 注册 + 请求」样板。
+// 需在注册与请求之间插入操作（如改写 checkers 切片）或挂额外中间件的用例
+// 不适用，保留手写。
+func serveReady(t *testing.T, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	t.Helper()
+	testutil.PinGinTestMode()
+	router := gin.New()
+	router.GET("/ready", handler)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+	return w
+}
+
 func TestHealthHandler_ReturnsOK(t *testing.T) {
 	testutil.PinGinTestMode()
 	router := gin.New()
@@ -61,14 +75,8 @@ func TestReadyHandler_AllPass(t *testing.T) {
 	c1 := MockNamedChecker{svc: "mysql", err: ""}
 	c2 := MockNamedChecker{svc: "redis", err: ""}
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(&c1, &c2))
+	w := serveReady(t, health.ReadyHandler(&c1, &c2))
 
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := httptest.NewRecorder()
-
-	router.ServeHTTP(w, req)
 	assert.Equal(t, 200, w.Code)
 	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
 }
@@ -100,33 +108,21 @@ func TestReadyHandler_OneFails(t *testing.T) {
 	c1 := MockNamedChecker{svc: "mysql", err: ""}
 	c2 := MockNamedChecker{svc: "redis", err: "timeout"}
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(&c1, &c2))
+	w := serveReady(t, health.ReadyHandler(&c1, &c2))
 
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := httptest.NewRecorder()
-
-	router.ServeHTTP(w, req)
 	assert.Equal(t, 503, w.Code)
 	assert.JSONEq(t, `{"status":"not ready","errors":["redis: timeout"]}`, w.Body.String())
 }
 
 // TestReadyHandler_Timeout 用 synctest 虚拟时钟验证 2s 超时：真实时钟下本用例要等
 // 2s；气泡内时钟只在所有协程持久阻塞时推进，阻塞点一到即跳到超时时刻——断言确定性、耗时归零。
-// （checkers_test.go 走 miniredis / sarama mock broker 真实网络，不适用 synctest。）
+// （checkers_test.go 走 miniredis 真实网络，不适用 synctest。）
 func TestReadyHandler_Timeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := MockNamedChecker{svc: "redis", delay: 3 * time.Second}
 
-		testutil.PinGinTestMode()
-		router := gin.New()
-		router.GET("/ready", health.ReadyHandler(&c))
+		w := serveReady(t, health.ReadyHandler(&c))
 
-		req := httptest.NewRequest("GET", "/ready", nil)
-		w := httptest.NewRecorder()
-
-		router.ServeHTTP(w, req)
 		assert.Equal(t, 503, w.Code)
 		// 验证错误格式 "redis: context deadline exceeded"
 		assert.Contains(t, w.Body.String(), `"redis: context deadline exceeded"`,
@@ -178,14 +174,8 @@ func TestReadyHandler_Parallel(t *testing.T) {
 	c2 := &barrierChecker{name: "redis", b: b}
 	c3 := &barrierChecker{name: "kafka", b: b}
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(c1, c2, c3))
+	w := serveReady(t, health.ReadyHandler(c1, c2, c3))
 
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := httptest.NewRecorder()
-
-	router.ServeHTTP(w, req)
 	assert.Equal(t, 200, w.Code)
 	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
 }
@@ -196,13 +186,7 @@ func TestReadyHandler_ParallelCollectsAllErrors(t *testing.T) {
 	c2 := MockNamedChecker{svc: "redis", err: "redis down"}
 	c3 := MockNamedChecker{svc: "kafka", err: "kafka down"}
 
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(&c1, &c2, &c3))
-
-	req := httptest.NewRequest("GET", "/ready", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	w := serveReady(t, health.ReadyHandler(&c1, &c2, &c3))
 
 	assert.Equal(t, 503, w.Code)
 	body := w.Body.String()
@@ -237,12 +221,7 @@ func TestReadyHandler_CheckerPanicReturns503(t *testing.T) {
 // 直接返 200 ready（errgroup 循环不进入、errors slice 为空），与 K8s readiness 无依赖
 // 服务的预期行为对齐。
 func TestReadyHandler_NoCheckers(t *testing.T) {
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler())
-
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+	w := serveReady(t, health.ReadyHandler())
 
 	assert.Equal(t, 200, w.Code)
 	assert.JSONEq(t, `{"status":"ready"}`, w.Body.String())
@@ -252,12 +231,7 @@ func TestReadyHandler_NoCheckers(t *testing.T) {
 // `checker.Name()` 对 nil 接口触发 panic，checkWithRecover 必须收敛为「unknown: panic:」
 // 错误条目，进程存活。
 func TestReadyHandler_NilChecker(t *testing.T) {
-	testutil.PinGinTestMode()
-	router := gin.New()
-	router.GET("/ready", health.ReadyHandler(nil))
-
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest("GET", "/ready", nil))
+	w := serveReady(t, health.ReadyHandler(nil))
 
 	assert.Equal(t, 503, w.Code)
 	assert.Contains(t, w.Body.String(), "unknown: panic:",

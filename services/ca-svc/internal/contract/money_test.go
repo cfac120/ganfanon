@@ -15,11 +15,12 @@ func TestParseAmount(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
-		want string // 期望的规范化小数（经 big.Rat 解析后与 SetString 结果比对）
+		want string // 期望的规范化小数（big.Rat 相等即过）
 	}{
 		{"零", "0", "0"},
 		{"两位小数", "199.99", "199.99"},
 		{"不足一元", "0.05", "0.05"},
+		{"整千", "1000", "1000"},
 	}
 
 	for _, tt := range tests {
@@ -32,10 +33,24 @@ func TestParseAmount(t *testing.T) {
 		})
 	}
 
-	t.Run("非法十进制字符串 → 防御分支报错", func(t *testing.T) {
-		_, err := parseAmount("not-a-number")
-		require.Error(t, err)
-	})
+	// 值域守卫：big.Rat.SetString 本身进程内宽容，下列形态必须被 parseAmount 自身拒接
+	// （负值经 formatMoney 会渲染出 "-50.-33" 这类畸形串，分数 / 科学计数则静默丢精度）。
+	rejects := []struct{ name, in string }{
+		{"非法十进制", "not-a-number"},
+		{"负值", "-50.33"},
+		{"分数形态", "1/3"},
+		{"十六进制形态", "0x10"},
+		{"科学计数形态", "1e3"},
+		{"前导零", "007.00"},
+		{"三位小数", "1.234"},
+		{"空串", ""},
+	}
+	for _, tt := range rejects {
+		t.Run("拒收 "+tt.name, func(t *testing.T) {
+			_, err := parseAmount(tt.in)
+			require.Error(t, err)
+		})
+	}
 }
 
 func money(amount string) *commonv1.Money {
@@ -44,35 +59,79 @@ func money(amount string) *commonv1.Money {
 	return &commonv1.Money{Amount: amount, CurrencyCode: "USD"}
 }
 
-func TestDiscountAmount(t *testing.T) {
-	t.Run("无券：Σ subtotal = total → 0", func(t *testing.T) {
+// TestParseContractLines 覆盖「行金额只解一遍」：行视图与 Σ subtotal 出自同一遍历。
+func TestParseContractLines(t *testing.T) {
+	t.Run("多行解析与累计", func(t *testing.T) {
 		items := []*ca.ContractProductLine{
-			{Subtotal: money("60.00")},
-			{Subtotal: money("40.00")},
+			{UnitPrice: money("60.00"), Subtotal: money("60.00")},
+			{UnitPrice: money("3.00"), Subtotal: money("150.00")},
 		}
+		lines, sum, err := parseContractLines(items)
+		require.NoError(t, err)
+		require.Len(t, lines, 2)
+		assert.Equal(t, "3.00", formatMoney(lines[1].unit))
+		assert.Equal(t, "150.00", formatMoney(lines[1].sub))
+		assert.Equal(t, "210.00", formatMoney(sum))
+	})
+
+	t.Run("行小计非法 → 报错并带上行号", func(t *testing.T) {
+		_, _, err := parseContractLines([]*ca.ContractProductLine{
+			{UnitPrice: money("1.00"), Subtotal: money("xyz")},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "line 0")
+	})
+
+	t.Run("行单价非法 → 报错", func(t *testing.T) {
+		_, _, err := parseContractLines([]*ca.ContractProductLine{
+			{UnitPrice: money("abc"), Subtotal: money("1.00")},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "line 0")
+	})
+
+	t.Run("空明细 → sum 为零值、不报错", func(t *testing.T) {
+		lines, sum, err := parseContractLines(nil)
+		require.NoError(t, err)
+		assert.Empty(t, lines)
+		assert.Equal(t, 0, sum.Sign())
+	})
+}
+
+// TestDiscountAmount 取 Σ subtotal 作入参（行解析由 parseContractLines 负责，本函数只做减法与负值守卫）。
+func TestDiscountAmount(t *testing.T) {
+	// sumOf 解析一批小计并返回 Σ（行单价在本函数无关，取同值以过 parseContractLines 的全字段校验）。
+	sumOf := func(t *testing.T, subtotals ...string) *big.Rat {
+		t.Helper()
+		items := make([]*ca.ContractProductLine, len(subtotals))
+		for i, s := range subtotals {
+			items[i] = &ca.ContractProductLine{UnitPrice: money(s), Subtotal: money(s)}
+		}
+		_, sum, err := parseContractLines(items)
+		require.NoError(t, err)
+		return sum
+	}
+
+	t.Run("无券：Σ subtotal = total → 0", func(t *testing.T) {
+		sum := sumOf(t, "60.00", "40.00")
 		total, _ := parseAmount("100.00")
-		discount, err := discountAmount(items, total)
+		discount, err := discountAmount(sum, total)
 		require.NoError(t, err)
 		assert.Equal(t, 0, discount.Cmp(new(big.Rat)))
 	})
 
 	t.Run("有券：Σ subtotal > total → 正差额", func(t *testing.T) {
-		items := []*ca.ContractProductLine{
-			{Subtotal: money("60.00")},
-			{Subtotal: money("50.00")},
-		}
+		sum := sumOf(t, "60.00", "50.00")
 		total, _ := parseAmount("100.00")
-		discount, err := discountAmount(items, total)
+		discount, err := discountAmount(sum, total)
 		require.NoError(t, err)
 		assert.Equal(t, "10.00", formatMoney(discount))
 	})
 
 	t.Run("Σ subtotal < total → ErrAmountInconsistent", func(t *testing.T) {
-		items := []*ca.ContractProductLine{
-			{Subtotal: money("90.00")},
-		}
+		sum := sumOf(t, "90.00")
 		total, _ := parseAmount("100.00")
-		_, err := discountAmount(items, total)
+		_, err := discountAmount(sum, total)
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, ErrAmountInconsistent))
 	})

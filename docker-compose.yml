@@ -33,6 +33,7 @@ services:
       SERVICE_NAME: gateway
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug        # GC43-A：6 个 REST 服务注入（本地 debug / 集群 release）
+      ADMIN_PORT: 9080       # GC43 / GW17：/health /ready 仅监听独立 admin 端口
       # 容器内地址覆盖（§13.9）：限流计数器在 Redis（GC17 ratelimit:*）
       REDIS_ADDR: redis:6379
       # ES 代理查询（GW5 审计日志）；生产为 https + 只读账号（GC41）
@@ -52,7 +53,7 @@ services:
       - ./logs:/app/logs
     # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9080/health || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -61,6 +62,18 @@ services:
       redis:
         condition: service_healthy
       elasticsearch:
+        condition: service_healthy
+      user-svc:
+        condition: service_healthy
+      product-svc:
+        condition: service_healthy
+      order-svc:
+        condition: service_healthy
+      sourcing-svc:
+        condition: service_healthy
+      payment-svc:
+        condition: service_healthy
+      notify-svc:
         condition: service_healthy
 
   # ============================================================
@@ -143,6 +156,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      user-svc:
+        condition: service_healthy
 
   # ============================================================
   # order-svc — 订单编排（Phase 3）
@@ -187,6 +202,14 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      payment-svc:
+        condition: service_healthy
+      ca-svc:
+        condition: service_healthy
+      product-svc:
+        condition: service_healthy
+      user-svc:
+        condition: service_healthy
 
   # ============================================================
   # sourcing-svc — 采购寻源竞价（Phase 3）
@@ -224,6 +247,8 @@ services:
       redis:
         condition: service_healthy
       kafka:
+        condition: service_healthy
+      user-svc:
         condition: service_healthy
 
   # ============================================================
@@ -294,8 +319,6 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      redis:
-        condition: service_healthy
 
   # ============================================================
   # notify-svc — 通知与实时通信（Phase 4）
@@ -335,4 +358,6 @@ services:
       redis:
         condition: service_healthy
       kafka:
+        condition: service_healthy
+      user-svc:
         condition: service_healthy

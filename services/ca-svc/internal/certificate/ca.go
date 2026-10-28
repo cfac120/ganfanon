@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+// InitCA 幂等 + 并发安全地得到根 CA：已有记录则解密加载，空表时自签并以 INSERT IGNORE 写入。
+// masterKey 必须 32 字节（AES-256-GCM）。
 func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certificate, *rsa.PrivateKey, error) {
 	if len(masterKey) != 32 {
 		return nil, nil, fmt.Errorf("ca: master key must be 32 bytes, got %d", len(masterKey))
@@ -54,7 +56,7 @@ func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certifica
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 
 	pkcs1DER := x509.MarshalPKCS1PrivateKey(private)
-	encrypted, err := EncryptPrivateKey(masterKey, pkcs1DER)
+	encrypted, err := encryptPrivateKey(masterKey, pkcs1DER)
 	if err != nil {
 		return nil, nil, fmt.Errorf("ca: encrypt private key: %w", err)
 	}
@@ -104,7 +106,7 @@ func parseRootCA(ctx context.Context, store Store, masterKey []byte) (*x509.Cert
 		return nil, nil, fmt.Errorf("ca: decode private key: %w", err)
 	}
 
-	pkcs1DER, err := DecryptPrivateKey(masterKey, encrypted)
+	pkcs1DER, err := decryptPrivateKey(masterKey, encrypted)
 	if err != nil {
 		return nil, nil, fmt.Errorf("ca: decrypt private key: %w", err)
 	}

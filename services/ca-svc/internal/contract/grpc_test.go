@@ -3,11 +3,13 @@ package contract
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 	"github.com/stretchr/testify/assert"
@@ -30,6 +32,10 @@ func (f *countingStore) CreateContract(context.Context, *ContractRecord) error {
 func (f *countingStore) FindContractByOrderID(context.Context, string) (*ContractRecord, error) {
 	f.calls++
 	return f.contract, nil
+}
+func (f *countingStore) FindContractMetaByOrderID(context.Context, string) (*ContractMeta, error) {
+	f.calls++
+	return metaOf(f.contract), nil
 }
 func (f *countingStore) VoidContract(context.Context, string, time.Time) error {
 	f.calls++
@@ -56,7 +62,7 @@ func (f *countingStore) InsertSignatureTx(context.Context, *sql.Tx, *SignatureRe
 	return nil
 }
 
-// TestMapDomainErr 覆盖计划错误映射表全部 15 个非空组合 + ErrDependency 包装判定。
+// TestMapDomainErr 覆盖计划错误映射表全部 16 个非空组合 + ErrDependency 包装判定。
 func TestMapDomainErr(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -69,6 +75,7 @@ func TestMapDomainErr(t *testing.T) {
 		{"render: content too large → FailedPrecondition", "render", ErrContentTooLarge, codes.FailedPrecondition},
 		{"render: dependency → Unavailable", "render", ErrDependency, codes.Unavailable},
 		{"submit: not found → FailedPrecondition", "submit", ErrContractNotFound, codes.FailedPrecondition},
+		{"submit: cert not found → FailedPrecondition", "submit", ErrCertNotFound, codes.FailedPrecondition},
 		{"submit: voided → FailedPrecondition", "submit", ErrContractVoided, codes.FailedPrecondition},
 		{"submit: hash mismatch → InvalidArgument", "submit", ErrHashMismatch, codes.InvalidArgument},
 		{"submit: cert owner mismatch → PermissionDenied", "submit", ErrCertOwnerMismatch, codes.PermissionDenied},
@@ -83,7 +90,7 @@ func TestMapDomainErr(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := mapDomainErr(tt.method, tt.err)
+			got := mapDomainErr(context.Background(), tt.method, tt.err)
 			require.Error(t, got)
 			assert.Equal(t, tt.want, status.Code(got))
 		})
@@ -91,9 +98,19 @@ func TestMapDomainErr(t *testing.T) {
 
 	t.Run("ErrDependency 包装 → Unavailable（errors.Is 判定）", func(t *testing.T) {
 		wrapped := fmt.Errorf("store: insert contract: %w", ErrDependency)
-		got := mapDomainErr("render", wrapped)
+		got := mapDomainErr(context.Background(), "render", wrapped)
 		require.Error(t, got)
 		assert.Equal(t, codes.Unavailable, status.Code(got))
+	})
+
+	// 未登记错误走兜底 Internal 时必须留 WARN（否则错误原文既不入链也不入日志，运维侧零诊断）。
+	t.Run("兜底分支 → Internal + WARN 留原始错误", func(t *testing.T) {
+		recorded := testutil.ObserverLogger(t)
+		got := mapDomainErr(context.Background(), "render", errors.New("bug: unmapped error"))
+		require.Error(t, got)
+		assert.Equal(t, codes.Internal, status.Code(got))
+		assert.Equal(t, 1, recorded.FilterMessage("mapDomainErr: unmapped contract error").Len(),
+			"兜底分支必须 WARN 留原文")
 	})
 }
 
@@ -124,18 +141,18 @@ func TestContractStatusToProto(t *testing.T) {
 		in   string
 		want ca.ContractStatus
 	}{
-		{"generated", StatusGenerated, ca.ContractStatus_CONTRACT_STATUS_GENERATED},
-		{"signed", StatusSigned, ca.ContractStatus_CONTRACT_STATUS_SIGNED},
-		{"voided", StatusVoided, ca.ContractStatus_CONTRACT_STATUS_VOIDED},
+		{"generated", statusGenerated, ca.ContractStatus_CONTRACT_STATUS_GENERATED},
+		{"signed", statusSigned, ca.ContractStatus_CONTRACT_STATUS_SIGNED},
+		{"voided", statusVoided, ca.ContractStatus_CONTRACT_STATUS_VOIDED},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, contractStatusToProto(tt.in))
+			assert.Equal(t, tt.want, contractStatusToProto(logger.L(), tt.in))
 		})
 	}
 
 	t.Run("未知值 → UNSPECIFIED + WARN", func(t *testing.T) {
-		assert.Equal(t, ca.ContractStatus_CONTRACT_STATUS_UNSPECIFIED, contractStatusToProto("draft"))
+		assert.Equal(t, ca.ContractStatus_CONTRACT_STATUS_UNSPECIFIED, contractStatusToProto(logger.L(), "draft"))
 		assert.Equal(t, 1, recorded.FilterMessage("contractStatusToProto: unknown contract status").Len(),
 			"防御分支必须 WARN 留痕")
 	})
@@ -159,7 +176,7 @@ func TestRenderResponseShape(t *testing.T) {
 		ID:           "contract-shape-1",
 		OrderID:      "order-shape-1",
 		CustomerID:   "cust-shape-1",
-		Status:       StatusGenerated,
+		Status:       statusGenerated,
 		Content:      content,
 		DocumentHash: strings.Repeat("ab", 32),
 	}}

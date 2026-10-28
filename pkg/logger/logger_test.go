@@ -147,20 +147,17 @@ func TestFromContext_NilContext(t *testing.T) {
 	assert.NotEmpty(t, entries) //意味着可以正常写日志
 }
 
-// TestNew_NopFallbackBeforeInit 验证未初始化时 L()/S()/LFromContext 回退为进程级
-// no-op logger：恒非 nil、不 panic、写入为空操作，且 Current() 仍为 nil（不影响 New
-// 的生命周期）；两次回退取到同一实例（sync.OnceValue）。
-func TestNew_NopFallbackBeforeInit(t *testing.T) {
+// TestNew_PanicBeforeInit 验证未初始化时 L()/S()/LFromContext 按 L13 panic：
+// 不设 no-op 回退——静默丢弃业务与审计日志比 fail-fast 更危险；Current() 仍为 nil
+// （不影响 New 的生命周期）；包内旁路告警经 currentLogger() nil 判定自行降级。
+func TestNew_PanicBeforeInit(t *testing.T) {
 	logger.Reset()
 	require.Nil(t, logger.Current(), "Reset 后 Current() 仍应为 nil")
 
-	l := logger.L()
-	require.NotNil(t, l, "未初始化时 L() 应回退为非 nil no-op logger")
-	assert.Same(t, logger.L(), logger.L(), "回退实例应为进程级共享的同一 no-op logger")
-	assert.NotPanics(t, func() { l.Info("dropped-by-nop-fallback") }, "no-op logger 写入不得 panic")
-	assert.NotPanics(t, func() { logger.S().Info("x") }, "S() 亦回退为 no-op，不得 panic")
-	assert.NotPanics(t, func() { logger.LFromContext(context.Background()).Warn("x") },
-		"LFromContext 随 L() 天然安全，未初始化时不得 panic")
+	assert.Panics(t, func() { logger.L() }, "未初始化时 L() 必须按 L13 panic")
+	assert.Panics(t, func() { logger.S() }, "S() 随 L() 同样 panic")
+	assert.Panics(t, func() { logger.LFromContext(context.Background()) },
+		"LFromContext 随 L() 同样 panic")
 }
 
 // TestNew_FileOutput verifies log entries are written as valid JSON to file.
@@ -787,9 +784,9 @@ func TestSetTestLogger_NilPanics(t *testing.T) {
 	logger.Reset()
 	assert.Panics(t, func() { logger.SetTestLogger(nil) },
 		"SetTestLogger(nil) 应 panic")
-	// panic 后全局未被覆盖：Current() 仍 nil，L() 回退为非 nil no-op（不再 panic）。
+	// panic 后全局未被覆盖：Current() 仍 nil，L() 按 L13 panic（不设 no-op 回退）。
 	assert.Nil(t, logger.Current(), "SetTestLogger(nil) panic 后全局应仍为 nil")
-	assert.NotNil(t, logger.L(), "L() 应回退为 no-op，不因未注入而 panic")
+	assert.Panics(t, func() { logger.L() }, "未初始化时 L() 按 L13 panic")
 }
 
 // TestNew_DualFileSeparation 验证业务与审计落到两个独立文件（双 fileWriter 拆分）：
@@ -922,12 +919,11 @@ func TestNew_RepeatedNewSupersedesPrevious(t *testing.T) {
 	logger.L().Info("still-current")
 	_ = logger.L().Sync()
 
-	// 当前实例 cleanup 后解绑全局（Current() 为 nil），L() 回退为 no-op，日志仍已落盘
+	// 当前实例 cleanup 后解绑全局（Current() 为 nil），L() 按 L13 panic（L11/L13）；
+	// 仍持有旧 *zap.Logger 的并发写者由 closedCore 丢弃写入，不重开文件句柄。
 	cleanup2()
 	assert.Nil(t, logger.Current(), "cleanup 后 Current() 应为 nil")
-	assert.NotNil(t, logger.L(), "cleanup 后 L() 应回退为非 nil no-op logger")
-	assert.NotPanics(t, func() { logger.L().Warn("logged-after-shutdown") },
-		"停机（cleanup 置 nil）后直连 logger 的记录点不得再把进程拖崩")
+	assert.Panics(t, func() { logger.L() }, "cleanup 后 L() 按 L13 panic，不设 no-op 回退")
 
 	rows := readJSONLines(t, filepath.Join(dir, "dup-2_log.json"))
 	require.Len(t, rows, 1)

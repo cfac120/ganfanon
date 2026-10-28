@@ -3,20 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-
-	"github.com/go-sql-driver/mysql"
+	"time"
 
 	"github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 )
-
-// isMySQLDuplicate 判断是否为 MySQL 唯一键冲突（1062）。
-func isMySQLDuplicate(err error) bool {
-	var me *mysql.MySQLError
-	return errors.As(err, &me) && me.Number == 1062
-}
 
 // tagQueryer 抽象可执行查询的数据库句柄，*sql.DB 与 *sql.Tx 均实现该接口
 // （GetSupplierTags 与 GetSupplierTagsTx 共用 querySupplierTags 核心）。
@@ -30,7 +22,7 @@ func (s *mysqlStore) GetSupplierTags(ctx context.Context, supplierID string) ([]
 }
 
 // GetSupplierTagsTx 事务内查供应商全部能力标签（U9 upsert/delete 同事务读
-// "变更后全量"供事件 payload 与响应；事务外读会因 REPEATABLE READ 看不到未提交变更）。
+// "变更后全量"供响应；事务外读会因 REPEATABLE READ 看不到未提交变更）。
 func (s *mysqlStore) GetSupplierTagsTx(ctx context.Context, tx *sql.Tx, supplierID string) ([]model.SupplierTag, error) {
 	return querySupplierTags(ctx, tx, supplierID)
 }
@@ -56,61 +48,42 @@ func querySupplierTags(ctx context.Context, q tagQueryer, supplierID string) ([]
 	return tags, nil
 }
 
-// UpsertSupplierTagTx 标签唯一写入入口（无独立 Create）：事务内先按自然键
-// (supplier_id, category) 判定存在性——未命中 INSERT（返回 created=true），
-// 命中 UPDATE quality_standard（返回 created=false，供 service 审计分流 tag_create/tag_update）。
-func (s *mysqlStore) UpsertSupplierTagTx(ctx context.Context, tx *sql.Tx, tag *model.SupplierTag) (bool, error) {
-	if tag == nil {
-		return false, fmt.Errorf("store: UpsertSupplierTagTx: tag is nil")
-	}
-	exists, err := s.tagExists(ctx, tx, tag.SupplierID, tag.Category)
+// UpsertSupplierTagTx 标签唯一写入入口（U9 upsert：同品类重复提交 = 更新）。
+// 自然键 PK (supplier_id, category) 下单条 INSERT ... ON DUPLICATE KEY UPDATE
+// 原子完成（无 check-then-act 竞态）；updated_at 应用侧时刻（GC56 ③）。
+func (s *mysqlStore) UpsertSupplierTagTx(ctx context.Context, tx *sql.Tx, supplierID, category string, qualityStandard int, now time.Time) error {
+	_, err := tx.ExecContext(ctx,
+		"INSERT INTO supplier_tags (supplier_id, category, quality_standard, updated_at) VALUES (?, ?, ?, ?) "+
+			"ON DUPLICATE KEY UPDATE quality_standard = VALUES(quality_standard), updated_at = VALUES(updated_at)",
+		supplierID, category, qualityStandard, now)
 	if err != nil {
-		return false, err
-	}
-	if !exists {
-		// InsertRow 零值跳过：quality_standard=NONE(0) 时列由 DEFAULT 0 兜底（迁移 000002 注释口径）
-		if _, err := db.InsertRow(ctx, tx, "supplier_tags", tag); err != nil {
-			// check-then-act 竞态：并发同自然键写入时 INSERT 撞 uk_supplier_category（1062），
-			// InnoDB 事务未中断，回退 UPDATE 分支，语义等同"已存在"（created=false）
-			if !isMySQLDuplicate(err) {
-				return false, fmt.Errorf("store: upsert supplier tag: insert: %w", err)
-			}
-		} else {
-			return true, nil
-		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE supplier_tags SET quality_standard = ? WHERE supplier_id = ? AND category = ?",
-		tag.QualityStandard, tag.SupplierID, tag.Category); err != nil {
-		return false, fmt.Errorf("store: upsert supplier tag: update: %w", err)
-	}
-	return false, nil
-}
-
-// DeleteSupplierTagTx 按自然键删除（不用 tagID）。
-func (s *mysqlStore) DeleteSupplierTagTx(ctx context.Context, tx *sql.Tx, supplierID, category string) error {
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM supplier_tags WHERE supplier_id = ? AND category = ?",
-		supplierID, category); err != nil {
-		return fmt.Errorf("store: delete supplier tag: %w", err)
+		return fmt.Errorf("store: upsert supplier tag: %w", err)
 	}
 	return nil
 }
 
-// tagExists 事务内查自然键是否存在。
-func (s *mysqlStore) tagExists(ctx context.Context, tx *sql.Tx, supplierID, category string) (bool, error) {
-	rows, err := tx.QueryContext(ctx,
-		"SELECT id FROM supplier_tags WHERE supplier_id = ? AND category = ?",
+// DeleteSupplierTagTx 按自然键删除（U9：category 不存在为幂等空操作），
+// 返回是否实际删除（affected>0）——调用方据此决定是否发事件 / 写审计。
+func (s *mysqlStore) DeleteSupplierTagTx(ctx context.Context, tx *sql.Tx, supplierID, category string) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		"DELETE FROM supplier_tags WHERE supplier_id = ? AND category = ?",
 		supplierID, category)
 	if err != nil {
-		return false, fmt.Errorf("store: upsert supplier tag: exists: %w", err)
+		return false, fmt.Errorf("store: delete supplier tag: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	return rows.Next(), rows.Err()
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: delete supplier tag: rows affected: %w", err)
+	}
+	return affected > 0, nil
 }
 
 // tagsBySuppliers 按页内 supplier_id 集合一次查询标签并聚合为 map（避免逐行 N+1）。
 func (s *mysqlStore) tagsBySuppliers(ctx context.Context, users []*model.User) (map[string][]model.SupplierTag, error) {
+	return s.tagsBySuppliersWith(ctx, s.db, users, "")
+}
+
+func (s *mysqlStore) tagsBySuppliersWith(ctx context.Context, q queryer, users []*model.User, suffix string) (map[string][]model.SupplierTag, error) {
 	result := make(map[string][]model.SupplierTag, len(users))
 	if len(users) == 0 {
 		return result, nil
@@ -123,7 +96,7 @@ func (s *mysqlStore) tagsBySuppliers(ctx context.Context, users []*model.User) (
 	if err != nil {
 		return nil, fmt.Errorf("store: tags by suppliers: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+tagCols+" FROM supplier_tags WHERE "+clause, args...)
+	rows, err := q.QueryContext(ctx, "SELECT "+tagCols+" FROM supplier_tags WHERE "+clause+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: tags by suppliers: %w", err)
 	}

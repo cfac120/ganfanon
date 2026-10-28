@@ -17,6 +17,9 @@ env:
   # ArgoCD CLI 固定版本（勿用 releases/latest —— 同 ci.yml 工具链「勿用 latest，保证可复现」口径）
   ARGOCD_VERSION: v3.5.2
 
+# 本工作流不读仓库、不调用 GitHub API，禁用全部默认令牌权限
+permissions: {}
+
 # 连续 push 时只保留最新一次 sync：ArgoCD sync 幂等，取消进行中的旧 sync 无副作用，
 # 且最终一定同步到最新 commit
 concurrency:
@@ -34,7 +37,9 @@ jobs:
     steps:
       - name: Install ArgoCD CLI
         run: |
-          curl -sSL -o argocd "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          curl -fsSL -o argocd "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          curl -fsSL -o cli_checksums.txt "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/cli_checksums.txt"
+          grep ' argocd-linux-amd64$' cli_checksums.txt | sha256sum -c -
           chmod +x argocd
           sudo mv argocd /usr/local/bin/
 

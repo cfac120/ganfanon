@@ -1,30 +1,28 @@
 package certificate_test
 
 import (
-	"bufio"
 	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/cfac120/ganfanon/pkg/logger"
+	"github.com/cfac120/ganfanon/pkg/testutil"
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 	certpkg "github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -163,12 +161,6 @@ func TestIssueCertificate_DuplicateUserID(t *testing.T) {
 	assert.Contains(t, status.Convert(err).Message(), "insert certificate failed")
 }
 
-func TestIssueCertificate_ProtovalidateRejected(t *testing.T) {
-	// protovalidate 校验发生在 gRPC 拦截器层，handler 不做参数校验。
-	// 单元测试直接调用 handler 绕过了拦截器链，因此此用例应放在集成测试中。
-	t.Skip("proto validation is enforced at the gRPC interceptor level; test at integration level")
-}
-
 func TestIssueCertificate_PKCS1Fallback(t *testing.T) {
 	// PKCS#1 格式（RSA PUBLIC KEY）是旧格式，应能 fallback 解析并记录 WARN。
 	svc, rootCA := initSvc(t)
@@ -198,7 +190,7 @@ func TestIssueCertificate_PKCS1Fallback(t *testing.T) {
 func TestIssueCertificate_WeakRSAKey(t *testing.T) {
 	svc, _ := initSvc(t)
 
-	private, err := rsa.GenerateKey(rand.Reader, 1024) // 低于 MinRSAKeyBits(2048)
+	private, err := rsa.GenerateKey(rand.Reader, 1024) // 低于 minRSAKeyBits(2048)
 	require.NoError(t, err)
 	publicDER, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
@@ -246,12 +238,12 @@ func TestRevokeCertificate_Success(t *testing.T) {
 	assert.Equal(t, ca.CertificateStatus_CERTIFICATE_STATUS_REVOKED, revokeRes.Status)
 
 	// 验证 MySQL status 已更新
-	stored, ok := store.certRecords[issueRes.CertId]
+	stored, ok := store.record(issueRes.CertId)
 	require.True(t, ok, "cert record should exist in store")
 	assert.Equal(t, "revoked", stored.Status)
 
-	// 验证 UpdateStatus 被调用
-	assert.Equal(t, "revoked", store.updatedStatuses[issueRes.CertId])
+	// 验证 Revoke 被调用
+	assert.Equal(t, "revoked", store.statusUpdates()[issueRes.CertId])
 
 	// 验证 Redis CRL Set 已写入
 	serial := stored.SerialNumber
@@ -302,25 +294,148 @@ func TestRevokeCertificate_AlreadyRevoked(t *testing.T) {
 	assert.True(t, res2.Success)
 	assert.Equal(t, ca.CertificateStatus_CERTIFICATE_STATUS_REVOKED, res2.Status)
 
-	// 验证 UpdateStatus 只被调用了一次（幂等：第二次不写 DB）
-	assert.Len(t, store.updatedStatuses, 1)
+	// 验证 Revoke 只被调用了一次（幂等：第二次不写 DB）
+	assert.Len(t, store.statusUpdates(), 1)
+}
+
+// =============================================================================
+// CA10: GetCertificate 测试（单证查询原语）
+// =============================================================================
+
+func TestGetCertificate_Active(t *testing.T) {
+	svc, store, _, _ := initSvcWithStore(t)
+	ctx := context.Background()
+
+	issueRes, err := svc.IssueCertificate(ctx, &ca.IssueCertificateRequest{
+		UserId:       "user-get-1",
+		Email:        "get1@example.com",
+		PublicKeyPem: validPublicKeyPEM(t),
+	})
+	require.NoError(t, err)
+
+	res, err := svc.GetCertificate(ctx, &ca.GetCertificateRequest{CertId: issueRes.CertId})
+	require.NoError(t, err)
+
+	// CA10 出参六字段：未吊销 → revoked_at / reason 不返回（proto 零值）
+	assert.Equal(t, issueRes.CertId, res.CertId)
+	assert.Equal(t, ca.CertificateStatus_CERTIFICATE_STATUS_ACTIVE, res.Status)
+	stored, ok := store.record(issueRes.CertId)
+	require.True(t, ok)
+	assert.Equal(t, stored.SerialNumber, res.SerialNumber)
+	require.NotNil(t, res.IssuedAt)
+	assert.WithinDuration(t, stored.IssuedAt, res.IssuedAt.AsTime(), time.Second)
+	assert.Nil(t, res.RevokedAt)
+	assert.Empty(t, res.Reason)
+}
+
+func TestGetCertificate_Revoked(t *testing.T) {
+	svc, _, _, _ := initSvcWithStore(t)
+	ctx := context.Background()
+
+	issueRes, err := svc.IssueCertificate(ctx, &ca.IssueCertificateRequest{
+		UserId:       "user-get-2",
+		Email:        "get2@example.com",
+		PublicKeyPem: validPublicKeyPEM(t),
+	})
+	require.NoError(t, err)
+
+	_, err = svc.RevokeCertificate(ctx, &ca.RevokeCertificateRequest{CertId: issueRes.CertId, Reason: "superseded"})
+	require.NoError(t, err)
+
+	res, err := svc.GetCertificate(ctx, &ca.GetCertificateRequest{CertId: issueRes.CertId})
+	require.NoError(t, err)
+
+	assert.Equal(t, ca.CertificateStatus_CERTIFICATE_STATUS_REVOKED, res.Status)
+	require.NotNil(t, res.RevokedAt)
+	assert.WithinDuration(t, time.Now(), res.RevokedAt.AsTime(), time.Minute)
+	assert.Equal(t, "superseded", res.Reason)
+}
+
+func TestGetCertificate_NotFound(t *testing.T) {
+	svc, _, _, _ := initSvcWithStore(t)
+
+	_, err := svc.GetCertificate(context.Background(), &ca.GetCertificateRequest{CertId: "CERT-nonexistent"})
+	require.Error(t, err)
+	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
+func TestGetCertificate_DBError(t *testing.T) {
+	// MySQL 不可用 → Unavailable（fail-closed，CA5 同口径；findCertRecord 复用）
+	masterKey := validMasterKey(t)
+	persisted := generateRootCARecord(t, masterKey)
+	store := &mockStore{rootCA: persisted, findByCertIDErr: fmt.Errorf("mysql down")}
+
+	ctx := context.Background()
+	cert, private, err := certpkg.InitCA(ctx, store, masterKey)
+	require.NoError(t, err)
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	svc := certpkg.NewService(store, certpkg.NewRedisCache(rdb), cert, private)
+
+	_, err = svc.GetCertificate(ctx, &ca.GetCertificateRequest{CertId: "CERT-any"})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// =============================================================================
+// CA3 ② / CA5：Redis 故障降级（GC32 必测场景「CRL 四段判定」服务级覆盖）
+// =============================================================================
+
+// TestVerifySignature_RedisDown_FallbackToMySQL Redis 不可用 → WARN +
+// ca_crl_fallback_total 递增（计数部分见 metrics_internal_test.go，计数器已不导出）后
+// 继续第 ③ 段：MySQL status=active + 合法签名 → 降级放行（CRL 模型里唯一允许的降级分支）。
+func TestVerifySignature_RedisDown_FallbackToMySQL(t *testing.T) {
+	masterKey := validMasterKey(t)
+	persisted := generateRootCARecord(t, masterKey)
+	store := &mockStore{rootCA: persisted}
+
+	ctx := context.Background()
+	cert, private, err := certpkg.InitCA(ctx, store, masterKey)
+	require.NoError(t, err)
+
+	mr := miniredis.RunT(t)
+	mr.SetError("redis unavailable")
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	svc := certpkg.NewService(store, certpkg.NewRedisCache(rdb), cert, private)
+
+	pubPEM, privKey := validKeyPair(t)
+	issueRes, err := svc.IssueCertificate(ctx, &ca.IssueCertificateRequest{
+		UserId:       "user-crl-down",
+		Email:        "crldown@example.com",
+		PublicKeyPem: pubPEM,
+	})
+	require.NoError(t, err)
+
+	docHash := sha256.Sum256([]byte("doc-crl-down"))
+
+	res, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
+		CertId:       issueRes.CertId,
+		DocumentHash: docHash[:],
+		Signature:    signSHA256(t, privKey, docHash[:]),
+	})
+	require.NoError(t, err)
+
+	// Redis 故障绝不拒绝合法验签（降级放行，CA5 允许的唯一降级分支）
+	assert.True(t, res.Valid)
 }
 
 // =============================================================================
 // 辅助函数
 // =============================================================================
 
-// initSvc 创建完整的 *certificate.Service 测试环境。
-// 包含 mock Store（预持久化根 CA）、miniredis Cache、以及通过 InitCA 加载的根证书/私钥。
+// initSvc 创建完整的 *certificate.Service 测试环境（只要根证书，不对外暴露 store/redis）。
 func initSvc(t *testing.T) (*certpkg.Service, *x509.Certificate) {
-	svc, store, rdb, rootCA := initSvcWithStore(t)
-	_ = store
-	_ = rdb
+	svc, _, _, rootCA := initSvcWithStore(t)
 	return svc, rootCA
 }
 
 // initSvcWithStore 创建 Service 并返回 mockStore、*redis.Client 和根证书，
-// 供 RevokeCertificate 测试验证 DB/Redis 状态。
+// 供 RevokeCertificate / GetCertificate 测试验证 DB 与 Redis 状态。
 func initSvcWithStore(t *testing.T) (*certpkg.Service, *mockStore, *redis.Client, *x509.Certificate) {
 	t.Helper()
 
@@ -467,8 +582,12 @@ func TestVerifySignature_RevokedInMySQL(t *testing.T) {
 	assert.False(t, verifyRes.Valid)
 	assert.Equal(t, "certificate revoked", verifyRes.Reason)
 
-	// 验证 MySQL status 确实是 revoked
-	_ = store
+	// 验证 MySQL status 确实是 revoked（本用例走的是第 ③ 段 MySQL 兜底，
+	// 不确认这一列就等于只测了 mock 的默认行为）
+	stored, ok := store.record(issueRes.CertId)
+	require.True(t, ok, "cert record should exist in store")
+	assert.Equal(t, "revoked", stored.Status)
+	require.NotNil(t, stored.RevokedAt, "revoked_at 列必须已写入（CA9 as-of 的时间基准）")
 }
 
 func TestVerifySignature_RevokedInRedisCRL(t *testing.T) {
@@ -487,7 +606,7 @@ func TestVerifySignature_RevokedInRedisCRL(t *testing.T) {
 
 	// Step 2: 仅写 Redis CRL，不更新 MySQL status
 	// 模拟 Redis CRL 中有记录但 MySQL status 仍为 active 的场景
-	stored, ok := store.certRecords[issueRes.CertId]
+	stored, ok := store.record(issueRes.CertId)
 	require.True(t, ok, "cert record should exist")
 	cache := certpkg.NewRedisCache(cacheRdb)
 	err = cache.AddRevoked(ctx, stored.SerialNumber)
@@ -583,11 +702,10 @@ func TestVerifySignature_WrongSignerKey(t *testing.T) {
 }
 
 func TestVerifySignature_DBError(t *testing.T) {
-	svc, store, rdb := initServiceWithStoreForDBError(t)
-	_ = rdb
+	svc, store := initServiceWithStoreForDBError(t)
 	ctx := context.Background()
 
-	store.findByCertIDErr = fmt.Errorf("mysql connection refused")
+	store.setFindByErr(fmt.Errorf("mysql connection refused"))
 
 	req := &ca.VerifySignatureRequest{
 		CertId:       "CERT-any",
@@ -608,8 +726,8 @@ func TestVerifySignature_CorruptedPublicKeyPEM(t *testing.T) {
 
 	store := &mockStore{
 		rootCA: persisted,
-		// 预置一条 certificate_pem 损坏的证书记录
-		// fail-closed：解析失败在有效期检查阶段即拒绝，不会静默放行到验签环节
+		// 预置一条 PublicKeyPEM 损坏的证书记录（有效期列正常——实时路径不再解析 PEM，
+		// 记录损坏在 verifyWithStoredKey 的公钥解析段 fail-closed 拒绝，不会静默放行）
 		certRecords: map[string]*certpkg.CertRecord{
 			"CERT-corrupt": {
 				CertID:         "CERT-corrupt",
@@ -620,6 +738,8 @@ func TestVerifySignature_CorruptedPublicKeyPEM(t *testing.T) {
 				SerialNumber:   "123456",
 				Status:         "active",
 				IssuedAt:       time.Now(),
+				NotBefore:      time.Now().Add(-5 * time.Minute),
+				NotAfter:       time.Now().Add(365 * 24 * time.Hour),
 				CreatedAt:      time.Now(),
 			},
 		},
@@ -645,14 +765,15 @@ func TestVerifySignature_CorruptedPublicKeyPEM(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.False(t, res.Valid)
-	assert.Equal(t, "invalid certificate record", res.Reason)
+	assert.Equal(t, "invalid public key in certificate record", res.Reason)
 }
 
 func TestVerifySignature_ExpiredCertificate(t *testing.T) {
 	svc, store, _, _ := initSvcWithStore(t)
 	ctx := context.Background()
 
-	// Step 1: 签发证书后，替换 CertificatePEM 为已过期证书
+	// Step 1: 签发证书后，将有效期列改为已过期窗口
+	//（CA7：not_before / not_after 列为 CA3 ④ 唯一判据——PEM 不参与实时判定）
 	pubPEM, privKey := validKeyPair(t)
 	issueReq := &ca.IssueCertificateRequest{
 		UserId:       "user-expired",
@@ -662,9 +783,10 @@ func TestVerifySignature_ExpiredCertificate(t *testing.T) {
 	issueRes, err := svc.IssueCertificate(ctx, issueReq)
 	require.NoError(t, err)
 
-	stored, ok := store.certRecords[issueRes.CertId]
+	stored, ok := store.record(issueRes.CertId)
 	require.True(t, ok)
-	stored.CertificatePEM = generateExpiredCertForTest(t)
+	stored.NotBefore = time.Now().Add(-2 * time.Hour)
+	stored.NotAfter = time.Now().Add(-1 * time.Hour)
 
 	// Step 2: 验签 → 过期检查优先于签名验证，应返回 expired
 	document := []byte("test-data")
@@ -683,32 +805,86 @@ func TestVerifySignature_ExpiredCertificate(t *testing.T) {
 	assert.Equal(t, "certificate expired", verifyRes.Reason)
 }
 
-// generateExpiredCertForTest 生成一张 NotAfter 为 1 小时前的自签证书。
-// 仅用于测试过期证书场景；证书内容本身无需与测试密钥配对。
-func generateExpiredCertForTest(t *testing.T) string {
-	t.Helper()
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+// TestVerifySignature_NotYetValid 有效期列判定的另一分支：not_before 晚于当前时刻
+// → reason "certificate not yet valid"（实时路径此前仅经 PEM 解析覆盖本分支）。
+func TestVerifySignature_NotYetValid(t *testing.T) {
+	svc, store, _, _ := initSvcWithStore(t)
+	ctx := context.Background()
+
+	pubPEM, privKey := validKeyPair(t)
+	issueRes, err := svc.IssueCertificate(ctx, &ca.IssueCertificateRequest{
+		UserId:       "user-future",
+		Email:        "future@example.com",
+		PublicKeyPem: pubPEM,
+	})
 	require.NoError(t, err)
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+
+	stored, ok := store.record(issueRes.CertId)
+	require.True(t, ok)
+	stored.NotBefore = time.Now().Add(1 * time.Hour)
+	stored.NotAfter = time.Now().Add(2 * time.Hour)
+
+	docHash := sha256.Sum256([]byte("test-data-future"))
+	verifyRes, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
+		CertId:       issueRes.CertId,
+		DocumentHash: docHash[:],
+		Signature:    signSHA256(t, privKey, docHash[:]),
+	})
 	require.NoError(t, err)
-	now := time.Now()
-	template := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "expired-test"},
-		NotBefore:             now.Add(-2 * time.Hour),
-		NotAfter:              now.Add(-1 * time.Hour),
-		IsCA:                  false,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
+
+	assert.False(t, verifyRes.Valid)
+	assert.Equal(t, "certificate not yet valid", verifyRes.Reason)
+}
+
+// TestVerifySignature_ValidityNotRecorded_Realtime 实时路径的列缺失防御
+// （CA7 建表即 NOT NULL、正常不可达的损坏行）：按记录损坏拒绝（reason "invalid certificate record"），
+// 不得按零值日期判「尚未生效 / 已过期」（CA9 取向；FailedPrecondition 兜底仅限显式 verify_at）。
+func TestVerifySignature_ValidityNotRecorded_Realtime(t *testing.T) {
+	masterKey := validMasterKey(t)
+	persisted := generateRootCARecord(t, masterKey)
+	store := &mockStore{
+		rootCA: persisted,
+		// 有效期两列零值、公钥合法：期望在有效期段按 invalid_certificate 拒绝
+		certRecords: map[string]*certpkg.CertRecord{
+			"CERT-unrecorded": {
+				CertID:         "CERT-unrecorded",
+				UserID:         "user-unrecorded",
+				Email:          "unrecorded@example.com",
+				PublicKeyPEM:   validPublicKeyPEM(t),
+				CertificatePEM: "unused-in-realtime-path",
+				SerialNumber:   "123457",
+				Status:         "active",
+				IssuedAt:       time.Now(),
+				CreatedAt:      time.Now(),
+			},
+		},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &priv.PublicKey, priv)
+
+	ctx := context.Background()
+	cert, private, err := certpkg.InitCA(ctx, store, masterKey)
 	require.NoError(t, err)
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	svc := certpkg.NewService(store, certpkg.NewRedisCache(rdb), cert, private)
+
+	docHash := sha256.Sum256([]byte("doc-unrecorded"))
+	res, err := svc.VerifySignature(ctx, &ca.VerifySignatureRequest{
+		CertId:       "CERT-unrecorded",
+		DocumentHash: docHash[:],
+		Signature:    []byte("any-signature"),
+	})
+	require.NoError(t, err)
+
+	assert.False(t, res.Valid)
+	assert.Equal(t, "invalid certificate record", res.Reason)
 }
 
 // initServiceWithStoreForDBError 创建可注入 FindByCertID 错误的 Service。
-// 与 initSvcWithStore 类似，但额外返回 mockStore 指针供测试注入错误。
-func initServiceWithStoreForDBError(t *testing.T) (*certpkg.Service, *mockStore, *redis.Client) {
+// 只返回 Service 与 mockStore（redis 客户端由本函数内部持有并随测试关闭）。
+func initServiceWithStoreForDBError(t *testing.T) (*certpkg.Service, *mockStore) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -728,87 +904,66 @@ func initServiceWithStoreForDBError(t *testing.T) (*certpkg.Service, *mockStore,
 	t.Cleanup(func() { _ = rdb.Close() })
 	cache := certpkg.NewRedisCache(rdb)
 
-	return certpkg.NewService(store, cache, cert, private), store, rdb
+	return certpkg.NewService(store, cache, cert, private), store
 }
 
 // =============================================================================
 // CA6: 审计日志测试
 // =============================================================================
 
-// initAuditLogger 初始化写入临时目录的 logger，返回 cleanup 函数和日志目录路径。
-func initAuditLogger(t *testing.T, serviceName string) (cleanup func(), logDir string) {
-	t.Helper()
-	logger.Reset()
-	dir := t.TempDir()
-	_ = os.Setenv("LOG_DIR", dir)
-	_ = os.Setenv("LOG_MODE", "development")
-	_ = os.Setenv("SERVICE_NAME", serviceName)
-	t.Cleanup(func() {
-		_ = os.Unsetenv("LOG_DIR")
-		_ = os.Unsetenv("LOG_MODE")
-		_ = os.Unsetenv("SERVICE_NAME")
-	})
-	c, _ := logger.NewFromEnv()
-	return c, dir
+// initAuditLogger 已废除：审计断言改走 pkg/testutil.ObserverLogger（内存收集 + 自动恢复全局 logger）。
+// 旧写法是「t.TempDir + 重设 env + 重写日志文件」，代价有二：
+//   - 依赖 lumberjack 落盘时机，得逐处手工 `_ = logger.L().Sync()`——典型 flaky 源；
+//   - logger.New 的 cleanup 会把全局置 nil 而不恢复 TestMain 的实例，本包后续测试静默丢日志。
+
+type auditLine struct {
+	level    string
+	msg      string
+	userID   string
+	action   string
+	resource string
+	result   string
 }
 
-// auditEntry 是解析出的审计日志记录。
-type auditEntry struct {
-	Level    string `json:"level"`
-	Msg      string `json:"msg"`
-	Service  string `json:"service"`
-	UserID   string `json:"user_id"`
-	Action   string `json:"action"`
-	Resource string `json:"resource"`
-	Result   string `json:"result"`
-}
-
-// readAuditEntries 从日志目录读取所有审计日志（msg=="audit" 或 "audit_failure"）。
-func readAuditEntries(t *testing.T, logDir string) []auditEntry {
-	t.Helper()
-	entries, err := os.ReadDir(logDir)
-	require.NoError(t, err)
-
-	var audits []auditEntry
-	for _, entry := range entries {
-		f, err := os.Open(filepath.Join(logDir, entry.Name()))
-		require.NoError(t, err)
-
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			var raw map[string]any
-			require.NoError(t, json.Unmarshal(scanner.Bytes(), &raw))
-
-			msg, _ := raw["msg"].(string)
-			if msg != "audit" && msg != "audit_failure" {
-				continue
+// collectAudits 从 observer 收集审计行（Info 级 audit + WARN 级 audit_failure），
+// 与合同模块 service_test.go 的 collectAudits 同款式。
+func collectAudits(recorded *observer.ObservedLogs) []auditLine {
+	var out []auditLine
+	for _, e := range append(recorded.FilterMessage("audit").All(), recorded.FilterMessage("audit_failure").All()...) {
+		a := auditLine{level: e.Level.String(), msg: e.Message}
+		for _, f := range e.Context {
+			switch f.Key {
+			case "user_id":
+				a.userID = f.String
+			case "action":
+				a.action = f.String
+			case "resource":
+				a.resource = f.String
+			case "result":
+				a.result = f.String
 			}
-
-			var ae auditEntry
-			b, _ := json.Marshal(raw)
-			require.NoError(t, json.Unmarshal(b, &ae))
-			ae.Msg = msg
-			audits = append(audits, ae)
 		}
-		require.NoError(t, scanner.Err())
-		_ = f.Close()
+		out = append(out, a)
 	}
-	return audits
+	return out
 }
 
-// findAudit 在审计日志列表中查找匹配项。
-func findAudit(audits []auditEntry, action, result string) *auditEntry {
-	for i := range audits {
-		if audits[i].Action == action && audits[i].Result == result {
-			return &audits[i]
+// findAudit 取恰好一条匹配 action+result 的审计行；多条即失败（重复落审计本身是缺陷）。
+func findAudit(t *testing.T, recorded *observer.ObservedLogs, action, result string) auditLine {
+	t.Helper()
+
+	var found []auditLine
+	for _, a := range collectAudits(recorded) {
+		if a.action == action && a.result == result {
+			found = append(found, a)
 		}
 	}
-	return nil
+	require.Lenf(t, found, 1, "expected exactly one audit %s/%s, got %d", action, result, len(found))
+	return found[0]
 }
 
 func TestAudit_IssueCertificate_Success(t *testing.T) {
-	cleanup, logDir := initAuditLogger(t, "ca-audit-issue")
-	defer cleanup()
+	recorded := testutil.ObserverLogger(t)
 
 	svc, _ := initSvc(t)
 	ctx := context.Background()
@@ -821,24 +976,20 @@ func TestAudit_IssueCertificate_Success(t *testing.T) {
 	}
 	res, err := svc.IssueCertificate(ctx, req)
 	require.NoError(t, err)
-	_ = logger.L().Sync()
 
-	audits := readAuditEntries(t, logDir)
-	entry := findAudit(audits, "issue_cert", "success")
-	require.NotNil(t, entry, "should have audit log for issue_cert success")
-
-	assert.Equal(t, "info", entry.Level)
-	assert.Equal(t, "audit", entry.Msg)
-	assert.Equal(t, "ca-audit-issue", entry.Service)
-	assert.Equal(t, "user-audit-001", entry.UserID)
-	assert.Equal(t, "issue_cert", entry.Action)
-	assert.Equal(t, "cert:"+res.CertId, entry.Resource)
-	assert.Equal(t, "success", entry.Result)
+	// service 字段由 logger 实例本身携带（pkg/logger 已测），observer 注入的 core 不带，
+	// 本处只断言审计四元组 + level/msg。
+	a := findAudit(t, recorded, "issue_cert", "success")
+	assert.Equal(t, "info", a.level)
+	assert.Equal(t, "audit", a.msg)
+	assert.Equal(t, "user-audit-001", a.userID)
+	assert.Equal(t, "issue_cert", a.action)
+	assert.Equal(t, "cert:"+res.CertId, a.resource)
+	assert.Equal(t, "success", a.result)
 }
 
 func TestAudit_IssueCertificate_Failure(t *testing.T) {
-	cleanup, logDir := initAuditLogger(t, "ca-audit-issue-fail")
-	defer cleanup()
+	recorded := testutil.ObserverLogger(t)
 
 	masterKey := validMasterKey(t)
 	persisted := generateRootCARecord(t, masterKey)
@@ -866,27 +1017,22 @@ func TestAudit_IssueCertificate_Failure(t *testing.T) {
 	}
 	_, err = svc.IssueCertificate(ctx, req)
 	require.Error(t, err)
-	_ = logger.L().Sync()
 
-	audits := readAuditEntries(t, logDir)
-	entry := findAudit(audits, "issue_cert", "failed")
-	require.NotNil(t, entry, "should have audit log for issue_cert failed")
-
-	assert.Equal(t, "warn", entry.Level)
-	assert.Equal(t, "audit_failure", entry.Msg)
-	assert.Equal(t, "user-fail-001", entry.UserID)
-	assert.Equal(t, "issue_cert", entry.Action)
-	assert.Equal(t, "failed", entry.Result)
+	a := findAudit(t, recorded, "issue_cert", "failed")
+	assert.Equal(t, "warn", a.level)
+	assert.Equal(t, "audit_failure", a.msg)
+	assert.Equal(t, "user-fail-001", a.userID)
+	assert.Equal(t, "issue_cert", a.action)
+	assert.Equal(t, "failed", a.result)
 }
 
 func TestAudit_VerifySignature_Results(t *testing.T) {
-	cleanup, logDir := initAuditLogger(t, "ca-audit-verify")
-	defer cleanup()
+	recorded := testutil.ObserverLogger(t)
 
 	svc, _, _, _ := initSvcWithStore(t)
 	ctx := context.Background()
 
-	// 场景 1：签发证书 + 正确验签 → result=valid
+	// 场景 1：签发证书 + 正确验签 → result=success
 	pubPEM, privKey := validKeyPair(t)
 	issueReq := &ca.IssueCertificateRequest{
 		UserId:       "user-verify-audit",
@@ -926,25 +1072,20 @@ func TestAudit_VerifySignature_Results(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_ = logger.L().Sync()
-	audits := readAuditEntries(t, logDir)
+	validEntry := findAudit(t, recorded, "verify_cert", "success")
+	assert.Equal(t, "user-verify-audit", validEntry.userID)
 
-	validEntry := findAudit(audits, "verify_cert", "success")
-	require.NotNil(t, validEntry, "should have audit for verify_cert success")
-	assert.Equal(t, "user-verify-audit", validEntry.UserID)
+	// 场景 2 与「记录已吊销」类拒绝同取 rejected；本用例只造了记录不存在一条 rejected，
+	// findAudit 恰好一条的断言因此同时反证了「不存在分支付不重复落审计」。
+	notFoundEntry := findAudit(t, recorded, "verify_cert", "rejected")
+	assert.Equal(t, "-", notFoundEntry.userID, "无属主可取时记 `-`（L26 第三情形）")
 
-	notFoundEntry := findAudit(audits, "verify_cert", "rejected")
-	require.NotNil(t, notFoundEntry, "should have audit for verify_cert rejected")
-	assert.Equal(t, "-", notFoundEntry.UserID)
-
-	invalidEntry := findAudit(audits, "verify_cert", "signature_invalid")
-	require.NotNil(t, invalidEntry, "should have audit for verify_cert signature_invalid")
-	assert.Equal(t, "user-verify-audit", invalidEntry.UserID)
+	invalidEntry := findAudit(t, recorded, "verify_cert", "signature_invalid")
+	assert.Equal(t, "user-verify-audit", invalidEntry.userID)
 }
 
 func TestAudit_RevokeCertificate_Success(t *testing.T) {
-	cleanup, logDir := initAuditLogger(t, "ca-audit-revoke")
-	defer cleanup()
+	recorded := testutil.ObserverLogger(t)
 
 	svc, _, _, _ := initSvcWithStore(t)
 	ctx := context.Background()
@@ -966,24 +1107,17 @@ func TestAudit_RevokeCertificate_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_ = logger.L().Sync()
-	audits := readAuditEntries(t, logDir)
-
-	entry := findAudit(audits, "revoke_cert", "revoked")
-	require.NotNil(t, entry, "should have audit log for revoke_cert revoked")
-
-	assert.Equal(t, "info", entry.Level)
-	assert.Equal(t, "audit", entry.Msg)
-	assert.Equal(t, "ca-audit-revoke", entry.Service)
-	assert.Equal(t, "-", entry.UserID)
-	assert.Equal(t, "revoke_cert", entry.Action)
-	assert.Equal(t, "cert:"+issueRes.CertId, entry.Resource)
-	assert.Equal(t, "revoked", entry.Result)
+	a := findAudit(t, recorded, "revoke_cert", "revoked")
+	assert.Equal(t, "info", a.level)
+	assert.Equal(t, "audit", a.msg)
+	assert.Equal(t, "-", a.userID)
+	assert.Equal(t, "revoke_cert", a.action)
+	assert.Equal(t, "cert:"+issueRes.CertId, a.resource)
+	assert.Equal(t, "revoked", a.result)
 }
 
 func TestAudit_RevokeCertificate_NotFound(t *testing.T) {
-	cleanup, logDir := initAuditLogger(t, "ca-audit-revoke-nf")
-	defer cleanup()
+	recorded := testutil.ObserverLogger(t)
 
 	svc, _, _, _ := initSvcWithStore(t)
 	ctx := context.Background()
@@ -993,15 +1127,11 @@ func TestAudit_RevokeCertificate_NotFound(t *testing.T) {
 		Reason: "test",
 	})
 	require.Error(t, err)
-	_ = logger.L().Sync()
 
-	audits := readAuditEntries(t, logDir)
-	entry := findAudit(audits, "revoke_cert", "rejected")
-	require.NotNil(t, entry, "should have audit log for revoke_cert rejected")
-
-	assert.Equal(t, "warn", entry.Level)
-	assert.Equal(t, "audit_failure", entry.Msg)
-	assert.Equal(t, "revoke_cert", entry.Action)
-	assert.Equal(t, "cert:CERT-ghost", entry.Resource)
-	assert.Equal(t, "rejected", entry.Result)
+	a := findAudit(t, recorded, "revoke_cert", "rejected")
+	assert.Equal(t, "warn", a.level)
+	assert.Equal(t, "audit_failure", a.msg)
+	assert.Equal(t, "revoke_cert", a.action)
+	assert.Equal(t, "cert:CERT-ghost", a.resource)
+	assert.Equal(t, "rejected", a.result)
 }

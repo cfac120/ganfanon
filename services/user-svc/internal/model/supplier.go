@@ -65,15 +65,11 @@ func QualityStandardName(v int) string {
 	}
 }
 
-// SupplierTag 对应 supplier_tags 表。
-// 自然键 (supplier_id, category)：每供应商每品类一行，upsert 语义（U9）。
-// Category 为 L1 材质 code（ValidCategory 白名单）。
-// SupplierTag 供应商能力标签。json tag 即 REST 响应契约（U9 标签端点）。
+// SupplierTag 对应 supplier_tags 表（U1/U9 权威列清单：4 列、PK (supplier_id, category) 自然键）。
+// json tag 即 REST 响应契约（U9：tags[] 元素结构 = {category, quality_standard}）。
 type SupplierTag struct {
-	ID              string    `db:"id" json:"id"`
-	SupplierID      string    `db:"supplier_id" json:"supplier_id"`
+	SupplierID      string    `db:"supplier_id" json:"-"`
 	Category        string    `db:"category" json:"category"`
 	QualityStandard int       `db:"quality_standard" json:"quality_standard"`
-	CreatedAt       time.Time `db:"created_at" json:"created_at"`
-	UpdatedAt       time.Time `db:"updated_at" json:"updated_at"`
+	UpdatedAt       time.Time `db:"updated_at" json:"-"`
 }

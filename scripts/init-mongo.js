@@ -1,7 +1,7 @@
 // init-mongo.js — MongoDB 容器首次启动初始化（notify_db 用户 / 集合 / 索引）
 //
-// ⚠️ 单一事实源（INF4）：helm 内嵌副本 helm/ceramic-trade/templates/infra-initdb-configmaps.yaml
-//    的 init-mongo.js 块由本文件生成，改动须两侧同步（与迁移 SQL 同理）。
+// ⚠️ 单一事实源（INF4）：scripts/init-mongo.js 为权威源；services/notify-svc/migrations/init-mongo.js（ST1）
+//    与 helm 内嵌副本 infra-initdb-configmaps.yaml 的 init-mongo.js 块均须同步。
 // 口径来源（requirements/4.8-notify-svc.md）：
 //   N16 — 三套集合（**集合名以 N16 为唯一源**）：messages / conversations / notifications
 //   N17 — 索引清单（含 N32 的 inbox 幂等唯一索引）
@@ -11,8 +11,9 @@
 // 已废弃集合（本脚本不再创建，亦不做 drop 以免误删历史数据）：
 //   chat_messages → messages ／ inbox_messages → notifications ／ message_archive（N16 无此集合）
 //   ws_sessions（N16 明确 WebSocket 会话追踪用 Redis，非 MongoDB）
-// 说明：集合由 createIndex 隐式创建，故本脚本可重复执行；消费死信集合
-//   （MongoDB 等效 consumer_dead_letter，N16 / N37 / OR20 ④）由首次写入惰性创建。
+// 说明：集合由 createIndex 隐式创建，故本脚本可重复执行；账号已存在时不重建。
+//   迁移 Job 以应用账号执行时设 MONGO_SKIP_USER_INIT=1，只建索引。
+//   消费死信集合（MongoDB 等效 consumer_dead_letter，N16 / N37 / OR20 ④）由首次写入惰性创建。
 
 // 应用账号与库名经容器 env 注入（compose 的 MONGO_USER / MONGO_PASSWORD / MONGO_DATABASE、
 // helm StatefulSet 的同名 env），与根 .env / values 单一来源联动；缺省回退 dev 值
@@ -23,11 +24,16 @@ const APP_PASSWORD = process.env.MONGO_PASSWORD || "notify-dev";
 db = db.getSiblingDB(APP_DB);
 
 // === 1. 应用账号（GC41：MongoDB 用应用账号、禁 root 远程） ===
-db.createUser({
-  user: APP_USER,
-  pwd: APP_PASSWORD,
-  roles: [{ role: "readWrite", db: APP_DB }],
-});
+if (process.env.MONGO_SKIP_USER_INIT !== "1") {
+  const existingUser = db.getUser(APP_USER);
+  if (!existingUser) {
+    db.createUser({
+      user: APP_USER,
+      pwd: APP_PASSWORD,
+      roles: [{ role: "readWrite", db: APP_DB }],
+    });
+  }
+}
 
 // === 2. messages — 聊天记录（N16 / N26；会话维度 conversation_id + seq） ===
 db.messages.createIndex({ conversation_id: 1, seq: 1 });                                 // N17：按会话取增量（WS 补投 N24）

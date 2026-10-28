@@ -40,6 +40,22 @@ func HealthHandler() gin.HandlerFunc {
 	}
 }
 
+// warnFromContext 是 checker panic WARN 的取源（H4：可替换的包级变量，默认
+// logger.LFromContext；测试可注入 observer core 或自定义取源做断言）。
+var warnFromContext = logger.LFromContext
+
+// warnCheckerPanic 记录 checker panic 的 WARN。调用点位于外层 recover 的 deferred
+// 函数内：若 WARN 取源自身 panic（如 logger 未初始化时 LFromContext 按 L13 panic），
+// 该 panic 会从 deferred 函数逃逸并终止轮询协程，故 H4 要求由本内层 recover 兜住——
+// 外层仍返回原 checker panic 对应的检查失败，WARN 失败只丢留痕不扩故障面。
+func warnCheckerPanic(ctx context.Context, name string, r any) {
+	defer func() { _ = recover() }()
+	warnFromContext(ctx).Warn("health: checker panicked",
+		zap.String("dependency", name),
+		zap.String("panic", fmt.Sprint(r)),
+	)
+}
+
 // checkWithRecover 执行单个 checker，返回依赖名与错误（错误文案已含依赖名）。
 // checker 运行在 WaitGroup / 后台轮询协程内，panic 若不收敛会直接终止整个进程
 // （gin.Recovery 只覆盖请求协程）；这里统一把 panic 收敛为检查失败，并记一条 WARN——
@@ -49,17 +65,14 @@ func HealthHandler() gin.HandlerFunc {
 // `checker == nil` 时的 nil 指针 panic）均在此收敛，无需上层预先判 nil；nil checker
 // 同 panic 一律归为「依赖检查失败」，readiness 置 NOT_SERVING。
 //
-// WARN 在错误值写回 err 命名返回值之后执行；logger.LFromContext 在 pkg/logger 未初始化
-// 时已回退为 no-op（不再 panic），故此处直连即可，无需再套二次 recover。
+// WARN 在错误值写回 err 命名返回值之后执行；取源经 warnFromContext 包级变量
+// （H4 可替换），且由 warnCheckerPanic 的内层 recover 兜住 WARN 自身的 panic。
 func checkWithRecover(ctx context.Context, checker NamedChecker) (name string, err error) {
 	name = "unknown"
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%s: panic: %v", name, r)
-			logger.LFromContext(ctx).Warn("health: checker panicked",
-				zap.String("dependency", name),
-				zap.String("panic", fmt.Sprint(r)),
-			)
+			warnCheckerPanic(ctx, name, r)
 		}
 	}()
 	name = checker.Name()
