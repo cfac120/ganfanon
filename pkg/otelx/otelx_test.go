@@ -226,7 +226,7 @@ func TestStartMetricsServer_ListenError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	port := ln.Addr().(*net.TCPAddr).Port
 
 	stop, err := otelx.StartMetricsServer(fmt.Sprintf("127.0.0.1:%d", port))
@@ -302,7 +302,7 @@ func TestStartMetricsServer_ServesAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)

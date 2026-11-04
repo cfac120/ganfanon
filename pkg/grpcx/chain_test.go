@@ -306,7 +306,7 @@ func TestClientChain_ConcurrentUse(t *testing.T) {
 	})...)
 	conn, err := grpc.NewClient("passthrough:///bufnet", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// invoker 校验身份注入结果后按 method 返回预置结果
 	invoker := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, opts ...grpc.CallOption) error {

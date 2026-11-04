@@ -195,7 +195,7 @@ func TestCertHandler_Verify_Success(t *testing.T) {
 // 解析后原样透传 service（CA9 as-of），未传留空。
 func TestCertHandler_Verify_VerifyAtPassedThrough(t *testing.T) {
 	docHashHex := hex.EncodeToString(make([]byte, 32))
-	var gotVerifyAt *time.Time = new(time.Time)
+	gotVerifyAt := new(time.Time)
 	h := newCertHandler(&mockCertAdminSvc{
 		verifyFn: func(ctx context.Context, certID string, _, _ []byte, verifyAt *time.Time, _ string) (*service.VerifyResponse, error) {
 			gotVerifyAt = verifyAt
@@ -235,7 +235,7 @@ func TestCertHandler_Verify_InvalidHashLength(t *testing.T) {
 func TestCertHandler_Verify_NotHex(t *testing.T) {
 	h := newCertHandler(&mockCertAdminSvc{})
 	// 64 字符但非 hex（原 base64 口径的输入）→ 400
-	body := `{"cert_id":"CERT-123","document_hash":"` + string(make([]byte, 0)) + `zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz","signature":"c2ln"}`
+	body := `{"cert_id":"CERT-123","document_hash":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz","signature":"c2ln"}`
 
 	c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/admin/certificates/verify", body)
 

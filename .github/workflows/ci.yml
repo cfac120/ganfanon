@@ -14,6 +14,8 @@ env:
   # 迁移 CLI（G1b：integration-test 必须真正执行迁移，不能空跑）与 Helm（配置门禁）版本
   MIGRATE_VERSION: v4.20.1
   HELM_VERSION: v3.16.4
+  # golangci-lint（lint job，action v8 配套 v2；Makefile 的 GOLANGCI_LINT_VERSION 与之同步维护）
+  GOLANGCI_LINT_VERSION: v2.12.2
   # 工具链 fail-fast：与 go.work/go.mod 的 go 1.26.3 精确对齐（setup-go 见各 job）；
   # GOTOOLCHAIN=local 保证版本漂移时立即报错，而非 GOTOOLCHAIN=auto 联网下载工具链
   # （synctest 测试引入 1.26.3 基线后曾出现下载超时）。
@@ -87,10 +89,11 @@ jobs:
         run: cd proto && buf generate
 
       - name: golangci-lint
-        # action v8 = golangci-lint v2 的官方配套（v7 仅声明支持 v1.x）
+        # action v8 = golangci-lint v2 的官方配套（v7 仅声明支持 v1.x）；
+        # version 取自 env 段 GOLANGCI_LINT_VERSION（with 上下文须用 GH 表达式，裸 ${VAR} 是字面量）
         uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
         with:
-          version: v2.12.2
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
           # 逐服务显式路径：./services/... 通配不匹配 go.work（历史提交 5389c53 的修复结论，
           # 勿改回通配）；新增服务须同步本列表（与 Makefile lint 同步维护）
           args: --timeout=5m ./pkg/... ./proto/... ./services/ca-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/sourcing-svc/... ./services/user-svc/...
@@ -228,7 +231,13 @@ jobs:
           set -e
           helm lint helm/ceramic-trade -f helm/ceramic-trade/values-dev.yaml
           for v in dev staging prod; do
-            helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml > /dev/null
+            if [ "$v" = "dev" ]; then
+              helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml > /dev/null
+            else
+              # CI 专用 RFC1918 测试网段；真实部署仍须由环境 values / --set 提供实际节点网段
+              helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
+                --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 > /dev/null
+            fi
             echo "  helm template $v OK"
           done
 
@@ -237,6 +246,7 @@ jobs:
         run: |
           if helm template ceramic helm/ceramic-trade \
                -f helm/ceramic-trade/values-staging.yaml \
+               --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
                --set infra.elasticsearch.enabled=true > /dev/null 2>&1; then
             echo "ERROR: 该组合必须渲染失败（INF5 硬门失效）" >&2
             exit 1
@@ -248,11 +258,23 @@ jobs:
         run: |
           if helm template ceramic helm/ceramic-trade \
                -f helm/ceramic-trade/values-staging.yaml \
+               --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
                --set global.config.corsOrigins="" > /dev/null 2>&1; then
             echo "ERROR: 非 dev 空 CORS_ORIGINS 必须渲染失败（CORS 硬门失效）" >&2
             exit 1
           fi
           echo "  CORS 硬门生效 OK"
+
+      # 回归门（DP1a：非 dev 探针来源网段必须显式）
+      - name: Hard gate regression（非 dev kubelet 探针来源网段必须显式）
+        run: |
+          if helm template ceramic helm/ceramic-trade \
+               -f helm/ceramic-trade/values-staging.yaml \
+               --set networkPolicy.kubeletPodCIDR="" > /dev/null 2>&1; then
+            echo "ERROR: 非 dev 空 kubeletPodCIDR 必须渲染失败（DP1a 硬门失效）" >&2
+            exit 1
+          fi
+          echo "  kubelet 探针网段硬门生效 OK"
 
       # 回归门（M6：GC43/GC55 必填密钥硬门）：非 dev 空值 / 默认 JWT 值必须渲染失败（secrets.yaml）
       - name: Hard gate regression（非 dev 必填密钥：JWT / SSR_COOKIE_KEY / CA_MASTER_KEY / PAYMENT_HMAC_KEY）
@@ -267,6 +289,7 @@ jobs:
             "global.elasticsearch.writerApiKey="; do
             if helm template ceramic helm/ceramic-trade \
                  -f helm/ceramic-trade/values-staging.yaml \
+                 --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
                  --set "$override" > /dev/null 2>&1; then
               echo "ERROR: 必填密钥硬门失效 —— --set $override 应渲染失败（secrets.yaml M6）" >&2
               exit 1
@@ -439,6 +462,7 @@ jobs:
             [ -n "$v" ] && [ "$v" -ge "$2" ]
           }
           check user_db 3
+          check product_db 3
           check ca_db 5
 
       - name: Run integration tests (services)

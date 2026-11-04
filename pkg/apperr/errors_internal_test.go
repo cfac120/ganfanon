@@ -34,6 +34,8 @@ func parseSentinelDecls(t *testing.T) []sentinelDecl {
 	require.True(t, ok, "取当前测试文件路径失败")
 
 	fset := token.NewFileSet()
+	//nolint:staticcheck // 有意从源码解析本包哨兵声明；apperr 源文件无 build tag，SA1019 所指
+	// ParseDir 局限（不认 build tags）在本用例不成立；改写 go/packages 只会引入多余依赖。
 	pkgs, err := parser.ParseDir(fset, filepath.Dir(thisFile), func(fi os.FileInfo) bool {
 		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, parser.SkipObjectResolution)

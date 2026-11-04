@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down docker-build docker-push helm-sync-migrations
+.PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down docker-build docker-push helm-sync-migrations ensure-golangci-lint
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -30,7 +30,23 @@ proto-docs:
 	cd proto && buf generate --template buf.gen.docs.yaml
 	@echo "gRPC docs generated to docs/grpc"
 
-lint: ## 运行 lint（各服务在自身模块上下文执行——根目录 ./... 在 go.work 布局下仅 golangci-lint v2 支持）
+# golangci-lint 版本 pin：与 .github/workflows/ci.yml lint job 的 GOLANGCI_LINT_VERSION 精确对齐
+#（唯一权威源在 ci.yml env 段；升级 CI 版本时须同步本处）。v1 与 v2 的 linter 集合 / 默认值 / 配置
+# 格式均不同，混用会导致本地结果与 CI 不一致。
+GOLANGCI_LINT_VERSION := v2.12.2
+
+# 本机直连 GitHub releases 下载 golangci-lint 二进制会超时，改用 go install 经 GOPROXY
+#（goproxy.cn）安装——与仓库其余工具链（buf / protoc-gen-go / migrate）同一安装路径；
+# 已装对版本时 go install 为秒级 no-op，lint 日常调用不受影响。
+# 注意 v?：v1 输出 "has version v1.64.8"，v2 输出 "has version 2.12.2"（无 v 前缀），
+# 尾随空格防止 v2.12.2 误匹配 v2.12.20 类版本。
+ensure-golangci-lint:
+	@if ! golangci-lint version 2>/dev/null | grep -q "has version v\?$(patsubst v%,%,$(GOLANGCI_LINT_VERSION)) "; then \
+		echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) via go install (GOPROXY)..."; \
+		go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION); \
+	fi
+
+lint: ensure-golangci-lint ## 运行 lint（各服务在自身模块上下文执行——根目录 ./... 在 go.work 布局下仅 golangci-lint v2 支持）
 	@set -e; \
 	for svc in services/*/; do \
 		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
