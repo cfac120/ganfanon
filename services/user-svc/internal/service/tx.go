@@ -1,4 +1,3 @@
-// Package service 是 user-svc 的业务服务层（分层约定见 rbac.go 包注释）。
 package service
 
 import (

@@ -191,6 +191,8 @@ spec:
               value: "1"
             - name: KAFKA_PROCESS_ROLES
               value: "broker,controller"
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: "CONTROLLER"
             # 单节点仅适用 dev（§13.8：K8s 生产应 3 节点 KRaft，届时需扩 replicas 并配置 quorum voters 与副本因子）
             - name: KAFKA_CONTROLLER_QUORUM_VOTERS
               value: "1@localhost:9093"

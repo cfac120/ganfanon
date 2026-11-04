@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/middleware"
@@ -116,11 +117,11 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// 密码强度/姓名服务端复查：与 service 层同规则（单一事实源 model.ValidPassword/MaxNameLen），
 	// 提前拦截弱输入（GC6），service 层仍做最终防线。
 	if !model.ValidPassword(req.Password) {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: at least 10 characters containing letters and digits"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: 10-128 characters containing letters and digits"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || runeCount(name) > model.MaxNameLen {
+	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}
@@ -295,13 +296,4 @@ func (h *AuthHandler) PasswordReset(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
-}
-
-// runeCount 统计 rune 数（避免各 handler 重复 import unicode/utf8）。
-func runeCount(s string) int {
-	n := 0
-	for range s {
-		n++
-	}
-	return n
 }

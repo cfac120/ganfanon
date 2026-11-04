@@ -151,10 +151,6 @@ func (f *fakeContractStore) FindSignatureByOrderID(_ context.Context, orderID st
 	return f.signatures[orderID], nil
 }
 
-func (f *fakeContractStore) FindContractByOrderIDTx(_ context.Context, _ *sql.Tx, orderID string) (*ContractRecord, error) {
-	return f.contracts[orderID], nil
-}
-
 func (f *fakeContractStore) FindSignatureByOrderIDTx(_ context.Context, _ *sql.Tx, orderID string) (*SignatureRecord, error) {
 	return f.signatures[orderID], nil
 }
@@ -249,13 +245,19 @@ func testService(store *fakeContractStore, certRec *certificate.CertRecord, veri
 	return testServiceWithFinder(store, &fakeCertFinder{record: certRec}, verifier)
 }
 
-// testServiceWithFinder 允许注入自定义 CertFinder（如错误注入）。
-func testServiceWithFinder(store *fakeContractStore, finder CertFinder, verifier *fakeVerifier) *Service {
+// testMasterKey 返回合同测试用的 32B 定值密钥（MR123：只需确定性摘要，
+// hash_test.go 与 testServiceWithFinder 共用单源）。
+func testMasterKey() []byte {
 	masterKey := make([]byte, 32)
 	for i := range masterKey {
 		masterKey[i] = byte(i + 1)
 	}
-	return NewService(store, finder, verifier, masterKey, fakeTx)
+	return masterKey
+}
+
+// testServiceWithFinder 允许注入自定义 CertFinder（如错误注入）。
+func testServiceWithFinder(store *fakeContractStore, finder CertFinder, verifier *fakeVerifier) *Service {
+	return NewService(store, finder, verifier, testMasterKey(), fakeTx)
 }
 
 // =============================================================================

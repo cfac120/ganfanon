@@ -158,7 +158,7 @@ data:
 
     # GC52：K8s 必须用 kubernetes_sd_configs（role: pod + prometheus.io/scrape 注解 + 按端口 relabel），
     # 禁止静态抓取 ClusterIP Service（多副本 Deployment 下 target 随机命中 Pod，rate() 全错）。
-    # 端口来源：deployments.yaml 逐 Pod 写入的 prometheus.io/port 注解（metricsPort 优先，GC1 / 附表 205）。
+    # 端口来源：deployments.yaml 逐 Pod 写入的 prometheus.io/port 注解（metricsPort 优先，GC1 / GC43 主表 METRICS_PORT 行）。
     scrape_configs:
       - job_name: ceramic-pods
         kubernetes_sd_configs:

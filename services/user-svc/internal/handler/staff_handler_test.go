@@ -53,7 +53,7 @@ func newStaffHandler(m *mockStaffSvc) *handler.StaffHandler {
 	return handler.NewStaffHandler(m)
 }
 
-// validStaffCreateBody 全合法创建体（U25：口令 min 10 含字母+数字）。
+// validStaffCreateBody 全合法创建体（U25：口令 10–128 含字母+数字）。
 const validStaffCreateBody = `{"email":"staff@example.com","password":"Passw0rd123","name":"王五","employee_no":"E001","region_id":1,"country":"CN","language":"zh","role":"sales"}`
 
 func TestStaffHandler_List_Success(t *testing.T) {

@@ -300,7 +300,7 @@ func (a *valueArg) Match(v driver.Value) bool { a.got = v; return true }
 // --- U4 注册 Saga ---
 
 // TestRegister_FullFlow 全链路成功：OTP 通过 → 销售分配 → CA 签发 → 单事务写 users
-// （bcrypt 可验证、cert 三字段随行写入、status=active）→ 响应含 user_id/cert_id/sales_id；
+// （argon2id 可验证、cert 三字段随行写入、status=active）→ 响应含 user_id/cert_id/sales_id；
 // 写注册成功审计。
 func TestRegister_FullFlow(t *testing.T) {
 	recorded := newObserverLogger(t)
@@ -576,7 +576,7 @@ func TestRegister_SalesFallbackPassthrough(t *testing.T) {
 	})
 }
 
-// TestRegister_PasswordTooLong 密码超过 bcrypt 72 字节上限 → 400，
+// TestRegister_PasswordTooLong 口令超过长度上限（U25：10–128 字符）→ 400，
 // 且在 CA 签发之前失败（无证书产生，无需补偿）。
 func TestRegister_PasswordTooLong(t *testing.T) {
 	newObserverLogger(t)
@@ -585,7 +585,8 @@ func TestRegister_PasswordTooLong(t *testing.T) {
 	svc := service.NewRegisterService(ms, ca, &fakeOTP{}, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
 
 	req := validRegisterReq()
-	req.Password = strings.Repeat("a", 73)
+	// 129 字符且含数字：仅因超长被拒（排除"缺数字"这一旁路原因）
+	req.Password = strings.Repeat("a", model.MaxPasswordLen) + "1"
 	resp, err := svc.Register(t.Context(), req)
 	assertAppErr(t, err, apperr.ErrInvalidParam.Code)
 	assert.Nil(t, resp)

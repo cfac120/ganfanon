@@ -87,7 +87,7 @@ func errBody(t *testing.T, w *httptest.ResponseRecorder) (code int, message stri
 	return resp.Code, resp.Message
 }
 
-// validRegisterBody 全合法注册体（U2/U25：口令 min 10 含字母+数字；
+// validRegisterBody 全合法注册体（U2/U25：口令 10–128 含字母+数字；
 // nonce_id + pop_signature 为 PoP 必填项——base64 签名串）。
 const validRegisterBody = `{"email":"buyer@example.com","password":"Passw0rd123","name":"张三","country":"CN","region_id":1,"language":"zh","public_key_pem":"KEY","code":"123456","nonce_id":"n-1","pop_signature":"c2ln"}`
 

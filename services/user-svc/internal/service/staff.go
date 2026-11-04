@@ -48,12 +48,6 @@ func validStaffRole(role string) bool {
 	return ok
 }
 
-// validPassword 密码强度校验：委托 model.ValidPassword（单一事实源，U25：
-// 注册/员工创建/改密/重置五处共用，min 10 且含字母+数字）。
-func validPassword(pw string) bool {
-	return model.ValidPassword(pw)
-}
-
 // StaffService 编排员工管理（U18 列表/详情/创建/编辑/禁用启用/重置口令 + seed-admin
 // 引导）。tokenStore 用于角色/区域变更与禁用时吊销全部会话（fail-closed）、
 // 重置口令时吊销全部会话（U18b）；mailer 为一次性口令邮件通道（U18b：user-svc
@@ -202,8 +196,8 @@ func (s *StaffService) Create(ctx context.Context, req StaffCreateReq, operatorI
 		return nil, apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
 	}
 	req.Email = model.NormalizeEmail(req.Email) // 与注册/登录同口径，大小写变体不得绕过 uk_email
-	if !validPassword(req.Password) {
-		return nil, apperr.ErrInvalidParam.WithMessage("password must be at least 10 characters and contain letters and digits")
+	if !model.ValidPassword(req.Password) {
+		return nil, apperr.ErrInvalidParam.WithMessage("password must be 10-128 characters and contain letters and digits")
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
@@ -285,58 +279,18 @@ func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdat
 	}
 
 	// 值域校验 + 实际变更集计算（同值 → 不变更，幂等口径）
-	var namePtr, langPtr, countryPtr *string
-	var regionPtr *int8
-	if req.Name != nil {
-		t := strings.TrimSpace(*req.Name)
-		if t == "" || utf8.RuneCountInString(t) > maxNameLen {
-			return nil, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
-		}
-		if t != u.Name {
-			namePtr = &t
-		}
+	changes, err := computeStaffChanges(u, req)
+	if err != nil {
+		return nil, err
 	}
-	if req.Language != nil {
-		if !model.ValidLanguage(*req.Language) {
-			return nil, apperr.ErrInvalidParam.WithMessage("invalid language")
-		}
-		if *req.Language != u.Language {
-			langPtr = req.Language
-		}
-	}
-	if req.Country != nil {
-		if !model.ValidCountry(*req.Country) {
-			return nil, apperr.ErrInvalidParam.WithMessage("invalid country code")
-		}
-		if *req.Country != u.Country {
-			countryPtr = req.Country
-		}
-	}
-	if req.RegionID != nil {
-		if !model.ValidRegionIDInt(*req.RegionID) {
-			return nil, apperr.ErrInvalidParam.WithMessage("invalid region_id")
-		}
-		if int16(*req.RegionID) != u.RegionID {
-			r := int8(*req.RegionID)
-			regionPtr = &r
-		}
-	}
-	roleChanged := false
-	if req.Role != "" {
-		if !validStaffRole(req.Role) {
-			return nil, apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
-		}
-		roleChanged = req.Role != u.Role
-	}
-
-	if namePtr == nil && langPtr == nil && countryPtr == nil && regionPtr == nil && !roleChanged {
+	if !changes.any() {
 		// 幂等：无实际变更，返回当前详情，不写审计不发事件
 		item := staffItemFromUser(u)
 		return &item, nil
 	}
 
 	// 角色或区域变更先吊销全部会话（fail-closed，U18；JWT role/region_id claim 需失效）
-	if roleChanged || regionPtr != nil {
+	if changes.roleChanged || changes.regionID != nil {
 		// U24：吊销受 2s store 调用预算约束（与 M4 同值），超时按 store 不可用 fail-closed
 		lctx, cancel := storeCtx(ctx)
 		err := s.tokenStore.RevokeAll(lctx, userID)
@@ -348,15 +302,15 @@ func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdat
 	}
 
 	if err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := s.store.UpdateProfileTx(ctx, tx, userID, namePtr, langPtr, countryPtr, regionPtr, time.Now()); err != nil {
+		if err := s.store.UpdateProfileTx(ctx, tx, userID, changes.name, changes.language, changes.country, changes.regionID, time.Now()); err != nil {
 			return err
 		}
-		if namePtr != nil {
-			if err := appendUserNameChanged(ctx, tx, userID, *namePtr); err != nil {
+		if changes.name != nil {
+			if err := appendUserNameChanged(ctx, tx, userID, *changes.name); err != nil {
 				return err
 			}
 		}
-		if roleChanged {
+		if changes.roleChanged {
 			return s.store.UpdateRoleTx(ctx, tx, userID, req.Role, time.Now())
 		}
 		return nil
@@ -365,15 +319,15 @@ func (s *StaffService) Update(ctx context.Context, userID string, req StaffUpdat
 		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to update staff member, please try again later")
 	}
 
-	if namePtr != nil {
+	if changes.name != nil {
 		logger.AuditWithFields(l, operatorID, auditActionUserNameChanged, "user:"+userID, "success",
 			zap.String("operator_id", operatorID))
 	}
-	if roleChanged {
+	if changes.roleChanged {
 		logger.AuditWithFields(l, operatorID, auditActionRoleChanged, "user:"+userID, "success",
 			zap.String("role", req.Role), zap.String("operator_id", operatorID))
 	}
-	if namePtr == nil && !roleChanged {
+	if changes.name == nil && !changes.roleChanged {
 		logger.AuditWithFields(l, operatorID, auditActionStaffManage, "user:"+userID, "success",
 			zap.String("operator_id", operatorID))
 	}
@@ -511,29 +465,9 @@ func (s *StaffService) ResetPassword(ctx context.Context, userID, operatorID str
 func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error {
 	l := logger.LFromContext(ctx)
 
-	if cfg.Email == "" {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_EMAIL 缺失")
-	}
-	cfg.Email = model.NormalizeEmail(cfg.Email) // 与注册/登录同口径
-	if !validPassword(cfg.Password) {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_PASSWORD 须至少 10 位且包含字母和数字")
-	}
-	name := strings.TrimSpace(cfg.Name)
-	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_NAME 缺失或超长")
-	}
-	employeeNo := strings.TrimSpace(cfg.EmployeeNo)
-	if employeeNo == "" || utf8.RuneCountInString(employeeNo) > maxEmployeeNoLen {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_EMPLOYEE_NO 缺失或超长")
-	}
-	if !model.ValidRegionIDInt(cfg.RegionID) {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_REGION_ID 非法: %d", cfg.RegionID)
-	}
-	if !model.ValidCountry(cfg.Country) {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_COUNTRY 非法: %q", cfg.Country)
-	}
-	if !model.ValidLanguage(cfg.Language) {
-		return fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_LANGUAGE 非法: %q", cfg.Language)
+	name, employeeNo, err := validateSeedCfg(&cfg)
+	if err != nil {
+		return err
 	}
 
 	// activeOnly：禁用中的 senior_admin 不应阻塞重新引导（引导目的是恢复可用管理员）
@@ -554,30 +488,12 @@ func (s *StaffService) SeedAdmin(ctx context.Context, cfg SeedAdminConfig) error
 
 	// 无 active senior_admin 时，若同邮箱是禁用的 senior_admin，则恢复原行而非
 	// 新插导致 uk_email / uk_employee_no 冲突（U18a：禁用中的不阻塞重新引导）。
-	if existing, getErr := s.store.GetUserByEmail(ctx, cfg.Email); getErr == nil {
-		if existing.Role != jwtx.RoleSeniorAdmin || existing.Status != model.UserStatusDisabled {
-			return fmt.Errorf("seed-admin: 邮箱已占用")
-		}
-		reactivated := false
-		if err := s.withTx(ctx, func(tx *sql.Tx) error {
-			var err error
-			reactivated, err = s.store.ReactivateSeedAdminTx(ctx, tx, existing.ID, newHash, name, employeeNo,
-				cfg.Country, cfg.Language, int8(cfg.RegionID), time.Now())
-			return err
-		}); err != nil {
-			if errors.Is(err, model.ErrEmployeeNoDuplicate) {
-				return fmt.Errorf("seed-admin: 工号已占用: %w", err)
-			}
-			return fmt.Errorf("seed-admin: reactivate disabled admin: %w", err)
-		}
-		if !reactivated {
-			return fmt.Errorf("seed-admin: 禁用管理员状态已变化，请重试")
-		}
-		logger.AuditWithFields(l, existing.ID, auditActionStaffManage, "user:"+existing.ID, "success",
-			zap.String("field", "bootstrap_reactivated"))
+	handled, err := s.reactivateSeedAdmin(ctx, cfg, name, employeeNo, newHash)
+	if err != nil {
+		return err
+	}
+	if handled {
 		return nil
-	} else if !errors.Is(getErr, model.ErrUserNotFound) {
-		return fmt.Errorf("seed-admin: check existing email: %w", getErr)
 	}
 
 	u := &model.User{
@@ -662,6 +578,131 @@ func (s *StaffService) getStaffUser(ctx context.Context, userID string) (*model.
 		return nil, apperr.ErrNotFound.WithMessage("staff member does not exist")
 	}
 	return u, nil
+}
+
+// staffChanges 员工编辑的实际变更集（nil = 该字段不变更；roleChanged 单独标记，
+// 对应 §九 通用约定 ⑧② 的「同值重复提交幂等」口径）。
+type staffChanges struct {
+	name        *string
+	language    *string
+	country     *string
+	regionID    *int8
+	roleChanged bool
+}
+
+// any 是否至少有一个字段实际变更。
+func (c staffChanges) any() bool {
+	return c.name != nil || c.language != nil || c.country != nil || c.regionID != nil || c.roleChanged
+}
+
+// computeStaffChanges 值域校验 + 实际变更集计算（只判定不落库）：字段值域一律委托
+// model 层（区域 / 国家 / 语言，单一事实源），角色限 4 个内部员工角色。
+func computeStaffChanges(u *model.User, req StaffUpdateReq) (staffChanges, error) {
+	var c staffChanges
+	if req.Name != nil {
+		t := strings.TrimSpace(*req.Name)
+		if t == "" || utf8.RuneCountInString(t) > maxNameLen {
+			return c, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
+		}
+		if t != u.Name {
+			c.name = &t
+		}
+	}
+	if req.Language != nil {
+		if !model.ValidLanguage(*req.Language) {
+			return c, apperr.ErrInvalidParam.WithMessage("invalid language")
+		}
+		if *req.Language != u.Language {
+			c.language = req.Language
+		}
+	}
+	if req.Country != nil {
+		if !model.ValidCountry(*req.Country) {
+			return c, apperr.ErrInvalidParam.WithMessage("invalid country code")
+		}
+		if *req.Country != u.Country {
+			c.country = req.Country
+		}
+	}
+	if req.RegionID != nil {
+		if !model.ValidRegionIDInt(*req.RegionID) {
+			return c, apperr.ErrInvalidParam.WithMessage("invalid region_id")
+		}
+		if int16(*req.RegionID) != u.RegionID {
+			r := int8(*req.RegionID)
+			c.regionID = &r
+		}
+	}
+	if req.Role != "" {
+		if !validStaffRole(req.Role) {
+			return c, apperr.ErrInvalidParam.WithMessage("role must be an internal staff role")
+		}
+		c.roleChanged = req.Role != u.Role
+	}
+	return c, nil
+}
+
+// validateSeedCfg 校验 BOOTSTRAP_ADMIN_* 七项并就地归一化 email / trim 姓名与工号；
+// 值域口径与注册、员工创建同源（U18a / U25），缺失或非法一律 fail-fast。
+func validateSeedCfg(cfg *SeedAdminConfig) (name, employeeNo string, err error) {
+	if cfg.Email == "" {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_EMAIL 缺失")
+	}
+	cfg.Email = model.NormalizeEmail(cfg.Email) // 与注册/登录同口径
+	if !model.ValidPassword(cfg.Password) {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_PASSWORD 须 10-128 位且包含字母和数字")
+	}
+	name = strings.TrimSpace(cfg.Name)
+	if name == "" || utf8.RuneCountInString(name) > maxNameLen {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_NAME 缺失或超长")
+	}
+	employeeNo = strings.TrimSpace(cfg.EmployeeNo)
+	if employeeNo == "" || utf8.RuneCountInString(employeeNo) > maxEmployeeNoLen {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_EMPLOYEE_NO 缺失或超长")
+	}
+	if !model.ValidRegionIDInt(cfg.RegionID) {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_REGION_ID 非法: %d", cfg.RegionID)
+	}
+	if !model.ValidCountry(cfg.Country) {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_COUNTRY 非法: %q", cfg.Country)
+	}
+	if !model.ValidLanguage(cfg.Language) {
+		return "", "", fmt.Errorf("seed-admin: BOOTSTRAP_ADMIN_LANGUAGE 非法: %q", cfg.Language)
+	}
+	return name, employeeNo, nil
+}
+
+// reactivateSeedAdmin 恢复被禁用的同邮箱 senior_admin（U18a：新插会撞 uk_email /
+// uk_employee_no）。返回 handled=false 表示无同邮箱行，调用方继续走新建。
+func (s *StaffService) reactivateSeedAdmin(ctx context.Context, cfg SeedAdminConfig, name, employeeNo, newHash string) (bool, error) {
+	existing, getErr := s.store.GetUserByEmail(ctx, cfg.Email)
+	if getErr != nil {
+		if errors.Is(getErr, model.ErrUserNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("seed-admin: check existing email: %w", getErr)
+	}
+	if existing.Role != jwtx.RoleSeniorAdmin || existing.Status != model.UserStatusDisabled {
+		return false, fmt.Errorf("seed-admin: 邮箱已占用")
+	}
+	reactivated := false
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		reactivated, err = s.store.ReactivateSeedAdminTx(ctx, tx, existing.ID, newHash, name, employeeNo,
+			cfg.Country, cfg.Language, int8(cfg.RegionID), time.Now())
+		return err
+	}); err != nil {
+		if errors.Is(err, model.ErrEmployeeNoDuplicate) {
+			return true, fmt.Errorf("seed-admin: 工号已占用: %w", err)
+		}
+		return true, fmt.Errorf("seed-admin: reactivate disabled admin: %w", err)
+	}
+	if !reactivated {
+		return true, fmt.Errorf("seed-admin: 禁用管理员状态已变化，请重试")
+	}
+	logger.AuditWithFields(logger.LFromContext(ctx), existing.ID, auditActionStaffManage, "user:"+existing.ID, "success",
+		zap.String("field", "bootstrap_reactivated"))
+	return true, nil
 }
 
 // staffItemFromUser 映射 model.User 为员工列表/详情项。

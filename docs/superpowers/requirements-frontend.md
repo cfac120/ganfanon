@@ -85,8 +85,8 @@
 | # | 约束 | 说明 | 关联后端需求 |
 |---|------|------|---------------|
 | FW13 | **见 GC29（上传大小与 MIME 的唯一权威源）/ PR6，本条不复制数值**。前端文件选择时校验尺寸和类型，不合格即时拦截。**无视频上传、无 mp4 分支** | — | PR6, GC29 |
-| FW14 | RustFS 直传流程：前端请求后端获取预签名 PUT URL（5min 过期）→ 浏览器直传 RustFS → 上传成功后将 object_key 提交后端。**注意 bucket 权限分级（共 3 个）**：`product-media` / `promotion-media` 为公开读，上传完成即可用 `S3_PUBLIC_ENDPOINT` 公开端点直链预览；**`order-media` 为私有**，质检报告 / 提单的查看与下载必须由后端另签预签名 GET URL（**客户端下载 1h 过期**；唯一例外是 #16 邮件附件所用的 24h 内部 URL，**不下发给前端**，FF8 / GC29），前端**不得**为其拼接公开直链。**预签名 PUT 的响应回带服务端生成的 `object_key`**（§9.3），上传成功后随提交请求回填；下载须**逐对象**申请（`GET /api/v1/orders/{id}/media/download?object_key=...`），前端不做类名批量约定。**object_key 落库前服务端会 `HeadObject` 复核存在性与大小**，不合规则删除对象 + 拒绝入库，前端需展示该错误而非静默成功。**本条为订单媒体直传 / 下载流程的权威源**：支持多文件（一次质检可上传多份；**并发预签名上限 5（GC29a），超限 429 由客户端排队串行化上传，不得无限并发重试**）；越权访问分口径：登记行缺失 / 非本订单 → 404、用途不符 → 403（§9.3）；AD30 / CL46 / SP19 与本条冲突时以本条为准 | — | PR5, GC29, FF4 |
-| FW15 | 图片预览：文件选择后前端生成本地缩略图（FileReader），上传成功后替换为 RustFS 下载 URL | — | PR7 |
+| FW14 | RustFS 直传流程：前端请求后端获取预签名 PUT URL（5min 过期）→ 浏览器直传 RustFS → 上传成功后将 object_key 提交后端。**注意 bucket 权限分级（共 3 个）**：`product-media` / `promotion-media` 为公开读，上传回流后由 product-svc 返回完整公开 URL，前端直接使用、不得读取 env 或自行拼接；**`order-media` 为私有**，质检报告 / 提单的查看与下载必须由后端另签预签名 GET URL（**客户端下载 1h 过期**；唯一例外是 #16 邮件附件所用的 24h 内部 URL，**不下发给前端**，FF8 / GC29），前端**不得**为其拼接公开直链。**预签名 PUT 的响应回带服务端生成的 `object_key`**（§9.3），上传成功后随提交请求回填；下载须**逐对象**申请（`GET /api/v1/orders/{id}/media/download?object_key=...`），前端不做类名批量约定。**object_key 落库前服务端会 `HeadObject` 复核存在性与大小**，不合规则删除对象 + 拒绝入库，前端需展示该错误而非静默成功。**本条为订单媒体直传 / 下载流程的权威源**：支持多文件（一次质检可上传多份；**并发预签名上限 5（GC29a），超限 429 由客户端排队串行化上传，不得无限并发重试**）；越权访问分口径：登记行缺失 / 非本订单 → 404、用途不符 → 403（§9.3）；AD30 / CL46 / SP19 与本条冲突时以本条为准 | — | PR5, GC29, FF4 |
+| FW15 | 图片预览：文件选择后前端生成本地缩略图（FileReader），上传回流成功后替换为 product-svc 返回的完整公开 URL（不读取 `S3_PUBLIC_ENDPOINT`、不自行拼接） | — | PR7 |
 
 **WebSocket 通用约束**
 
@@ -127,9 +127,9 @@
 | 注册 | user-svc（内部调 ca-svc gRPC） | U1-U5, CA1-CA4 |
 | 登录 | user-svc | U5-U6, J1-J11 |
 | 账号安全（当前用户信息 / 改密 / 姓名 / 补发证书） | user-svc（内部调 ca-svc gRPC） | U6, U16, U21, U23, CA2 |
-| 首页 | product-svc | PR1-PR2, PR12, PR14 |
+| 首页 | product-svc | PR1-PR4, PR12-PR15, PR22-PR23 |
 | 产品列表 | product-svc | PR2, PR4, PR8, PR13 |
-| 产品详情 | product-svc | PR5-PR8 |
+| 产品详情 | product-svc | PR1, PR3-PR9, PR12-PR13, PR16, PR23 |
 | 在线询盘 | notify-svc | N1-N6, N24, N26-N31 |
 | 询价车 | product-svc（优惠券模块）、notify-svc（选品清单卡片） | PR4, PR15-PR16, PR20, N30, CR1 |
 | 确认订单 | order-svc（内部编排 payment / ca / product） | CR1-CR4, OR16 |
@@ -146,7 +146,7 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | CL1 | 注册表单（客户 / 供应商两角色同一套表单）：表单字段见 CL1a，角色选择与注册结果差异见 CL1b，邮箱 OTP 验证码机制见 CL1c | U1-U4 |
-| CL1a | 注册表单字段（两角色同款）：邮箱 + 密码（**最小长度 10 且含字母+数字**，客户端即时反馈，FW12 服务端兜底）+ **姓名（必填，≤128）** + 国家/区域选择（国家 ISO 3166-1 alpha-2 列表与固定 9 区域列表均为前端静态渲染，无后端列表接口；区域定义权威源在 user-svc（U1 regions 表）；选定国家后区域自动填入，见 CL63；**前端静态列表（国家 / 区域 / 语言）为第二事实源，词汇变更须与 user-svc / `pkg/locale` 同步两处**）+ 语言选择（**必填**；**选项为固定 13 种主要语言**（zh/en/es/de/ru/hi/fr/id/pt/ja/it/bn/ar）前端静态渲染，与服务端 model 层白名单一致）+ 销售工号（可选） | U1-U2 |
+| CL1a | 注册表单字段（两角色同款）：邮箱 + 密码（**长度 10–128 且含字母+数字**，客户端即时反馈，FW12 服务端兜底；上界 2026-11-03 新增，同 U25）+ **姓名（必填，≤128）** + 国家/区域选择（国家 ISO 3166-1 alpha-2 列表与固定 9 区域列表均为前端静态渲染，无后端列表接口；区域定义权威源在 user-svc（U1 regions 表）；选定国家后区域自动填入，见 CL63；**前端静态列表（国家 / 区域 / 语言）为第二事实源，词汇变更须与 user-svc / `pkg/locale` 同步两处**）+ 语言选择（**必填**；**选项为固定 13 种主要语言**（zh/en/es/de/ru/hi/fr/id/pt/ja/it/bn/ar）前端静态渲染，与服务端 model 层白名单一致）+ 销售工号（可选） | U1-U2 |
 | CL1b | **注册页提供角色选择（客户 / 供应商）**——公开注册接受 `customer` 与 `supplier`（U2 `role` 白名单 `customer\|supplier`，缺省 customer）；**两角色表单与流程完全一致**（邮箱 OTP / 密码 / 姓名 / 国家区域 / 语言 / RSA 密钥对 + PoP，CL2 同款），差异仅在结果：客户注册后即时生效可登录；**供应商注册后进入「待管理员审核」态**——成功页提示「已提交，待审核，审核通过后即可登录」，**不跳登录态、无首登强制改密**（`must_change_password` 仅适用管理员创建的员工，AD1 / U2 / U20）。**能力标签不随注册采集**，仍由管理员维护（AD55） | U2, U20 |
 | CL1c | 邮箱 OTP 验证码校验：先调 `POST /api/v1/auth/otp/send` 发送，**成功返回 204 不返码**（user-svc 直发 SMTP）；**无独立验证端点**——验证码输入框值随注册请求的必填 `code` 字段提交；连续 3 次验证失败该码作废，提示用户重新发送；发送按钮交互见 CL59。**注册失败重试的 PoP 流（必须实现）：** 注册请求因 `code` 错误等任何原因失败时（challenge nonce 已被 GETDEL 单次消耗，U2），重试前须**重新** `GET /api/v1/auth/challenge` 取新 nonce（**并随重试请求提交新 `nonce_id`**）并重算 `pop_signature`（CL2 同款，无需重新生成密钥对）再重提注册；OTP 剩余尝试次数以服务端响应为准，达 3 次上限后引导重新发送验证码 | U2, CL2 |
 | CL2 | Web Crypto API 生成 RSA 2048 密钥对，私钥存 IndexedDB（永不出浏览器），公钥随注册请求提交。**注册时的 PoP（公钥持有证明）：** 先调 `GET /api/v1/auth/challenge` 取 `nonce`（响应 `{nonce_id, nonce}`），生成密钥对后计算 `digest = SHA-256(email ‖ public_key_pem ‖ nonce)`（32 字节）并对 digest 执行 `pop_signature = crypto.subtle.sign({name:"RSASSA-PKCS1-v1_5", hash:"SHA-256"}, privateKey, digest)`（**不含 `user_id`**，方案 §5.1 / 需求 U2、U21；**`hash` 为 WebCrypto 必填参数，省略即 TypeError；服务端验签 digest 为双重哈希 `SHA256(SHA256(email ‖ public_key_pem ‖ nonce))`，同 U2 口径**），公钥 SPKI PEM、**`nonce_id`** 与 `pop_signature` 随注册请求提交（`nonce_id` 必填，U2 / §9.1）。**签章时签名算法固定 RSASSA-PKCS#1 v1.5 + SHA-256**（`crypto.subtle.sign({name:"RSASSA-PKCS1-v1_5", hash:"SHA-256"}, privateKey, digest)`）。签章契约（`document_hash` / `signing_payload` 下发口径与签名输入）见 CL37 / CT3，本条不复制 | CA1, CA3, CT3 |
@@ -166,7 +166,7 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | CL7 | SSR 渲染产品推荐列表，数据来源 product-svc REST（`GET /api/v1/products?sort=newest&limit=N`，取在售产品前 N 条，可选人工置顶）。**不做"热销榜"**——本项目无库存 / 销量维度，热销无数据来源（PR22），前端只展示"新品" | PR1-PR2, PR22 |
-| CL7a | **首页宣传位**（promotion-media 的展示消费方）：SSR 渲染宣传图，数据源 `GET /api/v1/promotions`（返回 `object_key` 列表，经 `S3_PUBLIC_ENDPOINT` 公开直链）；无图时不渲染本区块 | PR22 |
+| CL7a | **首页宣传位**（promotion-media 的展示消费方）：SSR 渲染宣传图，数据源 `GET /api/v1/promotions` 返回的 `items[]{object_key, public_url}`，模板直接使用 `public_url`（**指向 card 派生图**，gateway 不读取 env、不重复拼接）；无图时不渲染本区块 | PR22 |
 | CL8 | SSR 渲染可用优惠券展示，数据源 `GET /api/v1/coupons/available`（CL24 同口径）；未登录访客不渲染本区块（GW9） | PR14, PR15 |
 | CL9 | 站内公告/通知摘要展示（inbox 最新若干条 + 未读红点，FW25 轮询） | N32-N33, N36 |
 | CL10 | 嵌入在线询盘悬浮按钮（WebSocket 连接，见 2.4） | N1-N3 |
@@ -176,8 +176,8 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | CL11 | 产品列表：**材质分类筛选（L1 单层，固定 5 值；器型不是分类维度，在详情页内选择，CL13）** + 关键字搜索 + 分页（HTMX `hx-get` partial 刷新）；**列表项 = 花色系列（SPU），同页不做器型级筛选** | PR2, PR8 |
-| CL12 | 列表项展示：缩略图、系列名称（含花色）、**价格起点 `price_from`（该 SPU 全部 SKU 展示价最小值）**——**由服务端计算后下发**（SKU 展示价 = `ROUND(skus.base_price × 区域系数 × 质量系数, 2)`，PR13 / PR23）；浏览态**一律按默认质量等级 SGS（系数 1.00）**，故数值与"SKU 基础价 × 区域系数"一致。前端**不持有系数表**（区域系数、质量系数均不持有）、不自行计算，也不定义"默认价格"兜底分支（9 区域系数为全局表，质量系数见 PR23）；**未登录 / 无区域访客的价格由服务端按 `DEFAULT_REGION_ID`（默认 1）计算下发**（PR4），前端同样不做本地兜底 | PR4, PR7, PR13, PR23 |
-| CL13 | 产品详情页 SSR 渲染：图文描述 + **器型 × 尺寸选购矩阵（SKU 列表：器型 / 尺寸 / 结构化规格 `specs` / 起订量 `moq` / 区域价——价格随详情响应一次性下发，Alpine.js 纯前端切换选择，不发额外请求）**；**套装作为 `shape_code='set'` 的 SKU 与单品同列选购**（组成描述取 `specs.composition`，PR1）。**无视频播放区**（无视频上传） | PR1, PR5-PR7 |
+| CL12 | 列表项展示：card 缩略图（直接取响应 `thumbnail_url`，不拼接 env）、系列名称（含花色）、**价格起点 `price_from`（该 SPU 全部 SKU 展示价最小值）**——**由服务端计算后下发**（SKU 展示价 = `ROUND(skus.base_price × 区域系数 × 质量系数, 2)`，PR13 / PR23）；未显式选择质量等级的浏览态**默认按 SGS（系数 1.00）**，故此时数值与"SKU 基础价 × 区域系数"一致；确认订单页切换质量等级时按 FE14 的显式入参取价。前端**不持有系数表**（区域系数、质量系数均不持有）、不自行计算，也不定义"默认价格"兜底分支（9 区域系数为全局表，质量系数见 PR23）；**未登录 / 无区域访客的价格由服务端按 `DEFAULT_REGION_ID`（默认 1）计算下发**（PR4），前端同样不做本地兜底 | PR4, PR7, PR13, PR23 |
+| CL13 | 产品详情页 SSR 渲染：顶部轮播使用 `gallery_images[]` 的 `thumbnail_url`，正文只渲染一张 `detail_image_url` 长图（固定 1200×3000、2:5）；无轮播图 / 无长图时各自不渲染对应区块。页面另含图文描述 + **器型 × 尺寸选购矩阵（SKU 列表：器型 / 尺寸 / 结构化规格 `specs` / 起订量 `moq` / 区域价——价格随详情响应一次性下发，Alpine.js 纯前端切换选择，不发额外请求）**；**套装作为 `shape_code='set'` 的 SKU 与单品同列选购**（组成描述取 `specs.composition`，PR1）。**登录 customer 且详情响应 `available_coupon_count` > 0 时渲染「N 张券可用」提示（数据源 = 详情响应该字段，点击跳询价车 CL24 选券；匿名 / 非 customer 不渲染该区块）**。**无视频播放区**（无视频上传） | PR1, PR5-PR7 |
 | CL16 | 产品详情页提供"加入询价车"按钮：**先选定 SKU（器型 + 尺寸，或某套装）**，数量输入 + 快照该 SKU 当前区域价 → Alpine.js 客户端选品列表（见 2.5）；**询价车条目粒度 = SKU** | PR4, CR1 |
 
 ### 2.4 在线询盘（WebSocket 嵌入）
@@ -195,11 +195,11 @@
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
-| CL22 | 选品列表 Alpine.js 全局 store + `localStorage`（**sku_id** / product_id / name / spec / quantity / snapshot_price / currency_code——**条目粒度 = SKU**（CL16），下单请求行以 `sku_id` 标识，PR9），**切换页面与刷新均不丢失**（`Idempotency-Key` 同存于此，FW24 / CL30）。MVP 不同步到服务端，**订单侧无任何业务对象** | CR1 |
+| CL22 | 选品列表 Alpine.js 全局 store + `localStorage`（**sku_id** / product_id / name / spec / **category** / **pattern** / quantity / snapshot_price / currency_code——`category` 与 `pattern` 从产品详情响应快照，供 CL24 本地估算券匹配；**条目粒度 = SKU**（CL16），下单请求行以 `sku_id` 标识，PR9），**切换页面与刷新均不丢失**（`Idempotency-Key` 同存于此，FW24 / CL30）。MVP 不同步到服务端，**订单侧无任何业务对象** | CR1 |
 | CL23 | 支持加/删/改数量，**前端实时计算预估总金额** `Σ(snapshot_price × qty)`；仅为展示估算，最终以服务端实时价复核结果为准（CL26） | CR1-CR2, PR20 |
-| CL24 | 优惠券选择：列表展示可用优惠券（含折扣率/适用品类/最小数量/有效期/区域限制），选择后实时计算抵扣后金额；**无可用券时展示"联系销售获取优惠"引导** | PR15-PR16, PR12 |
-| CL25 | **「确认订单」**：勾选要下单的商品与数量 + **选择质量等级**（见 CL31）→ 点击确认订单 → `POST /api/v1/orders`（**头携 `Idempotency-Key`（FW24）；body = `items[]` + `coupon_id`（可选）+ `quality_standard` + **`delivery_address`（必填，CR2 请求体中唯一的客户端提交快照字段——`customer_name` / `sales_name` 一律由服务端经 CR2 ① 的 `GetUser` 生成，客户端不得提交）**）→ **单请求一次性创建 `PENDING` 订单**（无草稿态、无"生成询盘单"环节）→ 成功后跳转订单详情（签章入口 + 收银台入口）。**质量等级随请求提交，服务端按该等级复核单价**（FE14 / CR2） | CR1, CR3-CR4, OR16 |
-| CL26 | **只读校验失败提示（五类，均不产生订单、不消耗幂等键，客户修正后用同一键重试，不得静默沿用客户端价）：** ① 服务端实时价与客户端 `snapshot_price` 不一致（`result=price_mismatch`）（明细取响应 `details[]`，**仅价格不一致的行**：`sku_id` / `server_price`，CR2 ② / E5）→ 展示"价格已更新"对比表（快照价 vs 服务端实时价）+ 一键以新价刷新询价车；② 券不可用（`result=coupon_invalid`）→ 提示换券或原价下单；③ **数量低于起订量（`result=moq_not_met`，CR2 ②；明细取响应 `details[]`，**仅不满足的行**：`sku_id` / `server_price` / `moq`）→ 逐行展示"起订量差异"明细（`details[].moq` vs 当前 `qty`），修正数量后重提**；④ **产品已下架（`FailedPrecondition`"product is not on sale"，PR9）→ 提示该商品已下架、引导从询价车移除（加入询价车后被下架的场景，CL16）**；⑤ **无绑定销售（`result=sales_unbound`，CR2 ① / CR8）→ 阻断下单，展示与 CL18 同款文案“暂无专属销售，请等待分配”，并提示可先联系销售或等待分配后重试**。**因切换质量等级导致的比价不一致属正常流程、不是错误**——对比表须标注质量等级变化（如"SGS → ISO9001"）与单价差异，用户确认后以同一 `Idempotency-Key` 重提即成单（方案 §3.2 / FE14）。**②④⑤ 三类失败的响应不带 `details`（CR2 / E5）——前端不得假定明细存在，`details` 缺失时须正常渲染文案提示** | CR2, PR9, OR16, FW24, PR23 |
+| CL24 | 优惠券选择：列表展示可用优惠券（含折扣率/适用品类/最小数量/有效期/区域限制），选择后按 CL22 已保存的 `category` / `pattern` 与数量在本地估算命中行及抵扣后金额（仅展示估算，最终以 PR16 服务端核验为准，不依赖 `matched_item_indexes` 下传）；**无可用券时展示"联系销售获取优惠"引导** | PR15-PR16, PR12 |
+| CL25 | **「确认订单」**：勾选要下单的商品与数量 + **选择质量等级**（见 CL31）→ 点击确认订单 → `POST /api/v1/orders`（**头携 `Idempotency-Key`（FW24）；body = `items[]` + `coupon_id`（可选）+ `quality_standard` + **`delivery_address`（必填，CR2 请求体中唯一的客户端提交快照字段——`customer_name` / `sales_name` 一律由服务端经 CR2 ① 的 `GetUser` 生成，客户端不得提交）**）→ **单请求一次性创建 `PENDING` 订单**（无草稿态、无"生成询盘单"环节）→ 成功后跳转订单详情（签章入口 + 收银台入口）。**质量等级随请求提交，服务端按该等级复核单价**（FE14 / CR2）。**单次提交 `items[]` 最多 100 行，超出时前端先提示客户拆成多个订单；服务端同样在调用下游前以 400 拒绝，不拆分券核验后合并结果（CR2 / PR16）** | CR1, CR3-CR4, OR16 |
+| CL26 | **只读校验失败提示（六类，均不产生订单、不消耗幂等键，客户修正后用同一键重试，不得静默沿用客户端价）：** ① 服务端实时价与客户端 `snapshot_price` 不一致（`result=price_mismatch`）（明细取响应 `details[]`，**仅价格不一致的行**：`sku_id` / `server_price`，CR2 ② / E5）→ 展示"价格已更新"对比表（快照价 vs 服务端实时价）+ 一键以新价刷新询价车；② 券不可用（`result=coupon_invalid`）→ 提示换券或原价下单；③ **数量低于起订量（`result=moq_not_met`，CR2 ②；明细取响应 `details[]`，**仅不满足的行**：`sku_id` / `server_price` / `moq`）→ 逐行展示"起订量差异"明细（`details[].moq` vs 当前 `qty`），修正数量后重提**；④ **产品已下架（`FailedPrecondition`"product is not on sale"，PR9）→ 提示该商品已下架、引导从询价车移除（加入询价车后被下架的场景，CL16）**；⑤ **无绑定销售（`result=sales_unbound`，CR2 ① / CR8）→ 阻断下单，展示与 CL18 同款文案“暂无专属销售，请等待分配”，并提示可先联系销售或等待分配后重试**。⑥ **订单明细超过 100 行（`ErrInvalidParam` / 400，`message` = "order items cannot exceed 100"）→ 提示拆成多个订单，原 `Idempotency-Key` 不消耗，缩减后重提**。**因切换质量等级导致的比价不一致属正常流程、不是错误**——对比表须标注质量等级变化（如"SGS → ISO9001"）与单价差异，用户确认后以同一 `Idempotency-Key` 重提即成单（方案 §3.2 / FE14）。**②④⑤⑥ 四类失败的响应不带 `details`（CR2 / E5）——前端不得假定明细存在，`details` 缺失时须正常渲染文案提示** | CR2, PR9, OR16, FW24, PR23 |
 | CL27 | **「把选品清单发给销售」**：将询价车快照作为一条 `kind=product_list` IM 卡片消息发进询盘会话，**不经 Kafka、不经 order-svc、不创建任何业务对象**；卡片由客户端模板渲染（FW20，payload 不经 `innerHTML`）。下单仍走 CL25 | N29-N30, FW20 |
 | CL28 | **议价与让利的唯一路径是优惠券**：客户在询盘中与销售商讨优惠幅度，销售定向发券（PR15，无需审批），客户在询价车选券下单。**前端无任何"改价 / 调价申请 / 审批中"UI** | CR7, PR15, PR20 |
 | CL29 | 询价车与在线询盘两步**不分先后、均在客户端自由进行**：客户可先选品再询盘，也可先询盘再选品，二者无状态依赖 | CR1 |
@@ -216,7 +216,7 @@
 | CL32c | **收银台页 `GET /api/v1/cashier/{payment_no}` 由 gateway SSR 渲染**（GW12 / 方案 §5.4）：页内金额与倒计时由服务端经 `GET /api/v1/payments/{payment_no}`（OR19）取数（响应含 `order_id`，供超时后重开支付单 CL34 用）；`pay_token` 由服务端下发，前端不得自行构造 | CR6, OR19, PAY2-PAY4 |
 | CL68 | **配送地址录入（订单确认页 CL31 的地址项，随 `POST /api/v1/orders` 提交——CR2 请求体中唯一的客户端提交快照字段）：** ① **国家下拉**——复用 CL63 已有的国家静态列表（ISO 3166-1 alpha-2，前端第二副本，与 `pkg/locale` LO2 白名单同源同步，LO4）；② **州 / 省、县市自填**（全项目无行政区划词表、无后端列表接口，不做下拉）；③ **详细地址自填，限 255 字符**（`maxlength=255`，与 CR2 `delivery_address VARCHAR(255)` 及 REST binding 同值，超限前端即拦）；④ 三部分在提交时拼为**单行** `delivery_address`——不做结构化拆分，proto 侧不设 Address 消息（P3） | CR2-CR3, CL25, CL31, LO2, LO4 |
 | CL33 | 支付状态独立展示：**PENDING 等待定金 / CONFIRMED~SHIPPED 定金已付 / COMPLETED 全款已付 / CANCELLED 按取消规则退款**。与订单状态解耦显示（**订单状态为 10 态，二者互不推导**） | OR1-OR2 |
-| CL34 | **模拟收银台页**：gateway SSR 渲染（扮演第三方支付页），展示支付单号/金额/倒计时（`expire_at`）+"确认付款"/"取消"按钮。点击确认付款后**轮询查单**（约 3s，页面停留期内；**数据源为 `GET /api/v1/orders/{id}/payments/latest`**（§9.3，同时承担 OR4 的兜底推进副作用））：成功 → 结果页并跳订单详情；失败（模拟 10% 失败率）→ 收银台内提示重试（同一支付单可重试）；超时关单 → 提示"支付已超时"并引导重新发起（`POST /api/v1/orders/{id}/payments`，`payment_type` = `DEPOSIT` / `BALANCE`，`seq+1` 重开，累计上限 5 张）；**「确认付款」调 `POST /api/v1/cashier/{payment_no}/confirm`（body 必填 `pay_token`——由取数端点 `GET /api/v1/payments/{payment_no}` 原样回传、不得前端构造，§9.3 / PAY6 / OR19 / CL32c）**，成功后按上述口径轮询查单；**收银台「取消」调 `POST /api/v1/cashier/{payment_no}/cancel` 只关闭支付单，不等于取消订单**（不退款、不作废合同、不回滚券） | PAY6, PAY11, PAY16-PAY17, CR6, OR19 |
+| CL34 | **模拟收银台页**：gateway SSR 渲染（扮演第三方支付页），展示支付单号/金额/倒计时（`expire_at`）+"确认付款"/"取消"按钮。点击确认付款后**轮询查单**（约 3s，页面停留期内；**数据源为 `GET /api/v1/orders/{id}/payments/latest`**（**轮询与重开一律携带取数端点 `GET /api/v1/payments/{payment_no}` 下发的 `payment_type`，不依赖 latest 的 DEPOSIT 缺省**；§9.3，同时承担 OR4 的兜底推进副作用））：成功 → 结果页并跳订单详情；失败（模拟 10% 失败率）→ 收银台内提示重试（同一支付单可重试）；超时关单 → 提示"支付已超时"并引导重新发起（`POST /api/v1/orders/{id}/payments`，`payment_type` = `DEPOSIT` / `BALANCE`，`seq+1` 重开，累计上限 5 张）；**「确认付款」调 `POST /api/v1/cashier/{payment_no}/confirm`（body 必填 `pay_token`——由取数端点 `GET /api/v1/payments/{payment_no}` 原样回传、不得前端构造，§9.3 / PAY6 / OR19 / CL32c）**，成功后按上述口径轮询查单；**收银台「取消」调 `POST /api/v1/cashier/{payment_no}/cancel` 只关闭支付单，不等于取消订单**（不退款、不作废合同、不回滚券） | PAY6, PAY11, PAY16-PAY17, CR6, OR19 |
 
 ### 2.7 合同签章
 
@@ -246,7 +246,7 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | CL54 | 站内消息 inbox 列表：SSR 渲染（标题/内容摘要/时间/已读状态），**游标分页**（`created_at` + `_id`）+ HTMX「加载更多」（FW26，**不用页码、不用 `skip`**） | N32, N34, N36 |
-| CL55 | 消息详情：点击展开完整内容，单条置已读；另提供"全部已读"批量操作 | N33, N36 |
+| CL55 | 消息详情：点击展开完整内容，单条置已读；另提供"全部已读"批量操作。**业务回链：`ref_type=coupon_instance` 时跳转 CL8 / CL24 可用券区域并定位该券；券已使用、已过期或已不在可用列表时留在消息详情并显示对应状态，不跳空白页；其他 `ref_type` 按既有业务详情路由处理，缺路由时仅展开详情、不伪造链接** | N33, N36 |
 | CL56 | 未读红点：**30–60s 轮询 `GET /api/v1/notifications/unread-count`**（FW25，不可移除）。**WS 在线时的 Toast / 角标适用于收到 WS 帧的角色：销售 #10、高级管理 #22、供应商 #8 / #10 / #33（N13 / SP12 / SP21）；客户侧 inbox 无 WS 通道（#1 经询盘组件呈现），一律靠 30–60s 轮询。**全矩阵仅 5 条走 WS**（#1 在线询盘 / #8 报价即将截止 / #10 供应商已选定 / #22 待选定供应商 / #33 竞价中止；**客户端仅涉及 #1**），其余 14 条**不走 WS**（前端不得为其维护 WS 帧类型），其中 6 条另有邮件通道、8 条仅 inbox；均靠 30–60s 轮询兜底送达 | N13-N15, N22-N23, N25 |
 | CL57 | 消息类型区分：**inbox 通知**（全矩阵口径 18 条事件——除 #1 外全部写 inbox，N22；TTL 180 天；**各角色实际 inbox 子集见 AD72**）与**询盘会话消息**（独立集合、独立未读计数，见 2.4）分列展示，不混排；询盘入口在会话页，inbox 仅展示通知 | N16, N26, N35 |
 
@@ -274,7 +274,7 @@
 | 用户管理 | 高级管理 | user-svc | U1, U7-U8, U18 |
 | 审计日志 | 高级管理 | gateway → ES | GW5, 方案 §13.12 |
 | 证书管理 | 管理 / 高级管理 | user-svc（内部调 ca-svc gRPC；补发为用户自助，见 CL58） | U13, U21, CA2-CA5 |
-| 待人工处理 | 高级管理 | order-svc（+ user-svc / sourcing-svc 死信端点） | OR13, EV7, PAY17 |
+| 待人工处理 | 高级管理 | order-svc（+ user-svc / sourcing-svc / product-svc / notify-svc 死信端点） | OR13, OR20, EV7-EV8, PAY17, N37 |
 | 通知中心 | 全部内部角色 | notify-svc | N12-N25, N32-N36 |
 
 **无审批类页面：** 销售发券无需审批（AD13），竞价选定由高级管理直接执行（AD38）。
@@ -293,7 +293,7 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | AD3 | 订单统计卡片（**六组内容，数据源一律为 gateway gRPC `GetOrderStats`**）：**① 各状态订单数——外部 6 态 `PENDING` / `CONFIRMED` / `IN_PRODUCTION` / `SHIPPED` / `COMPLETED` / `CANCELLED`**（`GetOrderStats` 只暴露外部态：内部 10 态中 `SOURCING` / `SOURCING_REVIEW` / `SUPPLIER_SELECTED` 一律归入 `CONFIRMED`、`QC_PASSED` 归入 `IN_PRODUCTION`，**内部细分态不外泄**，OR10 为该映射的唯一源；本卡片与 OR11 列表的 10 态 `status`、CL43 详情时间线并存，**同一订单在不同页面状态名不同属预期**，卡片须注明「已合并寻源 / 质检等中间态」以免与列表对不上数）；**② 订单总数与总销售额**（`total_orders` / `total_revenue`——后者已扣 `coupon_amount`，与 ③–⑥ 各维度的行原价口径**不要求相等、禁止互相校验**，OR10 / PR20）；**③ 区域维度**（`by_region`：订单数 + 销售额；`GetOrderStats` 只回 `region_id`（1–9），**区域名由 gateway 按 `pkg/locale`（LO1）映射**，DB 不存区域表；脏 `region_id` WARN 跳过、不致整卡失败，U14 同款口径）；**④ 销售维度**（`by_sales`：`sales_name` 为下单一次性快照、改名不回写，**以 `sales_id` 为准、名称仅辅助展示**，允许与 user-svc 当前姓名不一致，OR10 / CR3 / EV3）；**⑤ 供应商维度**（`by_supplier`：**只有 `supplier_id`、无供应商名称**——`orders` 无 `supplier_name` 冗余列且 order-svc 无供应商副本（`user.supplier.changed` 仅 sourcing-svc 消费），卡片按 ID 展示或链至供应商详情，**不得为此让 order-svc 跨服务查询**，OR10）；**⑥ 品类维度**（`by_category`：L1 材质 code → 订单数 + 销售额，取自 `order_items.category` 下单快照；展示名经 PR3 的品类查询 REST（`categories.name_i18n`）取，前端不自行翻译）。**③–⑥ 的返回条数由 `top_n` 控制（0 = 不限，MVP 默认），前端按「TOP N」渲染并注明口径；`time_range` 为可选筛选交互（按 `orders.created_at`，缺省全量，OR10）；无数据时各金额一律为 `"0"`（USD）、不得渲染空值**。**`prepared_at` 不计入状态维度**（OR17）— gateway gRPC GetOrderStats | OR1, OR10, OR17, OR11, PR3, PR13, PR20, CR3, EV3, U14, CL43 |
-| AD4 | 支付统计卡片：总支付额/定金/尾款/成功率/退款金额 — gateway gRPC GetPaymentStats | PAY15 |
+| AD4 | 支付统计卡片：总支付额/定金/尾款/成功率/退款金额（**`deposit_amount` / `balance_amount` 由 `GetPaymentStatsResponse` 下发，PAY15**）— gateway gRPC GetPaymentStats | PAY15 |
 | AD5 | 用户统计卡片：注册总数 / 活跃客户数 / 供应商总数 / 角色分布（**6 角色**）/ 区域分布（区域名→人数，支持可选时间范围筛选）/ **待分配客户数（`unassigned_customers`，无绑定销售客户，可点击跳 AD51 的 `sales_id=unassigned` 清单）** — gateway gRPC 调 user-svc | U14, U8 |
 | AD6 | 产品统计卡片：产品总数/分类分布 — gateway gRPC 调 product-svc | PR9 |
 | AD7 | 寻源统计卡片：竞价数/报价数/中标率/供应商参与度 — gateway gRPC GetSourcingStats | S20 |
@@ -307,7 +307,7 @@
 | AD10 | **会话列表**：数据源 `GET /api/v1/conversations`（N39，游标分页，按最后消息时间倒序），展示对方摘要、**会话维度未读数**（`GET /api/v1/conversations/unread-count`，N40，与 inbox 未读数**分列展示**）与最后消息摘要，HTMX「加载更多」。打开会话后调 `POST /api/v1/conversations/{id}/read` 上报已读位点（N42）。**无独立询盘单列表** | N26, N34, N36, N39, N40, N42 |
 | AD11 | 会话详情：与客户一对一沟通（**售前询盘与售后共用同一条会话**），历史消息按 `seq` 升序、游标分页加载；会话未读与 inbox 未读分列 | N3, N5, N26-N27 |
 | AD12 | 在线询盘入口：嵌入 WebSocket 聊天组件，连接与补投口径同 FW16/FW18 | N1-N3, N24 |
-| AD13 | **发放优惠券**（销售让利唯一路径）：从既有模板中选取（**模板列表数据源 `GET /api/v1/sales/coupon-templates`（只读、无 CRUD）**）一张定向发给**本人绑定客户**（`RequireRole(sales)`；服务端经 user-svc `GetUser` 校验目标客户绑定关系，非本人名下客户 → 403，前端原样展示该错误），**无需管理审批**；折扣率与规则由模板给定，销售不能自定义；发券成功后客户刷新询价车即可见（#26） | PR15, PR12 |
+| AD13 | **发放优惠券**（销售让利唯一路径）：从既有模板中选取（**模板列表数据源 `GET /api/v1/sales/coupon-templates`（只读、无 CRUD）**）一张定向发给**本人绑定客户**（`RequireRole(sales)`；服务端经 user-svc `GetUser` 校验目标客户绑定关系，非本人名下客户 → 403，配额超限 → 409，前端原样展示服务端稳定文案），**无需管理审批**；折扣率与规则由模板给定，销售不能自定义；发券成功后客户刷新询价车即可见（#26） | PR15, PR12 |
 | AD14 | 接收客户发来的**选品清单卡片**（`kind=product_list`）：只读展示商品 / 规格 / 数量 / 快照价与合计 | N29-N30, FW20 |
 
 ### 3.4 订单管理
@@ -360,8 +360,8 @@
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
-| AD47 | 产品 CRUD（**SPU 粒度 = 材质 + 花色系列**）：名称 / 描述 / **分类（L1 材质单层下拉，固定 5 值）** / **花色 `pattern`** + **SKU 行 inline 编辑（器型下拉 `plates` / `bowls` / `cups-mugs` / `serving` / `set`、尺寸 `size_label`、结构化规格 `specs`、参考价 `base_price`、起订量 `moq`；套装即 `set` 行，组成描述写 `specs.composition`，PR1）——`skus[]` 随创建 / 编辑请求全量覆盖（PR2），无独立 SKU 端点**。HTMX 表单提交 + partial 刷新列表。**编辑表单数据源为 `GET /api/v1/admin/products/{id}`（全状态，含草稿/下架，§9.2），列表为 `GET /api/v1/admin/products`** | PR1-PR3 |
-| AD49 | 媒体管理：**仅图片上传**（RustFS 预签名直传 `product-media` / `promotion-media` bucket，两者均**公开读**、读取走 `S3_PUBLIC_ENDPOINT` 公开端点直链）。上传限制见 FW13（图片 ≤10MB，jpeg/png/webp，**无视频 / 无 mp4 分支**），多文件拖拽上传 + 预览；上传回流复核通过后**同步**生成缩略图（PR7 / GC47），上传完成的响应返回后列表即展示 WebP 缩略图 | PR5-PR7, FW13-FW14 |
+| AD47 | 产品 CRUD（**SPU 粒度 = 材质 + 花色系列**）：名称 / 描述 / **分类（L1 材质单层下拉，固定 5 值）** / **花色 `pattern`** / **可选置顶 `featured`（首页推荐置顶，PR22）** + **SKU 行 inline 编辑（器型下拉 `plates` / `bowls` / `cups-mugs` / `serving` / `set`、尺寸 `size_label`、结构化规格 `specs`、参考价 `base_price`（必须 > 0）、起订量 `moq`；套装即 `set` 行，组成描述写 `specs.composition`，PR1）——`skus[]` 随创建 / 编辑请求全量覆盖（PR2），无独立 SKU 端点**。HTMX 表单提交 + partial 刷新列表。**编辑表单数据源为 `GET /api/v1/admin/products/{id}`（全状态，含草稿/下架，§9.2），列表为 `GET /api/v1/admin/products`** | PR1-PR3 |
+| AD49 | 媒体管理：**仅图片上传**（RustFS 预签名直传 `product-media` / `promotion-media` bucket，两者均**公开读**，前端直接使用 product-svc 返回的完整公开 URL，不读取 env、不自行拼接）。上传限制见 FW13（图片 ≤10MB，jpeg/png/webp，**无视频 / 无 mp4 分支**），多文件拖拽上传 + 预览；`product-media` 分 `gallery` 与 `detail`：gallery 可多张、回流后只生成 card 图；detail 每 SPU 仅一张，源图须为 **2:5 且宽度 ≥1200**，回流后固定输出 **1200×3000 WebP**，比例不符或宽度不足即拒绝、不裁剪不补边；`promotion-media` 仅 gallery card。列表展示 card，详情编辑区单独展示并预览该唯一 detail 长图 | PR5-PR7, FW13-FW14 |
 | AD50 | 产品搜索（管理端）：全文搜索 + 分类筛选（**L1 材质单层**），用于快速定位编辑目标（**数据源 `GET /api/v1/admin/products`，含草稿/在售/下架全状态，§9.2**） | PR8 |
 
 ### 3.9 客户管理（销售/管理）
@@ -386,13 +386,13 @@
 |---|------|-------------|
 | AD57 | 优惠券模板 CRUD（`RequireRole(admin, senior_admin)`，由 **product-svc 优惠券模块**提供）：**只有单价折扣券一种**——名称 / 折扣率 / 适用品类（**L1 材质**）/ 限定条件（花色、最小订单数量、客户、区域）/ 有效期 / 配额 / **定时与行为触发规则字段（`schedule_type` / `schedule_at` / `trigger_type` / `target_scope` / `enabled`，AD58「规则查看」的编辑入口，PR12）**。**无满减券、无叠加规则**；**删除为软删**（`enabled=0`，已发放实例仍可核验核销，PR12）。HTMX 表单 + 列表 | PR12, PR20 |
 | AD58 | 发放管理（**三种模式**）：① **定时**（节日 / 黑五，优惠券模块内 cron + Redis leader 选举；规则落模板扩展字段 `schedule_type` / `schedule_at` / `target_scope` / `enabled`（PR12），在 AD57 模板表单内编辑）② **行为触发**（消费 `order.completed` 按规则发放；规则落模板扩展字段 `trigger_type` / `target_scope` / `enabled`（PR14 ②），同在模板表单编辑）③ **手动**（本页：选择模板 → 选择目标客户/全量 → 生成 coupon_instances，可批量可定向；**"全量"由服务端调 user-svc `ListUserIDsByRole("customer")` 取 active 客户清单（PR14 ③），前端无需也不得本地枚举客户**）。①② 为后端自动，本页提供**规则查看**（= 模板列表中 `enabled=true` 且 `schedule_type!=none` 或 `trigger_type!=none` 的子集）与手动发放入口；发券成功发布 #26 | PR12, PR14, PR10 |
-| AD59 | 发放统计：已发放/已使用/已过期数量（**已过期按 `status='expired'` 计数，PR10**；数据源 `GET /api/v1/admin/coupons/stats`）+ 核销记录（数据源 `GET /api/v1/admin/coupons/usages`，核销以 `coupon_usages.idempotency_key` UNIQUE 为权威判据） | PR11, PR14, PR18 |
+| AD59 | 发放统计：已发放/已使用/已过期数量（**已过期按 `status='expired'` 计数，PR10**；数据源 `GET /api/v1/admin/coupons/stats`）+ 核销记录（数据源 `GET /api/v1/admin/coupons/usages`，核销以 `coupon_usages.idempotency_key` UNIQUE 为权威判据；**核销列表只含当前有效核销，回滚删除的核销行由 PR11 审计留痕；统计查询参数与响应字段见 §9.2**） | PR11, PR14, PR18 |
 
 ### 3.12 用户管理（高级管理）
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
-| AD63 | 员工账号管理（**全部端点——列表/详情/创建/编辑/禁用启用/重置口令——均 `RequireRole(senior_admin)` 门禁**）：创建时填写姓名（**必填**，≤128）、工号（employee_no，全局唯一，重复工号 409）、区域/国家（同注册页静态列表）、语言（**必填**）并分配角色（**4 个内部角色**：销售/驻场监造/管理/高级管理）；初始密码由创建者指定（**强度校验同 CL1：最小长度 10 且含字母+数字**），员工首登强制改密（见 AD1）；**重置口令入口**：调 `POST /api/v1/admin/employees/{id}/reset-password`（U18 / GC33），**页面不展示口令明文**（仅提示"已发送至该员工邮箱"），成功后该员工全部会话被吊销、需重新登录并改密 | U18, GC33, U7-U8 |
+| AD63 | 员工账号管理（**全部端点——列表/详情/创建/编辑/禁用启用/重置口令——均 `RequireRole(senior_admin)` 门禁**）：创建时填写姓名（**必填**，≤128）、工号（employee_no，全局唯一，重复工号 409）、区域/国家（同注册页静态列表）、语言（**必填**）并分配角色（**4 个内部角色**：销售/驻场监造/管理/高级管理）；初始密码由创建者指定（**强度校验同 CL1：长度 10–128 且含字母+数字**），员工首登强制改密（见 AD1）；**重置口令入口**：调 `POST /api/v1/admin/employees/{id}/reset-password`（U18 / GC33），**页面不展示口令明文**（仅提示"已发送至该员工邮箱"），成功后该员工全部会话被吊销、需重新登录并改密 | U18, GC33, U7-U8 |
 | AD64 | **供应商管理无账号创建入口**（供应商公开自助注册，U2 / U20）；**待审核列表 + 通过 / 拒绝操作见 AD56**。审核通过后由管理员在 AD55 维护能力标签（无标签供应商不进入寻源匹配，S4） | U19-U20, U9 |
 | AD65 | 角色分配/变更：下拉仅 **4 个内部角色**（销售/驻场监造/管理/高级管理；客户与供应商**均由公开注册产生**（U2，供应商注册后待审核 U20），均不可在员工管理里分配），变更后立即生效——后端先吊销该员工全部会话再落库，强制重新登录 | U7 |
 

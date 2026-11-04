@@ -22,7 +22,7 @@ import (
 // 组件四的 service 流程测试使用各自的 fake store，与本替身不混用。
 type countingStore struct {
 	calls    int
-	contract *ContractRecord // FindContractByOrderID / FindContractByOrderIDTx 的预置返回值
+	contract *ContractRecord // FindContractByOrderID 的预置返回值（MR107：Tx 变体已删）
 }
 
 func (f *countingStore) CreateContract(context.Context, *ContractRecord) error {
@@ -44,10 +44,6 @@ func (f *countingStore) VoidContract(context.Context, string, time.Time) error {
 func (f *countingStore) FindSignatureByOrderID(context.Context, string) (*SignatureRecord, error) {
 	f.calls++
 	return nil, nil
-}
-func (f *countingStore) FindContractByOrderIDTx(context.Context, *sql.Tx, string) (*ContractRecord, error) {
-	f.calls++
-	return f.contract, nil
 }
 func (f *countingStore) FindSignatureByOrderIDTx(context.Context, *sql.Tx, string) (*SignatureRecord, error) {
 	f.calls++

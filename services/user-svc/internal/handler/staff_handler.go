@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/middleware"
@@ -101,11 +102,11 @@ func (h *StaffHandler) Create(c *gin.Context) {
 		return
 	}
 	if !model.ValidPassword(req.Password) {
-		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: at least 10 characters containing letters and digits"))
+		respondError(c, apperr.ErrInvalidParam.WithMessage("password too weak: 10-128 characters containing letters and digits"))
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || runeCount(name) > model.MaxNameLen {
+	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLen {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("name is required and must not exceed 128 characters"))
 		return
 	}

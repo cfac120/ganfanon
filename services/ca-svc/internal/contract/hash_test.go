@@ -22,10 +22,7 @@ func TestSHA256Hex(t *testing.T) {
 }
 
 func TestIPDigestHMAC(t *testing.T) {
-	masterKey := make([]byte, 32)
-	for i := range masterKey {
-		masterKey[i] = byte(i + 1)
-	}
+	masterKey := testMasterKey() // MR123：与 testServiceWithFinder 共用定值密钥单源
 
 	t.Run("同 IP 同摘要", func(t *testing.T) {
 		d1, err := ipDigestHMAC(masterKey, "192.0.2.1")

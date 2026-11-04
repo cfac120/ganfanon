@@ -92,7 +92,7 @@ global:
 
   jwt:
     secret: change-me-in-production
-    secretPrev: ""   # JWT_SECRET_PREV（附表 210）：轮换期保留的上一把密钥，默认空
+    secretPrev: ""   # JWT_SECRET_PREV（GC43 主表 JWT_SECRET / JWT_SECRET_PREV 行）：轮换期保留的上一把密钥，默认空
 
   # SMTP 邮件发送（user-svc OTP 直发 U2；notify-svc 纯邮件事件 N19 共用）
   smtp:
@@ -144,6 +144,9 @@ services:
     db: user_db
     redis: true
     kafka: true
+    # GC43 主表归属列：topic 键按「对应发布与消费服务」逐服务注入（与 services/<svc>/.env.example 同集合，
+    # 注入而不消费即缺陷 C11）；user-svc 仅发布 user-events
+    kafkaTopics: [user]
     grpc: true
     headless: true    # gRPC 被调方（notify-svc/gateway 拨号）：渲染 {name}-headless Service 供 dns:// 客户端负载均衡
     replicaCount: 2
@@ -160,6 +163,7 @@ services:
     db: product_db
     redis: true       # 优惠券模块：定时发放 cron leader（GC28）+ 核销幂等/互斥键（GC17 coupon:*）
     kafka: true
+    kafkaTopics: [coupon, order]   # 发布 coupon-events（PR10）+ 消费 order-events（PR14 ② 行为发券）
     grpc: true
     headless: true    # gRPC 被调方（order-svc/gateway 拨号）
     replicaCount: 2
@@ -172,6 +176,7 @@ services:
     db: order_db
     redis: true       # GC17 附表 B 的 order 账号：order:seq:*（OR18 日序号取号）+ lock:cron-leader-order + upload:presign*（GC29a 单据预签名）
     kafka: true
+    kafkaTopics: [order, sourcing, payment]   # 发布 order-events；消费 sourcing-events 与 payment-events（GC19 附表消费组）
     grpc: true
     headless: true    # gRPC 被调方（gateway 拨号）
     replicaCount: 2
@@ -184,6 +189,7 @@ services:
     db: sourcing_db
     redis: true       # 报价截止定时器 SETNX leader 选举（S7：lock:cron-leader-sourcing，多副本防重复截止判定）
     kafka: true
+    kafkaTopics: [sourcing, order, user]   # 发布 sourcing-events；消费 order-events（S2 / S17）与 user-events（S5 / S22 副本）
     grpc: true
     headless: true    # gRPC 被调方（仅 gateway 拨号；order-svc 与本服务纯 Kafka 通信，见 S18）
     replicaCount: 2
@@ -194,10 +200,12 @@ services:
   payment-svc:
     port: 8085
     metricsPort: 9085 # 纯 gRPC 服务的独立指标 HTTP 端点（/metrics，Prometheus 抓取，GC1）
-    hmacKey: ""       # PAYMENT_HMAC_KEY（附表 210）：支付回调 HMAC 校验密钥，生产必填
+    hmacKey: ""       # PAYMENT_HMAC_KEY（GC43 主表 Secret=是 行）：pay_token 的 HMAC-SHA256 签名与验签密钥（PAY2 / PAY6），无默认值、缺失 fail-fast（GC43-B），生产必填
     db: payment_db
-    redis: true       # 支付幂等去重（idempotency_key 基于 Redis）
+    redis: true       # GC17 附表 B 的 payment 账号：pay:idem:* **仅作幂等加速层与在飞占位**；
+                      # 权威判据是 MySQL transactions.biz_no / refunds.refund_no UNIQUE，refunds.idempotency_key 仅审计留存（PAY1 / PAY5 / PAY8）
     kafka: true
+    kafkaTopics: [payment]   # 只发布 payment-events（OB8 直接发布，不消费任何 topic，PAY13）
     grpc: true        # 提供 gRPC server（供 order-svc 调用）
     headless: true    # gRPC 被调方（order-svc 拨号）
     pureGrpc: true    # 纯 gRPC 服务，无 HTTP server → 用 K8s 原生 gRPC 探针（GC1）
@@ -226,6 +234,7 @@ services:
     db: false         # 不使用 MySQL；消息存储使用 MongoDB
     redis: true       # WebSocket 会话追踪与频道订阅
     kafka: true
+    kafkaTopics: [order, sourcing, user, coupon]   # 消费四个 topic 的 18 条通知事件（§2.2）；**payment-events 不消费（PAY13 / GC19 附表消费组无 notify 组），故不注入该键**
     grpc: true
     replicaCount: 2
     resources:
@@ -244,8 +253,8 @@ networkPolicy:
   # Ingress 控制器所在 namespace（R420-2）：`ingress-all` 按 namespace 标签精确匹配，
   # 不再放行任意 namespace（K8s 自动为每个 namespace 打 `kubernetes.io/metadata.name` 标签）
   ingressNamespace: ingress-nginx
-  # kubelet 探针网段（R420-3）：非空时在业务端口规则追加 ipBlock——强制 NetworkPolicy 的 CNI 下
-  # kubelet 的 /health /ready 探针同样受策略约束（k3s 可填节点 PodCIDR）；留空 = 不渲染
+  # kubelet 探针来源网段（探针通常来自节点 IP，不是 PodCIDR）：非空时仅为探针端口追加 ipBlock。
+  # 本地 k3s 默认 Flannel 可留空（开发豁免）；staging/prod 必须填覆盖全部节点的实际 VPC 子网 CIDR，空值触发 fail-fast。
   kubeletPodCIDR: ""
   # 业务端口入站矩阵（值为同 namespace 组件名列表；"ingress-all" = 放行 ingressNamespace 下的
   # Ingress 控制器，供其访问 gateway/notify-svc）
@@ -271,12 +280,12 @@ migration:
   # 序号不要求连续（缺号封存不复用，golang-migrate 按文件名排序应用）。
   expectedVersions:
     user-svc: 3      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox（未上线合并，历史序号 5-8 已回并 create）
-    product-svc: 0
+    product-svc: 3   # 000001_create_product_tables / 000002_create_coupon_tables / 000003_create_consumer_tables
     order-svc: 0
     sourcing-svc: 0
     payment-svc: 0
     ca-svc: 5        # 000001_create_certificates + 000002_create_ca_root + 000004_create_contracts + 000005_create_signatures（序号 3 空缺：原 000003_alter_certificates_as_of 在未建库窗口内已删除、列变更并入 000001 / 000002）
-  # batch 1: 无跨服务 schema 依赖，并行迁移（权重 0，Helm 不保证执行顺序即并行语义）
+  # batch 1: 无跨服务 schema 依赖；同权重 hook 仍按名称逐个创建并等待完成，实际串行迁移（DP3）
   # DP3：user_db / product_db（含优惠券模板 / 实例 / 核销表）/ payment_db / ca_db（含合同与签名表）
   batch1:
     - user-svc

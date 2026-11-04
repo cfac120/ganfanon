@@ -13,11 +13,14 @@ import (
 	"time"
 )
 
+// caRootValidityYears 是根 CA 自签有效期年数（CA1/CA2 登记：10 年，MR103 常量化）。
+const caRootValidityYears = 10
+
 // InitCA 幂等 + 并发安全地得到根 CA：已有记录则解密加载，空表时自签并以 INSERT IGNORE 写入。
 // masterKey 必须 32 字节（AES-256-GCM）。
 func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certificate, *rsa.PrivateKey, error) {
-	if len(masterKey) != 32 {
-		return nil, nil, fmt.Errorf("ca: master key must be 32 bytes, got %d", len(masterKey))
+	if len(masterKey) != aesGCMKeyBytes {
+		return nil, nil, fmt.Errorf("ca: master key must be %d bytes, got %d", aesGCMKeyBytes, len(masterKey))
 	}
 
 	cert, private, err := parseRootCA(ctx, store, masterKey)
@@ -25,7 +28,8 @@ func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certifica
 		return cert, private, err
 	}
 
-	private, err = rsa.GenerateKey(rand.Reader, 2048)
+	// 根 CA 自举位数与用户证书下限同源（minRSAKeyBits，MR103）。
+	private, err = rsa.GenerateKey(rand.Reader, minRSAKeyBits)
 	if err != nil {
 		return nil, nil, fmt.Errorf("ca: generate private key: %w", err)
 	}
@@ -42,7 +46,7 @@ func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certifica
 			CommonName: "CeramicTrade CA",
 		},
 		NotBefore:             now,
-		NotAfter:              now.AddDate(10, 0, 0),
+		NotAfter:              now.AddDate(caRootValidityYears, 0, 0),
 		IsCA:                  true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
@@ -77,7 +81,8 @@ func InitCA(ctx context.Context, store Store, masterKey []byte) (*x509.Certifica
 		// 并发竞态判负：另一副本已先写入，读回胜出者的根证书。
 		// INSERT IGNORE 也会静默吞掉非重复键错误（如数据截断）并返回 affected=0，
 		// 此时回读可能命中空记录，必须显式拒绝 nil 证书，避免 nil 根证书流入签发路径。
-		cert, private, err := parseRootCA(ctx, store, masterKey)
+		// 显式赋值而非 `:=`：避免遮蔽外层 cert/private/err（改后返回的即回读结果）。
+		cert, private, err = parseRootCA(ctx, store, masterKey)
 		if err == nil && (cert == nil || private == nil) {
 			return nil, nil, fmt.Errorf("ca: root CA record missing after insert race")
 		}

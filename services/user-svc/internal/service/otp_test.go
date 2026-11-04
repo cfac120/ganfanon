@@ -51,7 +51,7 @@ func newTestRDB(t *testing.T) *redis.Client {
 }
 
 // initTestLogger 为触发 WARN 日志路径的测试初始化全局 logger
-// （rbac_test.go spoof 测试同款做法；L13：logger.L() 未初始化会 panic）。
+// （L13：logger.L() 未初始化会 panic；与 auth_race_internal_test.go 的日志初始化同款做法）。
 func initTestLogger(t *testing.T) {
 	t.Helper()
 	prevLogger := logger.Current()

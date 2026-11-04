@@ -1,4 +1,3 @@
-// Package service 是 user-svc 的业务服务层（分层约定见 auth.go 包注释）。
 package service
 
 import (
@@ -43,7 +42,7 @@ type OTPService struct {
 // NewOTPService 组装 OTPService：rdb 存验证码与限频计数，mailer 投递邮件。
 // loc 可选（业务时区，缺省 Asia/Shanghai，GC17 附表 A）。
 func NewOTPService(rdb *redis.Client, mailer Mailer, loc ...*time.Location) *OTPService {
-	s := &OTPService{rdb: rdb, mailer: mailer, loc: shanghaiLoc()}
+	s := &OTPService{rdb: rdb, mailer: mailer, loc: ShanghaiLocation()}
 	if len(loc) > 0 && loc[0] != nil {
 		s.loc = loc[0]
 	}

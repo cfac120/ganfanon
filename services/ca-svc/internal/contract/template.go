@@ -61,16 +61,6 @@ type contractItemView struct {
 	Subtotal      string
 }
 
-// executeContractTemplate 渲染合同 HTML。html/template 对用户可控输入自动转义（GC38：
-// 合同 HTML 视同出库）；模板输出字节串即 canonical_text（CT2，逐字节原文、无后处理）。
-func executeContractTemplate(view contractView) (string, error) {
-	var buf bytes.Buffer
-	if err := contractTemplate.Execute(&buf, view); err != nil {
-		return "", fmt.Errorf("contract: execute template: %w", err)
-	}
-	return buf.String(), nil
-}
-
 // contractTemplateText 版面骨架（CT2）：买方主体 → 卖方主体（SellerLegalName 常量）+
 // 销售联系人 → 合同日期 → 明细表 → 优惠减免行 → 总额 → 定金 / 尾款 → PaymentTerms →
 // 质量等级名称行 → DeliveryTerms。金额一律两位小数、无千分位。
@@ -103,4 +93,15 @@ const contractTemplateText = `<!DOCTYPE html>
 `
 
 // contractTemplate 在包初始化期 Must 编译——模板语法错误属代码缺陷，启动即败。
+// MR116：紧随其依赖的 contractTemplateText 定义，使用它的函数排在其后（定义在前、使用在后）。
 var contractTemplate = template.Must(template.New("contract").Parse(contractTemplateText))
+
+// executeContractTemplate 渲染合同 HTML。html/template 对用户可控输入自动转义（GC38：
+// 合同 HTML 视同出库）；模板输出字节串即 canonical_text（CT2，逐字节原文、无后处理）。
+func executeContractTemplate(view contractView) (string, error) {
+	var buf bytes.Buffer
+	if err := contractTemplate.Execute(&buf, view); err != nil {
+		return "", fmt.Errorf("contract: execute template: %w", err)
+	}
+	return buf.String(), nil
+}

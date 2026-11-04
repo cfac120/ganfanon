@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 
 	"go.uber.org/zap"
 
@@ -257,50 +259,17 @@ func (s *SupplierService) Edit(ctx context.Context, supplierID string, req Suppl
 	}
 
 	// 值域校验 + 实际变更集计算
-	var namePtr, countryPtr, langPtr *string
-	var regionPtr *int8
-	if req.Name != nil {
-		t := strings.TrimSpace(*req.Name)
-		if t == "" || utf8Len(t) > model.MaxNameLen {
-			return nil, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
-		}
-		if t != u.Name {
-			namePtr = &t
-		}
+	changes, err := computeSupplierChanges(u, req)
+	if err != nil {
+		return nil, err
 	}
-	if req.Country != nil {
-		if !model.ValidCountry(*req.Country) {
-			return nil, apperr.ErrInvalidParam.WithMessage("invalid country code")
-		}
-		if *req.Country != u.Country {
-			countryPtr = req.Country
-		}
-	}
-	if req.Language != nil {
-		if !model.ValidLanguage(*req.Language) {
-			return nil, apperr.ErrInvalidParam.WithMessage("invalid language")
-		}
-		if *req.Language != u.Language {
-			langPtr = req.Language
-		}
-	}
-	if req.RegionID != nil {
-		if !model.ValidRegionIDInt(*req.RegionID) {
-			return nil, apperr.ErrInvalidParam.WithMessage("invalid region_id")
-		}
-		if int16(*req.RegionID) != u.RegionID {
-			r := int8(*req.RegionID)
-			regionPtr = &r
-		}
-	}
-
-	if namePtr == nil && countryPtr == nil && langPtr == nil && regionPtr == nil {
+	if !changes.any() {
 		// 幂等：无实际变更，返回当前详情
 		return s.GetSupplier(ctx, supplierID)
 	}
 
 	// region_id 变更先吊销全部会话（fail-closed，U19）
-	if regionPtr != nil {
+	if changes.regionID != nil {
 		// U24：吊销受 2s store 调用预算约束（与 M4 同值），超时按 store 不可用 fail-closed
 		lctx, cancel := storeCtx(ctx)
 		err := s.tokenStore.RevokeAll(lctx, supplierID)
@@ -313,14 +282,14 @@ func (s *SupplierService) Edit(ctx context.Context, supplierID string, req Suppl
 	}
 
 	newName := u.Name
-	if namePtr != nil {
-		newName = *namePtr
+	if changes.name != nil {
+		newName = *changes.name
 	}
 	if err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := s.store.UpdateProfileTx(ctx, tx, supplierID, namePtr, langPtr, countryPtr, regionPtr, time.Now()); err != nil {
+		if err := s.store.UpdateProfileTx(ctx, tx, supplierID, changes.name, changes.language, changes.country, changes.regionID, time.Now()); err != nil {
 			return err
 		}
-		if namePtr != nil {
+		if changes.name != nil {
 			if err := appendUserNameChanged(ctx, tx, supplierID, newName); err != nil {
 				return err
 			}
@@ -361,8 +330,6 @@ func (s *SupplierService) Edit(ctx context.Context, supplierID string, req Suppl
 //     审计 action=supplier_enabled result=recovered_from_rejected；
 //   - 同值重复提交幂等（不写审计不发事件）；成功 204（无响应体，§九 ⑦）。
 func (s *SupplierService) SetStatus(ctx context.Context, supplierID, status, operatorID string) error {
-	l := logger.LFromContext(ctx)
-
 	u, err := s.requireSupplier(ctx, supplierID)
 	if err != nil {
 		return err
@@ -380,78 +347,92 @@ func (s *SupplierService) SetStatus(ctx context.Context, supplierID, status, ope
 	now := time.Now()
 	switch status {
 	case model.UserStatusDisabled:
-		// U24：吊销受 2s store 调用预算约束（与 M4 同值），超时按 store 不可用 fail-closed
-		lctx, cancel := storeCtx(ctx)
-		err := s.tokenStore.RevokeAll(lctx, supplierID)
-		cancel()
-		if err != nil {
-			l.Error("supplier: revoke sessions for disable failed",
-				zap.String("supplier_id", supplierID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to disable supplier, please try again later")
-		}
-		if err := s.withTx(ctx, func(tx *sql.Tx) error {
-			updated, err := s.store.UpdateStatusTx(ctx, tx, supplierID, u.Status, model.UserStatusDisabled, now)
-			if err != nil {
-				return err
-			}
-			if !updated {
-				return errStatusConflict
-			}
-			current, err := s.store.GetUserByIDTx(ctx, tx, supplierID, true)
-			if err != nil {
-				return err
-			}
-			tags, err := s.store.GetSupplierTagsTx(ctx, tx, supplierID)
-			if err != nil {
-				return err
-			}
-			return appendSupplierChanged(ctx, tx, supplierID, current.Name, model.UserStatusDisabled, tags, false)
-		}); err != nil {
-			if errors.Is(err, errStatusConflict) {
-				// 并发/重复状态迁移按状态机兜底返 409（§九 通用约定 ⑧③ / GC2）。
-				// 文案取哨兵默认值：E1 禁对包级哨兵取地址，只能经 WithMessage 拿副本指针。
-				return apperr.ErrFailedPrecondition.WithMessage("failed precondition")
-			}
-			l.Error("supplier: disable failed", zap.String("supplier_id", supplierID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to disable supplier, please try again later")
-		}
-		logger.AuditWithFields(l, operatorID, auditActionSupplierMasterChanged, "supplier:"+supplierID, "success",
-			zap.String("operator_id", operatorID))
+		return s.disableSupplier(ctx, u, operatorID, now)
 	case model.UserStatusActive:
-		// 恢复路径（disabled → active）：不区分禁用来源，统一发 #32 + supplier.changed（2026-10-26 裁决）
-		if err := s.withTx(ctx, func(tx *sql.Tx) error {
-			updated, err := s.store.UpdateStatusTx(ctx, tx, supplierID, model.UserStatusDisabled, model.UserStatusActive, now)
-			if err != nil {
-				return err
-			}
-			if !updated {
-				return errStatusConflict
-			}
-			current, err := s.store.GetUserByIDTx(ctx, tx, supplierID, true)
-			if err != nil {
-				return err
-			}
-			// #32（result=approved，目标=供应商本人）+ supplier.changed 全量同步
-			if err := appendSupplierReviewCompleted(ctx, tx, supplierID, reviewResultApproved, u.ID); err != nil {
-				return err
-			}
-			tags, err := s.store.GetSupplierTagsTx(ctx, tx, supplierID)
-			if err != nil {
-				return err
-			}
-			return appendSupplierChanged(ctx, tx, supplierID, current.Name, model.UserStatusActive, tags, false)
-		}); err != nil {
-			if errors.Is(err, errStatusConflict) {
-				// 并发/重复状态迁移按状态机兜底返 409（§九 通用约定 ⑧③ / GC2）。
-				// 文案取哨兵默认值：E1 禁对包级哨兵取地址，只能经 WithMessage 拿副本指针。
-				return apperr.ErrFailedPrecondition.WithMessage("failed precondition")
-			}
-			l.Error("supplier: enable failed", zap.String("supplier_id", supplierID), zap.Error(err))
-			return apperr.ErrServiceUnavailable.WithMessage("failed to enable supplier, please try again later")
-		}
-		logger.AuditWithFields(l, operatorID, auditActionSupplierEnabled, "supplier:"+supplierID, "recovered_from_rejected",
-			zap.String("operator_id", operatorID))
+		return s.enableSupplier(ctx, u, operatorID, now)
 	}
+	return nil
+}
+
+// disableSupplier active → disabled：先 RevokeAll（fail-closed，同 U18 员工禁用时序），
+// 再事务内 CAS 落库并发布 supplier.changed（U22）。
+func (s *SupplierService) disableSupplier(ctx context.Context, u *model.User, operatorID string, now time.Time) error {
+	l := logger.LFromContext(ctx)
+	// U24：吊销受 2s store 调用预算约束（与 M4 同值），超时按 store 不可用 fail-closed
+	lctx, cancel := storeCtx(ctx)
+	err := s.tokenStore.RevokeAll(lctx, u.ID)
+	cancel()
+	if err != nil {
+		l.Error("supplier: revoke sessions for disable failed",
+			zap.String("supplier_id", u.ID), zap.Error(err))
+		return apperr.ErrServiceUnavailable.WithMessage("failed to disable supplier, please try again later")
+	}
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		updated, err := s.store.UpdateStatusTx(ctx, tx, u.ID, u.Status, model.UserStatusDisabled, now)
+		if err != nil {
+			return err
+		}
+		if !updated {
+			return errStatusConflict
+		}
+		current, err := s.store.GetUserByIDTx(ctx, tx, u.ID, true)
+		if err != nil {
+			return err
+		}
+		tags, err := s.store.GetSupplierTagsTx(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		return appendSupplierChanged(ctx, tx, u.ID, current.Name, model.UserStatusDisabled, tags, false)
+	}); err != nil {
+		if errors.Is(err, errStatusConflict) {
+			// 并发/重复状态迁移按状态机兜底返 409（§九 通用约定 ⑧③ / GC2）。
+			// 文案取哨兵默认值：E1 禁对包级哨兵取地址，只能经 WithMessage 拿副本指针。
+			return apperr.ErrFailedPrecondition.WithMessage("failed precondition")
+		}
+		l.Error("supplier: disable failed", zap.String("supplier_id", u.ID), zap.Error(err))
+		return apperr.ErrServiceUnavailable.WithMessage("failed to disable supplier, please try again later")
+	}
+	logger.AuditWithFields(l, operatorID, auditActionSupplierMasterChanged, "supplier:"+u.ID, "success",
+		zap.String("operator_id", operatorID))
+	return nil
+}
+
+// enableSupplier disabled → active（U20 恢复路径）：不区分禁用来源，统一发 #32
+// （result=approved，目标=供应商本人）+ supplier.changed 全量同步（2026-10-26 裁决）。
+func (s *SupplierService) enableSupplier(ctx context.Context, u *model.User, operatorID string, now time.Time) error {
+	l := logger.LFromContext(ctx)
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		updated, err := s.store.UpdateStatusTx(ctx, tx, u.ID, model.UserStatusDisabled, model.UserStatusActive, now)
+		if err != nil {
+			return err
+		}
+		if !updated {
+			return errStatusConflict
+		}
+		current, err := s.store.GetUserByIDTx(ctx, tx, u.ID, true)
+		if err != nil {
+			return err
+		}
+		if err := appendSupplierReviewCompleted(ctx, tx, u.ID, reviewResultApproved, u.ID); err != nil {
+			return err
+		}
+		tags, err := s.store.GetSupplierTagsTx(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		return appendSupplierChanged(ctx, tx, u.ID, current.Name, model.UserStatusActive, tags, false)
+	}); err != nil {
+		if errors.Is(err, errStatusConflict) {
+			// 并发/重复状态迁移按状态机兜底返 409（§九 通用约定 ⑧③ / GC2）。
+			// 文案取哨兵默认值：E1 禁对包级哨兵取地址，只能经 WithMessage 拿副本指针。
+			return apperr.ErrFailedPrecondition.WithMessage("failed precondition")
+		}
+		l.Error("supplier: enable failed", zap.String("supplier_id", u.ID), zap.Error(err))
+		return apperr.ErrServiceUnavailable.WithMessage("failed to enable supplier, please try again later")
+	}
+	logger.AuditWithFields(l, operatorID, auditActionSupplierEnabled, "supplier:"+u.ID, "recovered_from_rejected",
+		zap.String("operator_id", operatorID))
 	return nil
 }
 
@@ -528,13 +509,58 @@ func (s *SupplierService) Review(ctx context.Context, supplierID, action, reason
 	return nil
 }
 
-// utf8Len 统计 rune 数（name 长度校验）。
-func utf8Len(s string) int {
-	n := 0
-	for range s {
-		n++
+// supplierChanges 供应商编辑的实际变更集（nil = 该字段不变更）。
+type supplierChanges struct {
+	name     *string
+	country  *string
+	language *string
+	regionID *int8
+}
+
+// any 是否至少有一个字段实际变更。
+func (c supplierChanges) any() bool {
+	return c.name != nil || c.country != nil || c.language != nil || c.regionID != nil
+}
+
+// computeSupplierChanges 值域校验 + 实际变更集计算（只判定不落库）：字段值域一律委托
+// model 层（区域 / 国家 / 语言，单一事实源），同值不计入变更集（§九 ⑧② 幂等口径）。
+func computeSupplierChanges(u *model.User, req SupplierUpdateReq) (supplierChanges, error) {
+	var c supplierChanges
+	if req.Name != nil {
+		t := strings.TrimSpace(*req.Name)
+		if t == "" || utf8.RuneCountInString(t) > model.MaxNameLen {
+			return c, apperr.ErrInvalidParam.WithMessage("name must not be empty and must not exceed 128 characters")
+		}
+		if t != u.Name {
+			c.name = &t
+		}
 	}
-	return n
+	if req.Country != nil {
+		if !model.ValidCountry(*req.Country) {
+			return c, apperr.ErrInvalidParam.WithMessage("invalid country code")
+		}
+		if *req.Country != u.Country {
+			c.country = req.Country
+		}
+	}
+	if req.Language != nil {
+		if !model.ValidLanguage(*req.Language) {
+			return c, apperr.ErrInvalidParam.WithMessage("invalid language")
+		}
+		if *req.Language != u.Language {
+			c.language = req.Language
+		}
+	}
+	if req.RegionID != nil {
+		if !model.ValidRegionIDInt(*req.RegionID) {
+			return c, apperr.ErrInvalidParam.WithMessage("invalid region_id")
+		}
+		if int16(*req.RegionID) != u.RegionID {
+			r := int8(*req.RegionID)
+			c.regionID = &r
+		}
+	}
+	return c, nil
 }
 
 // supplierItemFromRow 映射 store.SupplierRow 为列表/详情项；

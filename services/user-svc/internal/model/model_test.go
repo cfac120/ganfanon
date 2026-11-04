@@ -51,7 +51,7 @@ func TestValidCategory(t *testing.T) {
 	}
 }
 
-// TestValidPassword U25 强度口径：最小长度 10 且含字母+数字（五处共用单一事实源）。
+// TestValidPassword U25 强度口径：长度 10–128（rune）且含字母+数字（五处共用单一事实源）。
 func TestValidPassword(t *testing.T) {
 	assert.True(t, model.ValidPassword("abcde12345"))
 	assert.True(t, model.ValidPassword("A1b2c3d4e9"))
@@ -61,6 +61,12 @@ func TestValidPassword(t *testing.T) {
 	// 只字母 / 只数字
 	assert.False(t, model.ValidPassword("abcdefghij"))
 	assert.False(t, model.ValidPassword("1234567890"))
+	// 上界（U25 补充口径 2026-11-03）：128 字符合法、129 字符拒绝
+	assert.True(t, model.ValidPassword(strings.Repeat("a", model.MaxPasswordLen-1)+"1"))
+	assert.False(t, model.ValidPassword(strings.Repeat("a", model.MaxPasswordLen)+"1"))
+	// 计量单位为 rune 而非字节：127 个中文字符（381 字节）+ 数字仍在限内
+	assert.True(t, model.ValidPassword(strings.Repeat("密", model.MaxPasswordLen-1)+"1"))
+	assert.False(t, model.ValidPassword(strings.Repeat("密", model.MaxPasswordLen)+"1"))
 }
 
 // TestHashAndVerifyPassword argon2id PHC 串往返 + 参数口径（U25：

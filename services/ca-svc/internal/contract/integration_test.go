@@ -26,9 +26,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
-	"fmt"
-	"os"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -38,125 +35,32 @@ import (
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 	"github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
+	"github.com/cfac120/ganfanon/services/ca-svc/internal/itest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 // =============================================================================
-// testcontainers 基础设施（MySQL-only；样板复制证书模块 integration_test.go）
+// testcontainers 基础设施（MySQL-only）已收敛至 internal/itest（MR102）：
+// 容器启动 / 隔离建库 / 迁移 / skip 均为共享样板，本文件只留合同模块专属装配。
 // =============================================================================
 
-var (
-	containerOnce  sync.Once
-	containerErr   error
-	mysqlHost      string
-	mysqlPort      int
-	mysqlContainer testcontainers.Container
-)
-
-// initContainers 启动共享 MySQL 8.4 容器，整个测试包共享一套。
-func initContainers() {
-	containerOnce.Do(func() {
-		ctx := context.Background()
-		mysqlReq := testcontainers.ContainerRequest{
-			Image: "mysql:8.4",
-			// 与本地 compose / helm 同口径钉死服务端时区 UTC（详见证书模块 integration_test.go 同款注释）
-			Cmd:          []string{"--default-time-zone=+00:00"},
-			ExposedPorts: []string{"3306/tcp"},
-			Env: map[string]string{
-				"MYSQL_ROOT_PASSWORD": "test",
-				"MYSQL_USER":          "test",
-				"MYSQL_PASSWORD":      "test",
-				"MYSQL_DATABASE":      "test",
-			},
-			WaitingFor: wait.ForLog("port: 3306  MySQL Community Server").
-				WithStartupTimeout(60 * time.Second),
-		}
-		mysqlContainer, containerErr = testcontainers.GenericContainer(ctx,
-			testcontainers.GenericContainerRequest{
-				ContainerRequest: mysqlReq,
-				Started:          true,
-			})
-		if containerErr != nil {
-			return
-		}
-		mysqlHost, containerErr = mysqlContainer.Host(ctx)
-		if containerErr != nil {
-			return
-		}
-		p, err := mysqlContainer.MappedPort(ctx, "3306/tcp")
-		if err != nil {
-			containerErr = err
-			return
-		}
-		mysqlPort, containerErr = strconv.Atoi(p.Port())
-	})
+// migrationFiles 是合同模块集成所需的迁移清单（相对本包目录；序号 3 空缺，
+// 见需求 CT1 迁移登记块 ①）。
+var migrationFiles = []string{
+	"../../migrations/000001_create_certificates.up.sql",
+	"../../migrations/000002_create_ca_root.up.sql",
+	"../../migrations/000004_create_contracts.up.sql",
+	"../../migrations/000005_create_signatures.up.sql",
 }
 
-// skipIfShort 是集成测试的统一 skip 入口：make test 默认带 -short，
-// 只有显式 go test -tags=integration（不带 -short）才会执行。
-func skipIfShort(t *testing.T) {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("integration test skipped in short mode; run with -tags=integration")
-	}
-}
+func skipIfShort(t *testing.T) { itest.SkipIfShort(t) }
 
-// integrationDB 创建带纳秒时间戳的隔离测试数据库，执行 000001 / 000002 / 000004 / 000005
-// （序号 3 空缺，见需求 CT1 迁移登记块 ①）后返回 *sql.DB。
 func integrationDB(t *testing.T) *sql.DB {
 	t.Helper()
-	initContainers()
-	require.NoError(t, containerErr, "start MySQL container")
-
-	rootDSN := fmt.Sprintf("root:test@tcp(%s:%d)/?charset=utf8mb4&parseTime=true&timeout=5s&loc=UTC",
-		mysqlHost, mysqlPort)
-	rootDB, err := sql.Open("mysql", rootDSN)
-	require.NoError(t, err, "connect to MySQL container (root)")
-	t.Cleanup(func() { rootDB.Close() })
-
-	dbName := fmt.Sprintf("ca_db_test_%d", time.Now().UnixNano())
-	_, err = rootDB.ExecContext(context.Background(),
-		fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci", dbName))
-	require.NoError(t, err, "create test database")
-	t.Cleanup(func() {
-		rootDB.ExecContext(context.Background(),
-			fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
-	})
-
-	dsn := db.MySQLDSN("root", "test", mysqlHost, mysqlPort, dbName)
-
-	// 迁移专用连接：multiStatements 保留为样板统一项（合并原 000003 后各迁移文件均为单条 DDL）
-	migrateDB, err := sql.Open("mysql", dsn+"&multiStatements=true")
-	require.NoError(t, err, "connect for migrations")
-	runMigrations(t, migrateDB)
-	require.NoError(t, migrateDB.Close())
-
-	testDB, err := db.NewMySQL(context.Background(), dsn)
-	require.NoError(t, err, "connect to test database")
-	t.Cleanup(func() { testDB.Close() })
-	return testDB
-}
-
-// runMigrations 读取迁移 SQL（相对于 internal/contract/）并按序执行，与生产 DDL 严格一致。
-func runMigrations(t *testing.T, database *sql.DB) {
-	t.Helper()
-	migrations := []string{
-		"../../migrations/000001_create_certificates.up.sql",
-		"../../migrations/000002_create_ca_root.up.sql",
-		"../../migrations/000004_create_contracts.up.sql",
-		"../../migrations/000005_create_signatures.up.sql",
-	}
-	for _, path := range migrations {
-		sqlBytes, err := os.ReadFile(path)
-		require.NoErrorf(t, err, "read migration %s", path)
-		_, err = database.ExecContext(context.Background(), string(sqlBytes))
-		require.NoErrorf(t, err, "execute migration %s", path)
-	}
+	return itest.DB(t, migrationFiles...)
 }
 
 // noCRLCache 是 certificate.Cache 的空 CRL stub——合同模块集成面不需要 Redis，

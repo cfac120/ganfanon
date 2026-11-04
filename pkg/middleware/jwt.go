@@ -99,53 +99,87 @@ func jwtAuth(secret string, prevSecret []string, store RevocationChecker) gin.Ha
 	}
 	return func(ctx *gin.Context) {
 		warnSharedSecretModel(ctx)
-
-		authHeader := ctx.GetHeader("Authorization")
-		if authHeader == "" {
-			abortUnauthorized(ctx, "authorization token required")
-			return
+		if authenticate(ctx, validate, store) {
+			ctx.Next()
 		}
+	}
+}
 
-		if !strings.HasPrefix(authHeader, bearerPrefix) {
-			abortUnauthorized(ctx, "invalid authorization header format")
-			return
-		}
+// authenticate 执行「Bearer 解析 → 验签 → 吊销检查 → 写身份 ctx」完整口径
+// （JWTAuth / JWTAuthWithRevocation / OptionalJWTAuth 三者共用）：
+// 返回 false 表示请求已中止（401 已写出），true 表示身份已写入 ctx。
+// 缺 Authorization 头、格式错、token 为空串、验签失败、吊销命中均为中止分支。
+func authenticate(ctx *gin.Context, validate jwtx.TokenValidator, store RevocationChecker) bool {
+	authHeader := ctx.GetHeader("Authorization")
+	if authHeader == "" {
+		abortUnauthorized(ctx, "authorization token required")
+		return false
+	}
 
-		tokenString := strings.TrimPrefix(authHeader, bearerPrefix)
-		if tokenString == "" {
-			abortUnauthorized(ctx, "authorization token required")
-			return
-		}
+	if !strings.HasPrefix(authHeader, bearerPrefix) {
+		abortUnauthorized(ctx, "invalid authorization header format")
+		return false
+	}
 
-		claims, err := validate(tokenString)
+	tokenString := strings.TrimPrefix(authHeader, bearerPrefix)
+	if tokenString == "" {
+		abortUnauthorized(ctx, "authorization token required")
+		return false
+	}
+
+	claims, err := validate(tokenString)
+	if err != nil {
+		abortUnauthorized(ctx, "invalid or expired token")
+		return false
+	}
+
+	// 吊销检查：access token 签发于"吊销全部"时刻
+	// 之前（含同一秒）即失效；store 不可用（含超时）时降级（仅 exp）并计数告警。
+	if store != nil {
+		callCtx, cancel := context.WithTimeout(ctx.Request.Context(), storeCallTimeout)
+		revokedAt, err := store.RevokedAt(callCtx, claims.Subject)
+		cancel()
 		if err != nil {
-			abortUnauthorized(ctx, "invalid or expired token")
+			AuthRevocationCheckUnavailableTotal.Inc()
+			logger.LFromContext(ctx.Request.Context()).Warn("revocation check unavailable, falling back to exp-only",
+				zap.String("user_id", claims.Subject), zap.Error(err))
+		} else if !revokedAt.IsZero() && (claims.IssuedAt == nil || !claims.IssuedAt.After(revokedAt)) {
+			// IssuedAt 缺失同样拒绝（fail-closed）：验签侧已保证 iat 非 nil，
+			// 此处判空为纵深防御，避免任何放宽让吊销检查静默 fail-open。
+			abortUnauthorized(ctx, "token has been revoked")
+			return false
+		}
+	}
+
+	ctx.Set(CtxKeyUserID, claims.Subject)
+	ctx.Set(CtxKeyRole, claims.Role)
+	ctx.Set(ctxKeyRegionID, claims.RegionID)
+
+	return true
+}
+
+// OptionalJWTAuth 为 M7 登记的可选身份入口：无 Authorization 头 → 匿名放行
+// （不写身份 ctx，CtxUserID 返回空串、CtxRegionID 返回 0）；有 token → 与
+// JWTAuthWithRevocation 完整口径同路径（验签失败 / 吊销命中 → 401）。
+// 装配期 fail-fast（nil store / 空 secret panic）与 store 降级口径同
+// JWTAuthWithRevocation——携带了 token 就必须验签通过，不得静默降级为匿名。
+func OptionalJWTAuth(secret string, store RevocationChecker, prevSecret ...string) gin.HandlerFunc {
+	if store == nil {
+		panic("middleware: OptionalJWTAuth requires a non-nil RevocationChecker (nil silently disables GC37 revocation checks)")
+	}
+	validate, err := jwtx.NewTokenValidator(secret, prevSecret...)
+	if err != nil {
+		panic("middleware: OptionalJWTAuth requires a non-empty JWT secret (an empty HMAC key lets anyone forge an access token)")
+	}
+	return func(ctx *gin.Context) {
+		if ctx.GetHeader("Authorization") == "" {
+			ctx.Next() // 匿名放行（M7）：不写身份 ctx
 			return
 		}
-
-		// 吊销检查：access token 签发于"吊销全部"时刻
-		// 之前（含同一秒）即失效；store 不可用（含超时）时降级（仅 exp）并计数告警。
-		if store != nil {
-			callCtx, cancel := context.WithTimeout(ctx.Request.Context(), storeCallTimeout)
-			revokedAt, err := store.RevokedAt(callCtx, claims.Subject)
-			cancel()
-			if err != nil {
-				AuthRevocationCheckUnavailableTotal.Inc()
-				logger.LFromContext(ctx.Request.Context()).Warn("revocation check unavailable, falling back to exp-only",
-					zap.String("user_id", claims.Subject), zap.Error(err))
-			} else if !revokedAt.IsZero() && (claims.IssuedAt == nil || !claims.IssuedAt.After(revokedAt)) {
-				// IssuedAt 缺失同样拒绝（fail-closed）：验签侧已保证 iat 非 nil，
-				// 此处判空为纵深防御，避免任何放宽让吊销检查静默 fail-open。
-				abortUnauthorized(ctx, "token has been revoked")
-				return
-			}
+		warnSharedSecretModel(ctx)
+		if authenticate(ctx, validate, store) {
+			ctx.Next()
 		}
-
-		ctx.Set(CtxKeyUserID, claims.Subject)
-		ctx.Set(CtxKeyRole, claims.Role)
-		ctx.Set(ctxKeyRegionID, claims.RegionID)
-
-		ctx.Next()
 	}
 }
 

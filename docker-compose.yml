@@ -38,7 +38,7 @@ services:
       REDIS_ADDR: redis:6379
       # ES 代理查询（GW5 审计日志）；生产为 https + 只读账号（GC41）
       ES_URL: http://elasticsearch:9200
-      # 下游 REST（反向代理与 SSR，附表 228）+ gRPC（Dashboard Get*Stats，§2.5）——R400-4
+      # 下游 REST（反向代理与 SSR，GC43 主表 `*_SVC_ADDR` 行）+ gRPC（Dashboard Get*Stats，§2.5）——R400-4
       USER_SVC_ADDR: user-svc:8081
       PRODUCT_SVC_ADDR: product-svc:8082
       ORDER_SVC_ADDR: order-svc:8083
@@ -267,7 +267,7 @@ services:
     environment:
       SERVICE_NAME: payment-svc
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
-      # 容器内地址覆盖（§13.9）；支付幂等键在 Redis（GC17 pay:idem:*）
+      # 容器内地址覆盖（§13.9）；支付幂等加速层与在飞占位在 Redis（GC17 pay:idem:*），权威判据仍是 MySQL UNIQUE（PAY5）
       MYSQL_HOST: mysql
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
@@ -337,7 +337,7 @@ services:
       SERVICE_NAME: notify-svc
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
-      # 容器内地址覆盖（§13.9）；MONGO_URI 是应用侧唯一入口（GC43 附表 213），
+      # 容器内地址覆盖（§13.9）；MONGO_URI 是应用侧唯一入口（GC43 主表 MONGO_URI 行），
       # 多副本 WebSocket 路由用 Redis Pub/Sub 消息底板（§6.3）
       MONGO_URI: mongodb://notify:${MONGO_PASSWORD:-notify-dev}@mongodb:27017/notify_db   # 凭证随根 .env（MONGO_PASSWORD，与 init-mongo.js 同源）
       REDIS_ADDR: redis:6379

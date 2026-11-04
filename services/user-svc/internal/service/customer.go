@@ -261,7 +261,7 @@ func (s *CustomerService) GetMe(ctx context.Context, userID string) (*MeResponse
 		return nil, fmt.Errorf("customer: get me: %w", err)
 	}
 	regionName := ""
-	if u.RegionID < 1 || u.RegionID > 9 {
+	if !model.ValidRegionIDInt(int(u.RegionID)) {
 		logger.LFromContext(ctx).Warn("users/me: unknown region id",
 			zap.String("user_id", u.ID), zap.Int16("region_id", u.RegionID))
 	} else if name, rerr := model.RegionName(int8(u.RegionID)); rerr != nil {

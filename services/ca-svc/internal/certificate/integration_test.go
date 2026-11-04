@@ -33,184 +33,47 @@ import (
 	"database/sql"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
-	"os"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/pkg/db/dbtest"
 	ca "github.com/cfac120/ganfanon/proto/gen/go/ca/v1"
 	certpkg "github.com/cfac120/ganfanon/services/ca-svc/internal/certificate"
+	"github.com/cfac120/ganfanon/services/ca-svc/internal/itest"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// =============================================================================
-// 集成测试基础设施 — testcontainers 自动管理 MySQL + Redis 容器
-// logger 由 service_test.go 中的 TestMain 统一初始化。
-// =============================================================================
+// 集成样板（容器启动 / 隔离建库 / 迁移 / skip）已收敛至 internal/itest（MR102）；
+// 本文件只保留证书模块专属装配（Service + 真实 Store/Cache + InitCA）。
 
-// 容器连接信息：首次调用 initContainers 时从 testcontainers 获取并缓存。
-var (
-	containerOnce  sync.Once
-	containerErr   error
-	mysqlHost      string
-	mysqlPort      int
-	redisHost      string
-	redisPort      int
-	mysqlContainer testcontainers.Container
-	redisContainer testcontainers.Container
-)
-
-// initContainers 启动 MySQL 8.4 和 Redis 8.4 容器，整个测试包共享一套。
-// sync.Once 保证并行测试也只启动一次；testcontainers 的 ryuk 容器
-// 在 go test 进程退出后自动清理，无需显式 Stop。
-func initContainers() {
-	containerOnce.Do(func() {
-		ctx := context.Background()
-
-		// --- MySQL 8.4 ---
-		// 与本地 compose / helm 同口径钉死服务端时区 UTC（--default-time-zone=+00:00）：
-		// 本套件里 store 写入的时间列均取应用侧时钟（GC56 ③），但集成链仍须在与生产一致的
-		// 时钟假设下跑（D10 / 镜像默认 TZ 开在带 TZ 注入的宿主上会跟着漂移）。
-		mysqlReq := testcontainers.ContainerRequest{
-			Image:        "mysql:8.4",
-			Cmd:          []string{"--default-time-zone=+00:00"},
-			ExposedPorts: []string{"3306/tcp"},
-			Env: map[string]string{
-				"MYSQL_ROOT_PASSWORD": "test",
-				"MYSQL_USER":          "test",
-				"MYSQL_PASSWORD":      "test",
-				"MYSQL_DATABASE":      "test",
-			},
-			WaitingFor: wait.ForLog("port: 3306  MySQL Community Server").
-				WithStartupTimeout(60 * time.Second),
-		}
-		mysqlContainer, containerErr = testcontainers.GenericContainer(ctx,
-			testcontainers.GenericContainerRequest{
-				ContainerRequest: mysqlReq,
-				Started:          true,
-			})
-		if containerErr != nil {
-			return
-		}
-		mysqlHost, containerErr = mysqlContainer.Host(ctx)
-		if containerErr != nil {
-			return
-		}
-		p, err := mysqlContainer.MappedPort(ctx, "3306/tcp")
-		if err != nil {
-			containerErr = err
-			return
-		}
-		mysqlPort, containerErr = strconv.Atoi(p.Port())
-		if containerErr != nil {
-			return
-		}
-
-		// --- Redis 8.4 ---
-		redisReq := testcontainers.ContainerRequest{
-			Image:        "redis:8.4-alpine",
-			ExposedPorts: []string{"6379/tcp"},
-			WaitingFor: wait.ForLog("Ready to accept connections").
-				WithStartupTimeout(30 * time.Second),
-		}
-		redisContainer, containerErr = testcontainers.GenericContainer(ctx,
-			testcontainers.GenericContainerRequest{
-				ContainerRequest: redisReq,
-				Started:          true,
-			})
-		if containerErr != nil {
-			return
-		}
-		redisHost, containerErr = redisContainer.Host(ctx)
-		if containerErr != nil {
-			return
-		}
-		p2, err := redisContainer.MappedPort(ctx, "6379/tcp")
-		if err != nil {
-			containerErr = err
-			return
-		}
-		redisPort, containerErr = strconv.Atoi(p2.Port())
-		if containerErr != nil {
-			return
-		}
-	})
+// migrationFiles 是证书模块集成所需的迁移清单（相对本包目录）。
+var migrationFiles = []string{
+	"../../migrations/000001_create_certificates.up.sql",
+	"../../migrations/000002_create_ca_root.up.sql",
 }
 
-// skipIfShort 是集成测试的统一 skip 入口：make test 默认带 -short，
-// 只有显式 go test -tags=integration（不带 -short）才会执行。
-func skipIfShort(t *testing.T) {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("integration test skipped in short mode; run with -tags=integration")
-	}
-}
+// =============================================================================
+// 集成测试基础设施已收敛至 internal/itest（MR102）；logger 由 service_test.go 的 TestMain
+// 统一初始化。以下两个薄封装保留调用点可读性。
 
-// integrationDB 从共享 MySQL 容器创建带纳秒时间戳的隔离测试数据库，
-// 执行迁移 SQL 后返回 *sql.DB。测试结束自动 DROP DATABASE。
+// skipIfShort / integrationDB / integrationRedis 转发共享样板；迁移清单见 migrationFiles。
+func skipIfShort(t *testing.T) { itest.SkipIfShort(t) }
+
 func integrationDB(t *testing.T) *sql.DB {
 	t.Helper()
-	initContainers()
-	require.NoError(t, containerErr, "start MySQL container")
-
-	// root 用于建库/删库（MYSQL_USER 仅有单库权限）
-	rootDSN := fmt.Sprintf("root:test@tcp(%s:%d)/?charset=utf8mb4&parseTime=true&timeout=5s&loc=UTC",
-		mysqlHost, mysqlPort)
-	rootDB, err := sql.Open("mysql", rootDSN)
-	require.NoError(t, err, "connect to MySQL container (root)")
-	t.Cleanup(func() { rootDB.Close() })
-
-	dbName := fmt.Sprintf("ca_db_test_%d", time.Now().UnixNano())
-	_, err = rootDB.ExecContext(context.Background(),
-		fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci", dbName))
-	require.NoError(t, err, "create test database")
-	t.Cleanup(func() {
-		rootDB.ExecContext(context.Background(),
-			fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", dbName))
-	})
-
-	dsn := db.MySQLDSN("root", "test", mysqlHost, mysqlPort, dbName)
-
-	// 迁移专用连接：multiStatements 保留为样板统一项（合并原 000003 后各迁移文件均为单条 DDL）；
-	// 应用连接不开该参数，避免多语句干扰业务查询（同 user-svc 集成样板）。
-	migrateDB, err := sql.Open("mysql", dsn+"&multiStatements=true")
-	require.NoError(t, err, "connect for migrations")
-	runMigrations(t, migrateDB)
-	require.NoError(t, migrateDB.Close())
-
-	testDB, err := db.NewMySQL(context.Background(), dsn)
-	require.NoError(t, err, "connect to test database")
-	t.Cleanup(func() { testDB.Close() })
-
-	return testDB
+	return itest.DB(t, migrationFiles...)
 }
 
-// integrationRedis 从共享 Redis 容器创建连接，测试前 FLUSHDB 清空当前 db。
 func integrationRedis(t *testing.T) *redis.Client {
 	t.Helper()
-	initContainers()
-	require.NoError(t, containerErr, "start Redis container")
-
-	rdb := redis.NewClient(&redis.Options{
-		Addr: fmt.Sprintf("%s:%d", redisHost, redisPort),
-	})
-	require.NoError(t, rdb.Ping(context.Background()).Err(), "connect to Redis container")
-	t.Cleanup(func() { rdb.Close() })
-
-	require.NoError(t, rdb.FlushDB(context.Background()).Err(), "flush Redis test db")
-	return rdb
+	return itest.Redis(t)
 }
 
 // integrationService 创建完整 Service 实例：真实 Store + 真实 Cache + InitCA。
@@ -233,22 +96,7 @@ func integrationService(t *testing.T) (*certpkg.Service, *sql.DB, *redis.Client,
 	return certpkg.NewService(store, cache, rootCert, rootKey), database, rdb, rootCert
 }
 
-// runMigrations 读取迁移 SQL 文件（相对于 internal/certificate/）并执行。
-// 不依赖 golang-migrate CLI，直接执行 SQL 保证与生产 DDL 严格一致。
-func runMigrations(t *testing.T, database *sql.DB) {
-	t.Helper()
-
-	migrations := []string{
-		"../../migrations/000001_create_certificates.up.sql",
-		"../../migrations/000002_create_ca_root.up.sql",
-	}
-	for _, path := range migrations {
-		sqlBytes, err := os.ReadFile(path)
-		require.NoErrorf(t, err, "read migration %s", path)
-		_, err = database.ExecContext(context.Background(), string(sqlBytes))
-		require.NoErrorf(t, err, "execute migration %s", path)
-	}
-}
+// runMigrations 由 itest.DB 内部执行（MR102），本包不再直接操作迁移文件。
 
 // =============================================================================
 // MySQL Schema ↔ Go Struct 对齐

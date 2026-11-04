@@ -115,6 +115,18 @@ func newMetricsSvc(t *testing.T) (*Service, *mStore, *mCache, *rsa.PrivateKey) {
 	return NewService(store, cache, rootCert, rootKey), store, cache, rootKey
 }
 
+// testPublicKeyPEM 生成一张随机 RSA-2048 密钥的 PKIX 公钥 PEM（MR124：
+// 替代原 IIFE 内联写法——那处把生成逻辑就地复制并用 `_` 吞掉私钥）。
+func testPublicKeyPEM(t *testing.T) string {
+	t.Helper()
+
+	p, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&p.PublicKey)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
 // issueUserCert 经真实签发路径落一张证书，返回 cert_id 与对应私钥。
 func issueUserCert(t *testing.T, svc *Service, userID string) (string, *rsa.PrivateKey) {
 	t.Helper()
@@ -155,13 +167,7 @@ func TestMetrics_CertificatesIssuedTotal(t *testing.T) {
 	svc, store, _, _ := newMetricsSvc(t)
 	ctx := context.Background()
 
-	pubPEM, _ := func() (string, *rsa.PrivateKey) {
-		p, err := rsa.GenerateKey(rand.Reader, 2048)
-		require.NoError(t, err)
-		der, err := x509.MarshalPKIXPublicKey(&p.PublicKey)
-		require.NoError(t, err)
-		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), p
-	}()
+	pubPEM := testPublicKeyPEM(t)
 
 	// 1) 写失败：不得递增
 	store.insertErr = errors.New("mysql down")

@@ -8,7 +8,7 @@
 #
 # 口径（需求 DP3 / DP3a）：
 #   - 6 个 MySQL 库；跨库无物理外键，顺序按业务层数据引用
-#   - batch1（无依赖，可并行）：user-svc / product-svc / payment-svc / ca-svc
+#   - batch1（无跨库依赖，按下列顺序串行）：user-svc / product-svc / payment-svc / ca-svc
 #     product_db 含优惠券模板 / 实例 / 核销表；ca_db 含 CA 证书表与合同 / 签名表
 #   - batch2（引用 batch1，必须串行）：sourcing-svc（供应商副本 <- user-svc）-> order-svc
 #     （order_db 引用 user_id / product_id / sales_id / 证书）

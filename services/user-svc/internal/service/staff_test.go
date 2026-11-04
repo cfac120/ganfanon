@@ -249,7 +249,7 @@ func staffUserSQLRows() *sqlmock.Rows {
 }
 
 // validSeedCfg 合法的 seed-admin 配置（对应 BOOTSTRAP_ADMIN_* 7 个 env；
-// U25 口令强度 min 10 且字母+数字）。
+// U25 口令强度 10–128 且字母+数字）。
 func validSeedCfg() service.SeedAdminConfig {
 	return service.SeedAdminConfig{
 		Email:      "root@example.com",
@@ -391,7 +391,7 @@ func TestStaffCreate(t *testing.T) {
 }
 
 // TestStaffCreate_Validation 弱密码/缺省必填/禁止角色 → 400 不落库
-// （密码强度 U25：min 10 位含字母+数字；三列 NOT NULL 无默认值不可缺省；
+// （密码强度 U25：10–128 位含字母+数字；三列 NOT NULL 无默认值不可缺省；
 // 角色限定 4 内部员工角色，禁止创建 customer/supplier）。
 func TestStaffCreate_Validation(t *testing.T) {
 	base := func() service.StaffCreateReq {

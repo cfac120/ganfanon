@@ -120,7 +120,7 @@ func NewAuthService(store store.Store, tokenStore store.TokenStore, rdb *redis.C
 		rdb:        rdb,
 		otp:        otp,
 		secret:     secret,
-		loc:        shanghaiLoc(),
+		loc:        ShanghaiLocation(),
 		withTx:     withTx,
 	}
 	// J13 密文封装复用装配体：secret 在服务生命周期内固定，故派生只做一次。
@@ -602,7 +602,7 @@ func (s *AuthService) handleTokenLeak(ctx context.Context, userID string, res st
 func (s *AuthService) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) error {
 	// 新密码强度先于一切凭证校验：弱输入直接 400，不落失败计数（不是旧密码错误）
 	if !model.ValidPassword(newPassword) {
-		return apperr.ErrInvalidParam.WithMessage("password too weak: at least 10 characters containing letters and digits")
+		return apperr.ErrInvalidParam.WithMessage("password too weak: 10-128 characters containing letters and digits")
 	}
 	if s.failLocked(ctx, pwdFailKey(userID)) {
 		s.auditPasswordFailure(ctx, userID)
@@ -693,7 +693,7 @@ func (s *AuthService) SendResetOTP(ctx context.Context, email string) error {
 func (s *AuthService) ResetPassword(ctx context.Context, email, code, newPassword string) error {
 	email = model.NormalizeEmail(email)
 	if !model.ValidPassword(newPassword) {
-		return apperr.ErrInvalidParam.WithMessage("password too weak: at least 10 characters containing letters and digits")
+		return apperr.ErrInvalidParam.WithMessage("password too weak: 10-128 characters containing letters and digits")
 	}
 	u, err := s.store.GetUserByEmail(ctx, email)
 	if err != nil {

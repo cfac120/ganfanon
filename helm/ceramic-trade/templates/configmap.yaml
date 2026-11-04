@@ -20,8 +20,9 @@ data:
   REDIS_ADDR: "{{ tpl .Values.global.redis.host . }}:{{ .Values.global.redis.port }}"
   # Kafka（KAFKA_BROKERS / KAFKA_TOPIC_*）不在本共享 configmap：本 configmap 经 envFrom
   # 注入全部 8 服务，而 ca-svc / gateway 不接 Kafka（CT9 / GC43）——含 Kafka 键即构成
-  # 「注入而不消费」（C11）。Kafka 键由 deployments.yaml 按 services.<name>.kafka 逐服务注入。
-  # MongoDB — 仅 notify-svc 使用；连接串 MONGO_URI 含凭证，放在 Secret（GC43 附表 213 唯一入口）
+  # 「注入而不消费」（C11）。Kafka 键由 deployments.yaml 按 services.<name>.kafka 逐服务注入、
+  # topic 键再按 services.<name>.kafkaTopics 逐服务裁剪到本服务发布 / 消费的那几个（GC43 主表归属列）。
+  # MongoDB — 仅 notify-svc 使用；连接串 MONGO_URI 含凭证，放在 Secret（GC43 主表 MONGO_URI 行唯一入口）
   # S3/RustFS 端点 — 媒体上传（产品图/评价图/质检报告/合同）
   S3_ENDPOINT: {{ tpl .Values.global.rustfs.endpoint . | quote }} # host:port 格式（SDK 出站）
   # 预签名 URL 对外端点（GC47 双端点）：dev 由集群内端点派生；生产经 values 覆盖为 https://s3.<domain>（DP1b）

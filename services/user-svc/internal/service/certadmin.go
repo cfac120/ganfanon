@@ -32,6 +32,29 @@ const (
 	certStatusRevoked = "revoked"
 )
 
+// compensateTarget 补偿吊销的目标证书与审计落点（字段具名构造，避免同型实参错位）。
+type compensateTarget struct {
+	certID   string
+	reason   string
+	operator string // 审计 user_id（补偿路径记发起人，便于追踪）
+	action   string // 审计 action（L18 user-svc 组取值）
+	resource string // 审计 resource
+	extra    []zap.Field
+}
+
+// auditGRPCFailure E9/E11：gRPC 出站错误映射为 AppError 并落失败审计。
+// 未登记 code 兜底（fellBack）时输出携带原始 error 的审计；否则输出普通失败审计。
+// 注册 Saga 与 certadmin 的吊销 / 补发 / 验签四条路径共用（审计字段与级别一致）。
+func auditGRPCFailure(l *zap.Logger, subjectID, action, resource string, err error) *apperr.AppError {
+	appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
+	if fellBack {
+		logger.AuditFailureWithFields(l, subjectID, action, resource, "failed", zap.Error(err))
+		return appErr
+	}
+	logger.AuditFailure(l, subjectID, action, resource, "failed")
+	return appErr
+}
+
 // compensateRevoke 是 CA 补偿吊销的统一出口（注册 Saga 步骤⑥ 失败与
 // certadmin 补发路径共用）：调 ca-svc Revoke，成功返 nil（业务失败审计由
 // 调用方按自身业务原因补记）；失败先经 GetCertificate（CA10）分类——已 revoked
@@ -39,27 +62,27 @@ const (
 // 记 user_ca_compensation_failure_total + ERROR 日志 + 审计（result=failed）后
 // 返回 err（孤儿证书 MVP 接受残留）。ctx 由调用方以 WithoutCancel 剥离
 // 请求取消——补偿必须独立完成（3s 上限由 client 拦截器兜底）。
-func compensateRevoke(ctx context.Context, ca client.Client, certID, reason, operatorID, auditAction, resource string, extraFields ...zap.Field) error {
+func compensateRevoke(ctx context.Context, ca client.Client, t compensateTarget) error {
 	l := logger.LFromContext(ctx)
-	ok, err := ca.Revoke(ctx, certID, reason)
+	ok, err := ca.Revoke(ctx, t.certID, t.reason)
 	if err == nil && !ok {
 		err = errors.New("ca client: revoke returned success=false")
 	}
 	if err != nil {
 		// 吊销超时/失败：经 GetCertificate（CA10，可重试）查询结果分类（U21 ③）
-		if st, gerr := ca.GetCertificate(ctx, certID); gerr == nil && st == certStatusRevoked {
+		if st, gerr := ca.GetCertificate(ctx, t.certID); gerr == nil && st == certStatusRevoked {
 			l.Info("certadmin: revoke already landed on ca-svc, skip compensation",
-				zap.String("cert_id", certID))
+				zap.String("cert_id", t.certID))
 			return nil
 		}
 		UserCACompensationFailureTotal.Inc()
 		fields := append([]zap.Field{
-			zap.String("cert_id", certID),
-			zap.String("reason", reason),
+			zap.String("cert_id", t.certID),
+			zap.String("reason", t.reason),
 			zap.Error(err),
-		}, extraFields...)
-		l.Error(auditAction+": compensation revoke failed", fields...)
-		logger.AuditFailure(l, operatorID, auditAction, resource, "failed")
+		}, t.extra...)
+		l.Error(t.action+": compensation revoke failed", fields...)
+		logger.AuditFailure(l, t.operator, t.action, t.resource, "failed")
 		return err
 	}
 	return nil
@@ -149,15 +172,9 @@ func (s *CertAdminService) Revoke(ctx context.Context, certID, reason, operatorI
 
 	ok, err := s.ca.Revoke(ctx, certID, reason)
 	if err != nil {
-		// E11：未登记 code 兜底必须输出携带原始 error 的 WARN 审计（E9），单条落盘、
-		// 随审计分流归档，不再拆成「审计 + 配对业务 WARN」两条。
-		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
-		if fellBack {
-			logger.AuditFailureWithFields(l, operatorID, auditActionCertRevoked, "cert:"+certID, "failed", zap.Error(err))
-		} else {
-			logger.AuditFailure(l, operatorID, auditActionCertRevoked, "cert:"+certID, "failed")
-		}
-		return appErr.WithMessage("failed to revoke certificate")
+		// E11：未登记 code 兜底必须输出携带原始 error 的审计（E9），单条落盘、随审计分流归档。
+		return auditGRPCFailure(l, operatorID, auditActionCertRevoked, "cert:"+certID, err).
+			WithMessage("failed to revoke certificate")
 	}
 	if !ok {
 		// ca-svc 返 success=false 且无 error：不得继续同步 users（证书实际未吊销，
@@ -250,14 +267,9 @@ func (s *CertAdminService) Reissue(ctx context.Context, userID, publicKeyPEM, no
 	// ① 签发新证（事务外；失败无副作用，旧证不动）
 	newCertID, newCertStatus, err := s.ca.Issue(ctx, userID, u.Email, publicKeyPEM)
 	if err != nil {
-		// E11：未登记 code 兜底必须输出携带原始 error 的 WARN 审计（E9），单条落盘。
-		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
-		if fellBack {
-			logger.AuditFailureWithFields(l, userID, auditActionCertReissued, "user:"+userID, "failed", zap.Error(err))
-		} else {
-			logger.AuditFailure(l, userID, auditActionCertReissued, "user:"+userID, "failed")
-		}
-		return nil, appErr.WithMessage("failed to reissue certificate")
+		// E11：未登记 code 兜底必须输出携带原始 error 的审计（E9），单条落盘。
+		return nil, auditGRPCFailure(l, userID, auditActionCertReissued, "user:"+userID, err).
+			WithMessage("failed to reissue certificate")
 	}
 
 	// ② 三字段覆盖为新证（cert_status 取签发响应 status，CA2 / U4 同口径；
@@ -265,29 +277,44 @@ func (s *CertAdminService) Reissue(ctx context.Context, userID, publicKeyPEM, no
 	issuedAt := time.Now()
 	updated, err := s.store.SetCertFields(ctx, userID, oldCertID, newCertID, newCertStatus, &issuedAt, time.Now())
 	if err != nil {
-		if compensateRevoke(context.WithoutCancel(ctx), s.ca, newCertID, revokeReasonUserWriteFailed, userID,
-			auditActionCertReissued, "user:"+userID, zap.String("email", logger.MaskEmail(u.Email))) == nil {
-			logger.AuditFailure(l, userID, auditActionCertReissued, "user:"+userID, "failed")
-		}
+		s.compensateNewCert(ctx, userID, newCertID, u.Email)
 		return nil, apperr.ErrServiceUnavailable.WithMessage("failed to reissue certificate, please try again later")
 	}
 	if !updated {
 		// 并发补发已把 users.cert_id 换走：补偿吊销本次新证，避免孤儿 active 证书。
-		if compensateRevoke(context.WithoutCancel(ctx), s.ca, newCertID, revokeReasonUserWriteFailed, userID,
-			auditActionCertReissued, "user:"+userID, zap.String("email", logger.MaskEmail(u.Email))) == nil {
-			logger.AuditFailure(l, userID, auditActionCertReissued, "user:"+userID, "failed")
-		}
+		s.compensateNewCert(ctx, userID, newCertID, u.Email)
 		return nil, apperr.ErrFailedPrecondition.WithMessage("certificate changed concurrently, please retry")
 	}
 
 	// ③ 吊销旧证（reason=superseded；不回写 users 三字段——U4 守卫：users.cert_id
 	// 已指向新证 ≠ 被吊销旧证，回写会把新证误标 revoked，等同「补发即作废」。
 	// 复用 compensateRevoke 统一出口：失败记指标 + 审计，不影响成功响应。）
-	_ = compensateRevoke(context.WithoutCancel(ctx), s.ca, oldCertID, revokeReasonReissued, userID,
-		auditActionCertReissued, "user:"+userID, zap.String("email", logger.MaskEmail(u.Email)))
+	_ = compensateRevoke(context.WithoutCancel(ctx), s.ca, compensateTarget{
+		certID:   oldCertID,
+		reason:   revokeReasonReissued,
+		operator: userID,
+		action:   auditActionCertReissued,
+		resource: "user:" + userID,
+		extra:    []zap.Field{zap.String("email", logger.MaskEmail(u.Email))},
+	})
 
 	logger.Audit(l, userID, auditActionCertReissued, "user:"+userID, "success")
 	return &ReissueResponse{UserID: userID, CertID: newCertID, CertIssuedAt: issuedAt}, nil
+}
+
+// compensateNewCert 补发落库失败后的补偿：吊销本次新证（补偿失败由 compensateRevoke
+// 记指标 + 审计），随后按业务原因补记失败审计。
+func (s *CertAdminService) compensateNewCert(ctx context.Context, userID, certID, email string) {
+	if compensateRevoke(context.WithoutCancel(ctx), s.ca, compensateTarget{
+		certID:   certID,
+		reason:   revokeReasonUserWriteFailed,
+		operator: userID,
+		action:   auditActionCertReissued,
+		resource: "user:" + userID,
+		extra:    []zap.Field{zap.String("email", logger.MaskEmail(email))},
+	}) == nil {
+		logger.AuditFailure(logger.LFromContext(ctx), userID, auditActionCertReissued, "user:"+userID, "failed")
+	}
 }
 
 // VerifyResponse 调试验签响应（§9.1 L978：{valid, reason_code?, message?}——
@@ -343,14 +370,9 @@ func (s *CertAdminService) DebugVerify(ctx context.Context, certID string, docHa
 
 	valid, reason, err := s.ca.Verify(ctx, certID, docHash, signature, verifyAt)
 	if err != nil {
-		// E11：未登记 code 兜底必须输出携带原始 error 的 WARN 审计（E9），单条落盘。
-		appErr, fellBack := apperr.FromGRPCErrorWithFallback(err)
-		if fellBack {
-			logger.AuditFailureWithFields(l, operatorID, auditActionCertVerify, "cert:"+certID, "failed", zap.Error(err))
-		} else {
-			logger.AuditFailure(l, operatorID, auditActionCertVerify, "cert:"+certID, "failed")
-		}
-		return nil, appErr.WithMessage("signature verification failed")
+		// E11：未登记 code 兜底必须输出携带原始 error 的审计（E9），单条落盘。
+		return nil, auditGRPCFailure(l, operatorID, auditActionCertVerify, "cert:"+certID, err).
+			WithMessage("signature verification failed")
 	}
 
 	result := "rejected"

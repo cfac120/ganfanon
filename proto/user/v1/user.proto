@@ -3,8 +3,9 @@
 // 调用方白名单（§二 2.5）：notify-svc / order-svc / gateway / product-svc
 //   - GetUser：notify-svc（N5 建连取 sales_id）/ order-svc（CR2 ① name+sales_id 快照、
 //     ② region_id 作 GetProductPrice 入参；OR15 inspector 校验）/ product-svc（PR15 绑定关系校验）
-//   - ListUserIDsByRole：notify-svc（N21 解析 target_roles）/ product-svc（PR14 ①②③ 发券客户清单）
-//   - ListUsersByIDs：notify-svc（N19 邮件收件人 / N32 inbox 渲染）
+//   - ListUserIDsByRole：notify-svc（N21 解析 target_roles）/ product-svc（PR14 ①②③ 发券客户清单；
+//     region 目录仅①③，②的 region/customers 仅处理 order.completed 的事件客户）
+//   - ListUsersByIDs：notify-svc（N19 邮件收件人 / N32 inbox 渲染）/ product-svc（PR3 分类语言取数）
 //   - GetUserStats：gateway（Dashboard 聚合）
 // 白名单经 grpcx.ServiceAuthInterceptor 校验 x-caller-service，属**声明式标识、非密码学认证**（GC50）。
 // **user-svc 自身不在白名单内**：#31 / #32（触发场景为供应商自助注册与审核，U20）的 `target_user_ids`
@@ -146,7 +147,7 @@ service UserService {
   rpc GetUser(GetUserRequest) returns (GetUserResponse);
   // Dashboard 聚合统计（只读，gateway 调用）
   // 鉴权（GW6 / GC50 透传口径）：gateway 经 metadata `authorization` 透传终端用户 JWT，服务端一律以
-  // pkg/jwtx 验签并 RequireRole(sales / inspector / admin / senior_admin)，验签失败或角色不符 →
+  // pkg/jwtx 验签并 RequireRole(sales / inspector / admin / senior_admin)；JWT 缺失、验签失败或角色不符均 →
   // PermissionDenied；不得因「仅 order-svc 的 GetOrderStats 需按销售过滤」而对本方法免鉴权。
   // 弹性（§一）：gateway 方向可重试 2 次、超时 3s、各服务独立 CB 实例
   rpc GetUserStats(GetUserStatsRequest) returns (GetUserStatsResponse);

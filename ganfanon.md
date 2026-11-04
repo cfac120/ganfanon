@@ -328,9 +328,9 @@ WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 ga
 | `sourcing-events` | sourcing-svc | 按 `sourcing_id` hash | 7 天 | order-svc、notify-svc |
 | `user-events` | user-svc | 按 `user_id` hash | 7 天 | sourcing-svc（供应商副本）、notify-svc（**仅 #31 / #32**） |
 | `payment-events` | payment-svc | 按 `order_id` hash | 7 天 | order-svc |
-| `coupon-events` | product-svc（优惠券模块） | 按 `coupon_id` hash | 7 天 | notify-svc（#25 / #26） |
+| `coupon-events` | product-svc（优惠券模块） | 按 `customer_id` hash | 7 天 | notify-svc（#25 / #26） |
 
-**Consumer Group 命名：** `{service}-{purpose}`，如 `order-svc-sourcing`、`notify-svc-order`。按业务实体 ID 分区保证同一订单 / 产品的事件有序。
+**Consumer Group 命名：** `{service}-{purpose}`，如 `order-svc-sourcing`、`notify-svc-order`。按业务实体（聚合根）ID 分区保证同一聚合内（订单 / 客户等）的事件有序。
 
 ---
 
@@ -659,7 +659,7 @@ SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
 
 | 状态区间 | 是否可取消 | 动作 |
 |---|---|---|
-| PENDING | 可 | `prepared_at IS NULL`（支付单尚未创建）→ 直接取消；否则先 `QueryPayment`：`SUCCESS` → `Refund` 全额退款；`INIT` / `FAILED` → `ClosePayment`（**CAS**，见下）；`IN_PROGRESS`（`ConfirmPay` 处理中）→ **拒绝取消**（`FailedPrecondition` + “支付处理中，请稍后重试”，见下）；`CLOSED` / `REFUNDED` → 直接取消。**一律幂等 `RollbackCoupon`**（未核销即空操作——覆盖核销成功但推进未完成的窗口）；**合同已签（`contract_signed_at NOT NULL`）时追加幂等 `VoidContract`**（未签即空操作）。发布 `order.cancelled` + #30 |
+| PENDING | 可 | `prepared_at IS NULL`（支付单尚未创建）→ 直接取消；否则对该订单 `DEPOSIT` 类型全部台账行逐行 `QueryPayment`（不只最大 seq）：任一 `SUCCESS` → `Refund` 全额退款；未终态最大 seq 行 `INIT` / `FAILED` → `ClosePayment`（**CAS**，见下）；`IN_PROGRESS`（`ConfirmPay` 处理中）→ **拒绝取消**（`FailedPrecondition` + “支付处理中，请稍后重试”，见下）；`CLOSED` / `REFUNDED` → 直接取消。**一律幂等 `RollbackCoupon`**（未核销即空操作——覆盖核销成功但推进未完成的窗口）；**合同已签（`contract_signed_at NOT NULL`）时追加幂等 `VoidContract`**（未签即空操作）。发布 `order.cancelled` + #30 |
 | CONFIRMED ~ SUPPLIER_SELECTED | 可 | `Refund`（退定金）+ product-svc 券回滚 + ca-svc `VoidContract`；发布 `order.cancelled` → sourcing-svc 中止竞价（#30 + #33） |
 | IN_PRODUCTION ~ QC_PASSED | 可 | ca-svc `VoidContract`；**不退定金、不回滚券**；不发布 `order.cancelled`（sourcing 已结束、供应商已投产）；#30 仅通知客户 + 销售 + 供应商 |
 | SHIPPED 及之后 | 不可 | 无自动取消出口；`SHIPPED` 长期滞留（客户不验收 / 不付尾款）由卡单扫描 30d 阈值上报 `order_stuck_count{status="SHIPPED"}` + 告警，转管理后台"待人工处理"人工催收 / 标记完结（§11.2 / §13.18），系统不做自动状态推进 |
@@ -838,7 +838,7 @@ ca-svc（合同模块）：
 
 **支付单状态机（5 态）：** `INIT` → `SUCCESS` / `FAILED`（非终态，可重试）/ `CLOSED` / `REFUNDED`；重开规则（`seq+1`、同单上限 5 张）、幂等键作用域与五段处理顺序见需求文档 **PAY16 / PAY17 / PAY5**。
 
-**幂等与重开的分工（不可混为一谈）：** `biz_no = {order_id}-{payment_type}-{seq}` 是**调用方幂等键**——同一 `biz_no` 无论重放多少次都只对应一张支付单，payment-svc 命中历史即返回原结果、**绝不派生第二张单**；"重开"是**换一个新 `biz_no`**（`seq+1`）的新请求，由 **order-svc** 依据本地支付单台账（§七）递增 `seq` 后发起，payment-svc 只负责校验上一张单确已终结（`FAILED` / `CLOSED` / `REFUNDED`）与累计上限。若把"同一 `biz_no` 重放"也解释为重开，幂等键即失效（一次网络重试就会多出一张支付单）。
+**幂等与重开的分工（不可混为一谈）：** `biz_no = {order_id}-{payment_type}-{seq}` 是**调用方幂等键**——同一 `biz_no` 无论重放多少次都只对应一张支付单，payment-svc 命中历史即返回原结果、**绝不派生第二张单**；"重开"是**换一个新 `biz_no`**（`seq+1`）的新请求，由 **order-svc** 依据本地支付单台账（§七）递增 `seq` 后发起，payment-svc 只负责校验上一张单确已终结（`FAILED` / `CLOSED` / `REFUNDED`）与累计上限。**唯一有效单约束：重开落新单后，旧 `INIT` / `FAILED` 单即失去扣款资格——`ConfirmPay` 仅对同 (`order_id`, `payment_type`) 最大 `seq` 的单执行扣款，旧单返回 `FailedPrecondition`**；order-svc 的查单 / 取消编排须遍历该类型全部台账行，任一 `SUCCESS` 行都须纳入退款判定，不得只看最大 seq。若把"同一 `biz_no` 重放"也解释为重开，幂等键即失效（一次网络重试就会多出一张支付单）。
 
 **金额与币种：** MVP 单币种 USD（`currency_code` 落库透传、不做汇率转换）；`DECIMAL(12,2)` 四舍五入到分；定金 30%、尾款 = 总额 − 定金（减法消除舍入差额）。金额链锚点与逐项公式见 **GC26 / PAY18 / PR20**。
 
@@ -1040,7 +1040,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 | SE13 | `order.cancelled.notified` | order-events | order-svc | notify-svc（#30） | 订单已取消通知；全取消区间统一路径（§四 #30 投递口径） |
 | SE9 | `user.supplier.changed` | user-events | user-svc | sourcing-svc | 供应商主数据副本全量覆盖（`{supplier_id, name, status, tags[], full_snapshot}`） |
 | SE10 | `payment.succeeded` | payment-events | payment-svc | order-svc | 推进 PENDING → CONFIRMED / SHIPPED → COMPLETED |
-| SE11 | `payment.closed` | payment-events | payment-svc | order-svc | 关单结果；订单保持 PENDING，可重开支付单 |
+| SE11 | `payment.closed` | payment-events | payment-svc | order-svc | 关单结果；**订单状态不变（定金单保持 PENDING、尾款单保持 SHIPPED）**，可重开支付单 |
 | SE12 | `payment.refunded` | payment-events | payment-svc | order-svc | 退款结果（审计与对账，无状态推进） |
 
 **副本一致性兜底：** user-svc 每日 00:00（Redis leader 选举）发布一次 `full_snapshot=true` 的 `user.supplier.changed`，sourcing-svc 消费后全量覆盖本地供应商副本（含无标签供应商），修正 SE6 / SE9 丢失导致的不一致。sourcing-svc 的 manual 指定只从本地副本中 `status=active` 的供应商选择，保持无同步 gRPC 依赖。
@@ -1274,13 +1274,13 @@ REST 用 swaggo（`/api/docs` Swagger UI）、gRPC 用 `protoc-gen-doc`（`docs/
 
 格式 `[timestamp] [service] [trace_id] [user_id] [action] [resource] [result]`；`resource` = `{type}:{id}`（`id` 为业务 ID，带稳定前缀的单号按其自身口径，如 `cert_id` = `CERT-` + UUID）。
 
-**索引留存、脱敏字段清单、ES 查询代理约束等实现约束见需求文档 GC46 / GW5 / L14–L17；下表为审计动作清单的权威源（需求文档不复制）。**
+**索引留存、脱敏字段清单、ES 查询代理约束等实现约束见需求文档 GC46 / GW5 / L14–L17；审计动作清单的权威源为需求文档 L18（本节表仅供对照，与 L18 冲突一律以 L18 为准）。**
 
 | 服务 | 审计动作 |
 |------|----------|
 | gateway | 鉴权失败（401 / 403）、限流触发（429）、路由转发异常（502 / 504）、审计日志查询本身 |
 | user-svc | 注册、登录、OTP 发送、登录失败锁定、**改密**、**改名**、角色变更、权限变更、销售分配、**员工账号管理（创建 / 编辑 / 禁用 / 管理员重置口令）**、**供应商注册提交 / 审核通过 / 审核拒绝（含原因）**、供应商主数据与能力标签变更、证书补发 |
-| product-svc | 产品创建 / 修改 / 删除、区域定价变更、媒体上传回流校验结果、优惠券模板创建 / 修改、发放（定时 / 行为 / 手动）、核验、核销、回滚 |
+| product-svc | 产品创建 / 修改 / 删除、媒体上传回流校验结果、优惠券模板创建 / 修改、发放（定时 / 行为 / 手动）、核验、核销、回滚 |
 | order-svc | 订单创建（含 `Idempotency-Key` 幂等重放与续跑）、价格复核失败（`result=price_mismatch`）、状态推进、指派驻场监造、出运登记与提单 `object_key` 落库、订单取消与补偿执行、卡单自动取消（`action=auto_cancel_stuck`）、退款受理 |
 | sourcing-svc | 寻源单生成、报价接收、排序结果、供应商选定（含 `selection_source`）、竞价中止 |
 | payment-svc | 支付单创建 / 成功 / 失败 / 关单 / 退款、重开超限、**幂等重放命中** |

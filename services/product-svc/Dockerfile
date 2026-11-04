@@ -9,7 +9,10 @@ COPY pkg/ pkg/
 COPY proto/ proto/
 COPY services/ services/
 RUN cd services/product-svc && go mod download
-RUN cd services/product-svc && CGO_ENABLED=0 GOOS=linux go build -o /out/product-svc ./cmd/...
+# CGO_ENABLED=1 + gcc/musl-dev：chai2010/webp（WebP 编码，PR7 / GC47）为 cgo 实现，
+# 与 x/image（纯 Go）分工——x/image 的 webp 子包只解码不编码。
+RUN apk add --no-cache gcc musl-dev
+RUN cd services/product-svc && CGO_ENABLED=1 GOOS=linux go build -o /out/product-svc ./cmd/...
 
 # ---------- run stage ----------
 FROM alpine:3.21

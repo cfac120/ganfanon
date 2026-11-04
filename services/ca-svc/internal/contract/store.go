@@ -51,7 +51,8 @@ type Store interface {
 	FindSignatureByOrderID(ctx context.Context, orderID string) (*SignatureRecord, error)
 
 	// 以下为事务变体（接受 *sql.Tx，由 service 层在 WithTx 闭包内调用）：
-	FindContractByOrderIDTx(ctx context.Context, tx *sql.Tx, orderID string) (*ContractRecord, error)
+	// MR107：原 FindContractByOrderIDTx 为无调用方的预留死代码，已删（签章路径在事务外
+	// 读合同全行，事务内只需重查签名行 + CAS）。
 	FindSignatureByOrderIDTx(ctx context.Context, tx *sql.Tx, orderID string) (*SignatureRecord, error)
 
 	// MarkSignedTx 将 generated 合同 CAS 置为 signed（status='generated' 条件），
@@ -134,8 +135,12 @@ func (s *mysqlStore) FindContractMetaByOrderID(ctx context.Context, orderID stri
 }
 
 // VoidContract 将 generated / signed 合同 CAS 置为 voided。
-// voided_at / updated_at 均取调用方传入的作废时刻（订单取消 Saga 的补偿时刻，GC56 ③）：
-// 两个时间列属同一次状态写入，取同一应用侧时刻，不得同语句内再取 DB NOW()。
+// voidContractSQL 列/条件中的状态字面量与 model.go 常量逐字对应，漂移由
+// store_test.go TestStatusConstants 守护（N4：同一语句内不混 DB NOW()，GC56 ③）。
+const voidContractSQL = `UPDATE contracts
+		 SET status = 'voided', voided_at = ?, updated_at = ?
+		 WHERE order_id = ? AND status IN ('generated','signed')`
+
 func (s *mysqlStore) VoidContract(ctx context.Context, orderID string, voidedAt time.Time) error {
 	if orderID == "" {
 		return fmt.Errorf("store: VoidContract: orderID must not be empty")
@@ -143,12 +148,7 @@ func (s *mysqlStore) VoidContract(ctx context.Context, orderID string, voidedAt 
 	if voidedAt.IsZero() {
 		return fmt.Errorf("store: VoidContract: voidedAt must not be zero")
 	}
-	result, err := s.db.ExecContext(ctx,
-		`UPDATE contracts
-		 SET status = 'voided', voided_at = ?, updated_at = ?
-		 WHERE order_id = ? AND status IN ('generated','signed')`,
-		voidedAt, voidedAt, orderID,
-	)
+	result, err := s.db.ExecContext(ctx, voidContractSQL, voidedAt, voidedAt, orderID)
 	if err != nil {
 		return fmt.Errorf("store: void contract: %w", err)
 	}
@@ -183,27 +183,6 @@ func (s *mysqlStore) FindSignatureByOrderID(ctx context.Context, orderID string)
 	return results[0], nil
 }
 
-// FindContractByOrderIDTx 是 FindContractByOrderID 的事务变体。
-func (s *mysqlStore) FindContractByOrderIDTx(ctx context.Context, tx *sql.Tx, orderID string) (*ContractRecord, error) {
-	if orderID == "" {
-		return nil, fmt.Errorf("store: FindContractByOrderIDTx: orderID must not be empty")
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT * FROM contracts WHERE order_id = ?", orderID)
-	if err != nil {
-		return nil, fmt.Errorf("store: find contract by order id (tx): %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var results []*ContractRecord
-	if err := db.ScanRows(rows, &results); err != nil {
-		return nil, fmt.Errorf("store: scan contract (tx): %w", err)
-	}
-	if len(results) == 0 {
-		return nil, nil
-	}
-	return results[0], nil
-}
-
 // FindSignatureByOrderIDTx 是 FindSignatureByOrderID 的事务变体。
 func (s *mysqlStore) FindSignatureByOrderIDTx(ctx context.Context, tx *sql.Tx, orderID string) (*SignatureRecord, error) {
 	if orderID == "" {
@@ -228,16 +207,16 @@ func (s *mysqlStore) FindSignatureByOrderIDTx(ctx context.Context, tx *sql.Tx, o
 // MarkSignedTx 将 generated 合同 CAS 置为 signed。
 // 同一事务内紧随 InsertSignatureTx 执行（CT3：状态迁移与签名插入同事务）。
 // signed_at / updated_at 均取调用方传入的签章时刻（应用侧显式写入，GC56 ③）。
+// markSignedTxSQL 状态字面量同受 TestStatusConstants 守护（N4）。
+const markSignedTxSQL = `UPDATE contracts
+		 SET status = 'signed', signed_at = ?, updated_at = ?
+		 WHERE order_id = ? AND status = 'generated'`
+
 func (s *mysqlStore) MarkSignedTx(ctx context.Context, tx *sql.Tx, orderID string, signedAt time.Time) error {
 	if orderID == "" {
 		return fmt.Errorf("store: MarkSignedTx: orderID must not be empty")
 	}
-	result, err := tx.ExecContext(ctx,
-		`UPDATE contracts
-		 SET status = 'signed', signed_at = ?, updated_at = ?
-		 WHERE order_id = ? AND status = 'generated'`,
-		signedAt, signedAt, orderID,
-	)
+	result, err := tx.ExecContext(ctx, markSignedTxSQL, signedAt, signedAt, orderID)
 	if err != nil {
 		return fmt.Errorf("store: mark contract signed: %w", err)
 	}

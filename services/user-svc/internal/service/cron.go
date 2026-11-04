@@ -107,7 +107,7 @@ func (c *SupplierSnapshotCron) Start(ctx context.Context) func() {
 				if !leader.Load() {
 					continue // GC28 ⑤：无锁不执行
 				}
-				now := time.Now().In(shanghaiLoc())
+				now := time.Now().In(ShanghaiLocation())
 				day := now.Format("2006-01-02")
 				if day == lastRunDay {
 					continue

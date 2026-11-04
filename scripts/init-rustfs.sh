@@ -8,7 +8,7 @@
 # 可彻底移除 MinIO 生态依赖，也与二期迁移云 OSS 的口径一致。
 #
 # 权限分级（GC29 为唯一权威源，3 个 bucket）：
-#   product-media    公开读 —— 产品图/视频，CDN 直链
+#   product-media    公开读 —— 产品图（本项目无视频），S3_PUBLIC_ENDPOINT 公开直链
 #   promotion-media  公开读 —— 宣传素材
 #   order-media      私有（不设任何公开策略）—— 质检报告与提单。提单含收货人/货描/
 #                    柜号/航次，且会随 #16 通知邮件外发；只读一律经后端签发的

@@ -154,6 +154,23 @@ def scan_pipe_defects(path):
     return raw_pipe, no_tail
 
 
+def scan_bold_parity(path):
+    """D4 表格行内加粗标记未闭合（剔除行内代码段后 `**` 计数为奇数）。
+
+    GFM 不嵌套同名标记：单元格内多一个 `**` 会使后半段的加粗范围整体位移，
+    需求文档用加粗标「规范句 / 权威口径」，错位即让读者判不准哪句是硬口径。
+    只报告、不影响退出码（与 D / D3 同档）。
+    """
+    bad = []
+    for i, ln in enumerate(open(path, encoding="utf-8"), 1):
+        if not ln.startswith("|"):
+            continue
+        body = re.sub(r"`[^`]*`", "", ln)
+        if body.count("**") % 2:
+            bad.append((i, body.count("**")))
+    return bad
+
+
 def build_ledger(defs_by_iid):
     """按系列统计实有号，产出缺号清单。"""
     present = defaultdict(set)
@@ -227,10 +244,12 @@ def main():
                     se_bare_locs.append((f, i, ctx))
 
     pipe_defects, no_tail_rows = [], []
+    bold_odd = []
     for f in files:
         rp, nt = scan_pipe_defects(f)
         pipe_defects += [(f, i, s) for i, s in rp]
         no_tail_rows += [(f, i) for i in nt]
+        bold_odd += [(f, i, c) for i, c in scan_bold_parity(f)]
 
     noise_candidates = Counter()
     for f in files:
@@ -323,6 +342,15 @@ def main():
     if no_tail_rows:
         w("行号：" + "、".join(f"`{f.split('/')[-1]}` L{i}" for f, i in no_tail_rows[:40])
           + (f"（另有 {len(no_tail_rows)-40} 处）" if len(no_tail_rows) > 40 else ""))
+    else:
+        w("无。")
+    w("")
+    w("## D4. 表格行内加粗标记未闭合（剔除行内代码段后 `**` 计数为奇数；只报告，不影响退出码）")
+    w("")
+    if bold_odd:
+        w("行号（括号内为该行的 `**` 计数）："
+          + "、".join(f"`{f.split('/')[-1]}` L{i}({c})" for f, i, c in bold_odd[:40])
+          + (f"（另有 {len(bold_odd)-40} 处）" if len(bold_odd) > 40 else ""))
     else:
         w("无。")
     w("")

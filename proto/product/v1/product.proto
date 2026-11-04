@@ -11,8 +11,9 @@
 //   - GetProduct / ListProducts 为**预留只读方法**（§4.2 被调方注保留、§二 2.1 当前无调用点；
 //     定位与弹性口径以 §4.2 弹性注为权威源）
 // 白名单经 grpcx.ServiceAuthInterceptor 校验 x-caller-service，属**声明式标识、非密码学认证**（GC50）。
-// product-svc 自身作为**调用方**（→ user-svc 的 GetUser / ListUserIDsByRole，PR14 ③ / PR15）经
-// grpcx.CallerServiceClientInterceptor("product-svc") 注入身份，**本包不定义任何调用方身份字段**（§二 2.5）。
+// product-svc 自身作为**调用方**（→ user-svc 的 GetUser / ListUserIDsByRole / ListUsersByIDs，
+// PR3 / PR14 / PR15）经 grpcx.CallerServiceClientInterceptor("product-svc") 注入身份；
+// **本包不定义任何调用方身份字段**（§二 2.5）。
 // 弹性口径见各 rpc 注释（§一 gRPC 弹性策略汇总表 / §4.2 弹性注）；可重试一律需调用前标记 grpcx.WithRetryable(ctx)。
 
 syntax = "proto3";
@@ -89,7 +90,8 @@ message GetSkuRequest {
 }
 
 // GetSkuResponse — SKU 快照要素
-// category / product_name / spec 写 order_items 一次性快照（O1 / CR3），随 order.confirmed.items[] 供寻源（S1/S2/S4/SP9）
+// product_id / category / product_name / spec / pattern 写 order_items 一次性快照（O1 / CR3）；
+// category / product_name / spec 随 order.confirmed.items[] 供寻源，pattern 随 order.completed.items[] 供行为发券。
 message GetSkuResponse {
   string sku_id = 1;
   string product_id = 2;
@@ -97,6 +99,7 @@ message GetSkuResponse {
   string product_name = 4;  // SPU 系列名
   string spec = 5;          // 单行规格摘要：shape_code + size_label + specs 拼装，如 "餐盘 / φ27cm"；套装含组成描述
   int64 moq = 6;            // CR2 ② 逐行校验 qty ≥ moq 的数据源
+  string pattern = 7;       // SPU 花色快照（order.completed 行为发券校验，PR14 ②）
 }
 
 // ListProductsRequest — SPU 列表查询
@@ -161,7 +164,7 @@ service ProductService {
   rpc GetProductPrice(GetProductPriceRequest) returns (GetProductPriceResponse);
   // Dashboard 聚合统计（只读）
   // 鉴权（GW6 / GC50 透传口径）：gateway 经 metadata `authorization` 透传终端用户 JWT，服务端一律以
-  // pkg/jwtx 验签并 RequireRole(sales / inspector / admin / senior_admin)，验签失败或角色不符 →
+  // pkg/jwtx 验签并 RequireRole(sales / inspector / admin / senior_admin)；JWT 缺失、验签失败或角色不符均 →
   // PermissionDenied；**不得因「仅 order-svc 的 GetOrderStats 需按销售过滤」而对本方法免鉴权**（GW6
   // 点名其余四个 Get*Stats 含 GetProductStats）。终端用户身份只走 metadata，不得入消息字段（GC50）。
   // 弹性（§一 弹性表 `Get*Stats` 行）：gateway 方向可重试 2 次 / 超时 3s / 各服务独立 CB 实例
@@ -184,6 +187,7 @@ enum CouponInvalidReason {
   COUPON_INVALID_REASON_REGION_NOT_MATCHED = 5;      // 区域不匹配，PR12 region_scope / PR16
   COUPON_INVALID_REASON_NOT_YET_EFFECTIVE = 6;       // 未到生效时间（valid_from 未到），PR12
   COUPON_INVALID_REASON_EXPIRED = 7;                 // 已过有效期（valid_to 已过），PR12
+  COUPON_INVALID_REASON_ALREADY_USED = 8;            // 券实例已使用（status='used'），下单前拒绝，PR16
 }
 
 // RedeemResult — 核销结果（值域登记处为 PR17）
@@ -194,9 +198,10 @@ enum RedeemResult {
   REDEEM_RESULT_SUCCESS = 1;           // 核销成功
   REDEEM_RESULT_ALREADY_USED = 2;      // 已使用
   REDEEM_RESULT_EXPIRED = 3;           // 已过期
-  REDEEM_RESULT_MIN_QTY_NOT_MET = 4;   // 最小订单数量不满足（命中适用品类的行 qty 合计 < min_order_qty，PR12 / PR16；**非最低消费金额**——券无「最低消费」概念，PR12 / PR16）
-  REDEEM_RESULT_REGION_MISMATCH = 5;   // 区域不匹配
+  reserved 4, 5;                       // 原 MIN_QTY_NOT_MET / REGION_MISMATCH：CR2 已前置核验，核销不重复校验（PR17）
+  reserved "REDEEM_RESULT_MIN_QTY_NOT_MET", "REDEEM_RESULT_REGION_MISMATCH";
   REDEEM_RESULT_CUSTOMER_NOT_MATCHED = 7;  // 券不存在或不属于下单客户——统一按客户维度表达、不外泄存在性（PR16 / PR17）
+  REDEEM_RESULT_NOT_YET_EFFECTIVE = 8;     // 实例 valid_from 尚未到达（PR17；新增值只能追加、不得前移既有号）
   reserved 6;                          // 原 REDEEM_RESULT_NOT_FOUND（券不存在）：与 PR16/PR17 统一口径冲突移除，按 P3 双留
   reserved "REDEEM_RESULT_NOT_FOUND";
 }
@@ -218,18 +223,19 @@ message CouponValidateItem {
 }
 
 // ValidateCouponRequest — 核验优惠券（只读，可重试 2 次）
-// 入参契约 = PR16 `{coupon_id, customer_id, region_id, items[]}`；
+// 入参契约 = PR16 `{coupon_id, customer_id, region_id, quality_standard?, items[]}`；
 // 无「最低消费」概念（券为单价折扣，门槛由适用品类与最小订单数量表达，PR12 / PR16）——
-// 券金额一律由 items 逐行按 ROUND(original_price × discount_rate, 2) × qty 累计（PR20），不传订单总额
+// 券金额按 quality_standard 对应 original_price 逐行以 ROUND(original_price × discount_rate, 2) × qty 累计（PR20），不传订单总额
 message ValidateCouponRequest {
   string coupon_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 券实例 ID（coupon_instances.id VARCHAR(36)，PR1；= CR2 请求体 coupon_id）
   string customer_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 下单客户（校验 customer_scope，PR12 / PR16）
   uint32 region_id = 3 [(buf.validate.field).uint32 = {gte: 1, lte: 9}];  // 校验 region_scope（PR12 / PR13 / PR16）
-  // 本单行（最小订单数量与逐行抵扣的计算基数）。max_items 100 = PR16 登记的行数上限（B2B 询价车
-  // 量级，与 GC23 的 page_size 上限同量级）：本方法只读且可重试 2 次（§一 弹性表券路径行），无上限
-  // 会让「逐行按 sku_id 反查 skus → products（PR16）+ 逐行 ROUND 累计（PR20）」被异常大列表放大；
-  // 超限由调用方拆单（与 user/v1 ListUsersByIDsRequest 的 max_items 同款处置口径）
+  // 本单行（最小订单数量与逐行抵扣的计算基数）。max_items 100 = PR16 / CR2 的整单统一上限；
+  // 调用方须在下单前置校验中拒绝超限行并提示客户拆成多个订单，不得拆分本方法后合并核验结果。
   repeated CouponValidateItem items = 4 [(buf.validate.field).repeated = {min_items: 1, max_items: 100}];
+  // presence 语义同 GetProductPriceRequest：未设置（nil）= SGS(1)；显式 0 = NONE（系数 0.95）。
+  // order-svc 必须透传 CR2 的订单级质量等级，供 PR20 计算含质量系数的 original_price。
+  optional uint32 quality_standard = 5 [(buf.validate.field).uint32.lte = 5];
 }
 
 // ValidateCouponResponse — 核验响应（出参契约 = PR16）
@@ -237,32 +243,32 @@ message ValidateCouponRequest {
 message ValidateCouponResponse {
   // 退役字段按 §3.9 P3 双留（字段号 + 字段名）：
   //   3 = 原 CouponStatus status——PR16 出参契约不含券实例状态（核验结果由 valid + invalid_reason 表达）
-  //   4 = 原 string message——PR16 出参清单为**排他**契约；不可用原因已由 invalid_reason 的 7 值
-  //       穷尽表达（PR16 原因码值域为唯一源），对外文案的登记处是 E10（REST / apperr 层），
-  //       gRPC 响应体不设自由文本字段（§3.9 P3「不含 Error 消息」，与 payment/v1 同口径）
-  reserved 3, 4;
-  reserved "status", "message";
+  //   4 = 原 string message——PR16 出参清单为**排他**契约；不可用原因由 invalid_reason 穷尽表达，
+  //       对外文案的登记处是 E10（REST / apperr 层），gRPC 响应体不设自由文本字段。
+  //   7 = 原 matched_item_indexes——无下游传递或持久化消费者，前端按 CL22 / CL24 的本地快照估算。
+  reserved 3, 4, 7;
+  reserved "status", "message", "matched_item_indexes";
 
   bool valid = 1;
   common.v1.Money coupon_amount = 2;  // 本次抵扣额：对 items 逐行 ROUND(original_price × discount_rate, 2) × qty 累计、四舍五入到分（PR20）；valid=false 时为 0
   CouponInvalidReason invalid_reason = 5;        // 不可用原因码（valid=true 时 UNSPECIFIED，PR16）
   string discount_rate = 6;                      // 命中券的折扣率（PR12 DECIMAL(4,3) 十进制规范形，如 "0.05" = 95 折；0 < rate < 1 由模板 CRUD 侧 400 拦截）
-  repeated int32 matched_item_indexes = 7;       // 命中适用品类的行下标（0-based，对应请求 items 顺序，供展示与对账，PR16）
 }
 
 // RedeemCouponRequest — 核销优惠券（永不盲重试，超时 3s）
 // 幂等判据 = coupon_usages.idempotency_key（取值 {order_id}）UNIQUE，为权威（PR1 / PR18）；
 // Redis coupon:idem:{order_id}（TTL 24h）仅加速，与并发互斥锁 coupon:lock:{order_id}（SETNX，TTL 5s）
-// 是两个独立 key，不得合并（PR17 / GC17 附表 A）；超时改走 QueryCouponOperation 确认结果（PR18）——
-// 调用方不传客户身份：券归属客户以 coupon_instances.customer_id 为权威，由 product-svc 本地反查（PR17）
+// 是两个独立 key，不得合并（PR17 / GC17 附表 A）；超时改走 QueryCouponOperation 确认结果（PR18）。
+// customer_id 取自 orders.customer_id；product-svc 与 coupon_instances.customer_id 比对完成归属校验。
 message RedeemCouponRequest {
   string coupon_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 券实例 ID（PR1）
   string order_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 36}];   // 同时作为核销幂等键取值（PR1）
-  reserved 3;             // 原 string user_id（改由 coupon_instances.customer_id 反查，按 P3 双留）
+  reserved 3;             // 原 string user_id（按 P3 双留；客户身份现由 customer_id 承载）
   reserved "user_id";
   reserved 4;             // 原 common.v1.Money order_amount（券无最低消费概念，金额按 coupon_amount 落库）
   reserved "order_amount";
-  common.v1.Money coupon_amount = 5 [(buf.validate.field).required = true];  // 本单抵扣额（= CR3 落 orders.coupon_amount 的原值，product-svc 不重算，落 coupon_usages.coupon_amount，PR20 / Q2）
+  common.v1.Money coupon_amount = 5 [(buf.validate.field).required = true];  // 本单抵扣额（= CR3 落 orders.coupon_amount 的原值，product-svc 不重算，落 coupon_usages.coupon_amount，PR20）
+  string customer_id = 6 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 下单客户（orders.customer_id，PR17）
 }
 
 // RedeemCouponResponse — 核销响应
@@ -277,7 +283,7 @@ message RollbackCouponRequest {
   string order_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 36}];
 }
 
-// RollbackCouponResponse — 回滚响应（PR19：幂等回滚，未核销即空操作，与「已回滚」区分）
+// RollbackCouponResponse — 回滚响应（PR19：同事务删除 coupon_usages 并恢复实例 unused；未核销即空操作，与「已回滚」区分）
 message RollbackCouponResponse {
   reserved 1;             // 原 bool success（改为 RollbackResult 枚举表达，按 P3 双留）
   reserved "success";
@@ -290,7 +296,7 @@ message QueryCouponOperationRequest {
 }
 
 // QueryCouponOperationResponse — 查询响应
-// 无核销记录时 result = REDEEM_RESULT_UNSPECIFIED（“超时且未核销”，PR18）
+// 无当前有效核销记录时 result = REDEEM_RESULT_UNSPECIFIED（含从未核销与已回滚；超时路径即“超时且未核销”，PR18）
 message QueryCouponOperationResponse {
   RedeemResult result = 1;
   string redeem_id = 2;

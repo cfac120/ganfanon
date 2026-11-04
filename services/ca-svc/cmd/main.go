@@ -31,24 +31,36 @@ func main() {
 	os.Exit(run())
 }
 
+// run 只持有最外层收尾（logger cleanup）；全部业务资源在 startup 内注册 defer。
+// N1：zap 的 Fatal 走 os.Exit，defer 无论注册在哪一层都不会执行——fail-fast 统一经
+// fatal 助手在 startup 作用域退出，配合 startup 入口的显式 cleanup（见其注释），
+// 已导出未导出的 span / 已打开的 DB / Redis 连接才有确定的收尾路径。
 func run() int {
 	//1. Logger — MustNewFromEnv 从环境变量读取全部配置（SERVICE_NAME / LOG_MODE
 	//   / LOG_LEVEL / LOG_DIR / LOG_MAX_*），失败 panics；cleanup 在退出前 Sync。
-	cleanup := logger.MustNewFromEnv()
-	defer cleanup()
+	baseCleanup := logger.MustNewFromEnv()
+	defer baseCleanup()
+
+	config.MustLoad(".env")
+	return startup(baseCleanup)
+}
+
+// startup 装配全部依赖与服务器并阻塞至关停，返回进程退出码（资源 defer 在本作用域收尾）。
+func startup(baseCleanup func()) int {
 	lg := logger.L()
 
-	//2. Config — BaseConfig 公共项 + svcConfig 服务专项（cmd/config.go：
-	//   HTTP_PORT/METRICS_PORT/DB_NAME/CA_MASTER_KEY，K8s 由 deployments.yaml 注入）。
-	//   MustLoad：加载失败 panic（启动期无降级手段，堆栈直出根因，避免三行样板）
-	config.MustLoad(".env")
+	//2. Config — svcConfig 服务专项在 cmd/config.go 加载（HTTP_PORT/METRICS_PORT/
+	//   DB_NAME/CA_MASTER_KEY，K8s 由 deployments.yaml 注入）；BaseConfig 公共项已由
+	//   run 内 MustLoad 载入。baseCleanup 与 run 的 defer 重复注册幂等（lumberjack
+	//   Sync 二次为空操作），形参保留是「fail 路径先经本作用域」的编译期证据。
+	_ = baseCleanup
 	cfg, err := config.UnmarshalBaseConfig()
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: UnmarshalBaseConfig: %s", err.Error()))
+		fatal(lg, "ca-svc: UnmarshalBaseConfig", err)
 	}
 	svcCfg, err := loadSvcConfig(cfg)
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: loadSvcConfig: %s", err.Error()))
+		fatal(lg, "ca-svc: loadSvcConfig", err)
 	}
 
 	//3. Observability — otelx 统一 bootstrap（tracer 全局注册，纯 gRPC 服务
@@ -66,9 +78,10 @@ func run() int {
 	_, tracerShutdown := otelx.InitTracer(ctx, os.Getenv("SERVICE_NAME"))
 	defer tracerShutdown()
 
-	//4.
+	//4. Meter — otelx.InitMeter 初始化指标导出器（注册冲突由紧随其后的
+	//   ValidateRegistration 显式校验，采集端口本体在步 10 启动）。
 	if _, meterShutdown, err := otelx.InitMeter(); err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: otelx.InitMeter: %s", err.Error()))
+		fatal(lg, "ca-svc: otelx.InitMeter", err)
 	} else {
 		defer meterShutdown()
 	}
@@ -78,7 +91,7 @@ func run() int {
 	dsn := db.MySQLDSN(cfg.DB.User, cfg.DB.Password, cfg.DB.Host, cfg.DB.Port, svcCfg.DBName)
 	database, err := db.NewMySQL(startupCtx, dsn)
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: db.NewMySQL: %s", err.Error()))
+		fatal(lg, "ca-svc: db.NewMySQL", err)
 	}
 	defer func() { _ = database.Close() }()
 
@@ -97,7 +110,7 @@ func run() int {
 	//   多副本并发 INSERT IGNORE 竞赛，败者回读胜出者记录。
 	rootCert, rootKey, err := certificate.InitCA(startupCtx, store, svcCfg.MasterKey)
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: InitCA: %s", err.Error()))
+		fatal(lg, "ca-svc: InitCA", err)
 	}
 
 	//9. gRPC Server — 拦截器链统一经 grpcx.NewServerUnaryInterceptors 装配点
@@ -107,7 +120,7 @@ func run() int {
 	//   与 user-svc 同风格，不进 env。
 	validator, err := grpcx.NewValidator()
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: grpcx.NewValidator: %s", err.Error()))
+		fatal(lg, "ca-svc: grpcx.NewValidator", err)
 	}
 
 	server := grpc.NewServer(
@@ -157,24 +170,24 @@ func run() int {
 	// 指标注册冲突 fail-fast：同名收集器顶替时本包计数器采集端不可见，
 	// 启动期显式校验（init 注册无法告警，链接顺序不确定）。
 	if err := grpcx.ValidateRegistration(); err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: grpcx metrics registration: %s", err.Error()))
+		fatal(lg, "ca-svc: grpcx metrics registration", err)
 	}
 
 	//10. Metrics — 独立端口 /metrics（otelx 托管；同步 bind，绑定失败 fail-fast）。
 	metricsStop, err := otelx.StartMetricsServer(svcCfg.MetricsAddr)
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: otelx.StartMetricsServer: %s", err.Error()))
+		fatal(lg, "ca-svc: otelx.StartMetricsServer", err)
 	}
 
 	//11. 监听 + Graceful Shutdown — SIGINT/SIGTERM → GracefulStop 拒新请求、
 	//    等待进行中请求完成；排空预算耗尽强制 Stop（避免耗尽 K8s 30s 优雅期被 SIGKILL）。
 	listener, err := net.Listen("tcp", svcCfg.HTTPAddr)
 	if err != nil {
-		lg.Fatal(fmt.Sprintf("ca-svc: listen %s: %v", svcCfg.HTTPAddr, err))
+		fatal(lg, fmt.Sprintf("ca-svc: listen %s", svcCfg.HTTPAddr), err)
 	}
 
-	// Serve 失败不得在子 goroutine 内 Fatal：zap 的 Fatal 走 os.Exit，会跳过 main 的全部
-	// defer（metrics / tracer / DB / Redis 收尾均不执行，已导出未导出的 span 丢失）。
+	// Serve 失败不得在子 goroutine 内调 fatal：os.Exit 发生在哪个作用域，只有该作用域之前
+	// 注册的 defer 会执行——子 goroutine 里退出会跳过 startup 的全部收尾。
 	// 改经 channel 回主 goroutine，与信号关停共用同一收尾路径。
 	serveErr := make(chan error, 1)
 	go func() {
@@ -214,6 +227,14 @@ func run() int {
 	}
 	lg.Info("ca-svc: shutdown complete")
 	return 0
+}
+
+// fatal 启动/运行期 fail-fast 统一出口：ERROR 落文本后在**当前作用域**退出——
+// zap 的 Fatal 即 os.Exit(1)，startup 内先于此注册的 defer 得以执行（N1）；
+// 消息格式与原 lg.Fatal(fmt.Sprintf("%s: %s", msg, err)) 逐字一致（MR101）。
+func fatal(lg *zap.Logger, msg string, err error) {
+	lg.Error(fmt.Sprintf("%s: %v", msg, err))
+	os.Exit(1)
 }
 
 // gracefulStop 优雅排空进行中请求，预算耗尽即强制停（GC53 ②）；返回 true 表示预算

@@ -267,7 +267,8 @@ func TestMySQLStore_TxVariants(t *testing.T) {
 	now := time.Now().Truncate(time.Second).UTC()
 
 	// 事务变体与普通变体同构（*sql.Tx 实现同一 Execer/Query 面）；
-	// 此处覆盖 Tx 查询路径 + MarkSignedTx 的 CAS 语义 + InsertSignatureTx 的 1062 映射。
+	// 此处覆盖 Tx 查询路径 + MarkSignedTx 的 CAS 语义 + InsertSignatureTx 的 1062 映射
+	//（MR107：FindContractByOrderIDTx 死代码及其子用例已删）。
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -276,17 +277,6 @@ func TestMySQLStore_TxVariants(t *testing.T) {
 	require.NoError(t, err)
 
 	store := NewMySQLStore(db)
-
-	t.Run("FindContractByOrderIDTx 命中", func(t *testing.T) {
-		rows := sqlmock.NewRows(contractColumns()).
-			AddRow("c-1", "o-1", "cu-1", statusGenerated, "content", "hash", now, nil, nil, now)
-		mock.ExpectQuery("SELECT \\* FROM contracts WHERE order_id = \\?").
-			WithArgs("o-1").WillReturnRows(rows)
-		rec, err := store.FindContractByOrderIDTx(context.Background(), tx, "o-1")
-		require.NoError(t, err)
-		require.NotNil(t, rec)
-		assert.Equal(t, "c-1", rec.ID)
-	})
 
 	t.Run("FindSignatureByOrderIDTx 未命中", func(t *testing.T) {
 		mock.ExpectQuery("SELECT \\* FROM signatures WHERE order_id = \\?").

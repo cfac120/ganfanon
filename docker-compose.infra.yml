@@ -76,6 +76,7 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller  # KRaft 模式：单节点同时承担 broker 和 controller，无需 ZooKeeper
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER  # KRaft 必需：指定 controller 角色监听器（4.2 无默认值，缺失则启动即 ConfigException）
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"  # KRaft 仲裁：单节点即为唯一 voter
       KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
       # INTERNAL 用于容器间通信（Docker DNS 解析 kafka）；EXTERNAL 用于宿主机本地调试
@@ -151,7 +152,7 @@ services:
     container_name: ceramic-rustfs
     restart: unless-stopped
     # RustFS 的 <VOLUMES> 是命令末尾的必选位置参数（等价 MinIO 的 `server /data`）
-    command: ["--address", ":9000", "--console-enable", "/data"]
+    command: ["--address", ":9000", "/data"]
     environment:
       # 双写两套变量名：RUSTFS_ACCESS_KEY/SECRET_KEY 为当前官方文档写法，
       # RUSTFS_ROOT_USER/ROOT_PASSWORD 见于部分 tag；同时注入确保跨 tag 都生效

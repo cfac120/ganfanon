@@ -10,11 +10,8 @@ import (
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 )
 
-// tagQueryer 抽象可执行查询的数据库句柄，*sql.DB 与 *sql.Tx 均实现该接口
-// （GetSupplierTags 与 GetSupplierTagsTx 共用 querySupplierTags 核心）。
-type tagQueryer interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
+// GetSupplierTags 与 GetSupplierTagsTx 共用 querySupplierTags 核心；句柄抽象复用
+// 同包 queryer（*sql.DB 与 *sql.Tx 均实现该接口）。
 
 // GetSupplierTags 查供应商全部能力标签，按品类名排序。
 func (s *mysqlStore) GetSupplierTags(ctx context.Context, supplierID string) ([]model.SupplierTag, error) {
@@ -28,7 +25,7 @@ func (s *mysqlStore) GetSupplierTagsTx(ctx context.Context, tx *sql.Tx, supplier
 }
 
 // querySupplierTags 是 GetSupplierTags/GetSupplierTagsTx 的共用核心。
-func querySupplierTags(ctx context.Context, q tagQueryer, supplierID string) ([]model.SupplierTag, error) {
+func querySupplierTags(ctx context.Context, q queryer, supplierID string) ([]model.SupplierTag, error) {
 	rows, err := q.QueryContext(ctx,
 		"SELECT "+tagCols+" FROM supplier_tags WHERE supplier_id = ? ORDER BY category ASC",
 		supplierID)

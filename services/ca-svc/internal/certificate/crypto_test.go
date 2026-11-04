@@ -4,162 +4,117 @@ import (
 	"crypto/rand"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// MR121：裸 if 断言统一为 testify（断言值不变）；MR103 附带的测试侧重复：
+// 32 字节随机密钥构造收敛为 randKey32 单源（此前 7 处手抄 make+rand.Read+判错）。
+
+// randKey32 生成 aesGCMKeyBytes 长度的随机密钥；读取失败即终止测试。
+func randKey32(t *testing.T) []byte {
+	t.Helper()
+	key := make([]byte, aesGCMKeyBytes)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	return key
+}
+
 func TestEncryptDecryptRoundTrip(t *testing.T) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
+	key := randKey32(t)
 
 	plaintext := []byte("this is a test private key — PKCS1 DER bytes go here")
 
 	ciphertext, err := encryptPrivateKey(key, plaintext)
-	if err != nil {
-		t.Fatalf("encryptPrivateKey: %v", err)
-	}
+	require.NoError(t, err, "encryptPrivateKey")
 
-	if len(ciphertext) <= len(plaintext) {
-		t.Errorf("ciphertext len %d should be > plaintext len %d", len(ciphertext), len(plaintext))
-	}
+	assert.Greater(t, len(ciphertext), len(plaintext), "ciphertext len should be > plaintext len")
 
 	decrypted, err := decryptPrivateKey(key, ciphertext)
-	if err != nil {
-		t.Fatalf("decryptPrivateKey: %v", err)
-	}
+	require.NoError(t, err, "decryptPrivateKey")
 
-	if string(decrypted) != string(plaintext) {
-		t.Errorf("round-trip mismatch: got %q, want %q", decrypted, plaintext)
-	}
+	assert.Equal(t, string(plaintext), string(decrypted), "round-trip mismatch")
 }
 
 func TestEncrypt_WrongKeyLength(t *testing.T) {
 	plaintext := []byte("sensitive key bytes")
 
 	_, err := encryptPrivateKey(make([]byte, 16), plaintext)
-	if err == nil {
-		t.Error("expected error for 16-byte key, got nil")
-	}
+	assert.Error(t, err, "expected error for 16-byte key")
 
 	_, err = encryptPrivateKey(make([]byte, 64), plaintext)
-	if err == nil {
-		t.Error("expected error for 64-byte key, got nil")
-	}
+	assert.Error(t, err, "expected error for 64-byte key")
 }
 
 func TestDecrypt_WrongKey(t *testing.T) {
-	key1 := make([]byte, 32)
-	key2 := make([]byte, 32)
-	if _, err := rand.Read(key1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rand.Read(key2); err != nil {
-		t.Fatal(err)
-	}
+	key1 := randKey32(t)
+	key2 := randKey32(t)
 
 	plaintext := []byte("test private key bytes")
 
 	ciphertext, err := encryptPrivateKey(key1, plaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	_, err = decryptPrivateKey(key2, ciphertext)
-	if err == nil {
-		t.Error("expected error when decrypting with wrong key, got nil")
-	}
+	assert.Error(t, err, "expected error when decrypting with wrong key")
 }
 
 func TestDecrypt_TamperedCiphertext(t *testing.T) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
+	key := randKey32(t)
 
 	plaintext := []byte("test private key bytes")
 
 	ciphertext, err := encryptPrivateKey(key, plaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	tampered := make([]byte, len(ciphertext))
 	copy(tampered, ciphertext)
 	tampered[len(tampered)/2] ^= 0xFF
 
 	_, err = decryptPrivateKey(key, tampered)
-	if err == nil {
-		t.Error("expected error for tampered ciphertext, got nil")
-	}
+	assert.Error(t, err, "expected error for tampered ciphertext")
 }
 
 func TestDecrypt_TooShort(t *testing.T) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
+	key := randKey32(t)
 
 	_, err := decryptPrivateKey(key, []byte{0x01, 0x02})
-	if err == nil {
-		t.Error("expected error for short ciphertext, got nil")
-	}
+	assert.Error(t, err, "expected error for short ciphertext")
 }
 
 func TestEncryptDecrypt_EmptyPlaintext(t *testing.T) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
+	key := randKey32(t)
 
 	ciphertext, err := encryptPrivateKey(key, []byte{})
-	if err != nil {
-		t.Fatalf("encryptPrivateKey empty: %v", err)
-	}
+	require.NoError(t, err, "encryptPrivateKey empty")
 
 	decrypted, err := decryptPrivateKey(key, ciphertext)
-	if err != nil {
-		t.Fatalf("decryptPrivateKey empty: %v", err)
-	}
+	require.NoError(t, err, "decryptPrivateKey empty")
 
-	if len(decrypted) != 0 {
-		t.Errorf("expected empty plaintext, got %d bytes", len(decrypted))
-	}
+	assert.Empty(t, decrypted, "expected empty plaintext")
 }
 
 func TestDecrypt_WrongKeyLength(t *testing.T) {
 	_, err := decryptPrivateKey(make([]byte, 16), []byte("some ciphertext with enough bytes to pass length check"))
-	if err == nil {
-		t.Error("expected error for 16-byte key, got nil")
-	}
+	assert.Error(t, err, "expected error for 16-byte key")
 }
 
 func TestEncryptDecrypt_SamePlaintextDifferentCiphertext(t *testing.T) {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
+	key := randKey32(t)
 	plaintext := []byte("same private key")
 
 	c1, err := encryptPrivateKey(key, plaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c2, err := encryptPrivateKey(key, plaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
-	if string(c1) == string(c2) {
-		t.Error("same plaintext produced identical ciphertext — nonce reuse?")
-	}
+	assert.NotEqual(t, string(c1), string(c2), "same plaintext produced identical ciphertext — nonce reuse?")
 
 	// 解密错误不得吞掉：旧写法 `d1, _ :=` 丢错误后拿 nil 比文本，失败时只能看到「不匹配」而看不到原因。
 	d1, err := decryptPrivateKey(key, c1)
 	require.NoError(t, err, "c1 应可解密")
 	d2, err := decryptPrivateKey(key, c2)
 	require.NoError(t, err, "c2 应可解密")
-	if string(d1) != string(plaintext) || string(d2) != string(plaintext) {
-		t.Error("decrypted values should both match plaintext")
-	}
+	assert.Equal(t, string(plaintext), string(d1), "d1 should match plaintext")
+	assert.Equal(t, string(plaintext), string(d2), "d2 should match plaintext")
 }

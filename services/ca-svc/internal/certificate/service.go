@@ -28,6 +28,18 @@ import (
 const (
 	// minRSAKeyBits 是 RSA 公钥的最低允许位数（未导出：无包外消费点）。
 	minRSAKeyBits = 2048
+
+	// statusActive / statusRevoked 对应 certificates.status ENUM('active','revoked')
+	// （CA7）。与合同模块 model.go 状态常量同范式（MR103），防漂移守护见
+	// status_constants_test.go。
+	statusActive  = "active"
+	statusRevoked = "revoked"
+
+	// notBeforeGrace 是 X.509 模板 NotBefore 回拨量（CA2「NotBefore 回拨 5 分钟」）。
+	notBeforeGrace = 5 * time.Minute
+
+	// certValidityYears 是用户证书有效期（CA2「1 年」）。
+	certValidityYears = 1
 )
 
 // Service 实现 proto 定义的 CertificateServiceServer 接口。
@@ -54,6 +66,9 @@ func NewService(store Store, cache Cache, rootCert *x509.Certificate, rootKey *r
 // gRPC Handler
 // =============================================================================
 
+// IssueCertificate 签发用户证书（CA2）：解析并校验调用方公钥（仅 RSA、≥ minRSAKeyBits），
+// 以根 CA 签发 X.509 客户证书（有效期 certValidityYears 年、NotBefore 回拨 notBeforeGrace），
+// 落库 active 行后返回 cert_id / PEM / 状态。依赖层写入失败 → Unavailable（CA5 同口径）。
 func (s *Service) IssueCertificate(ctx context.Context, req *ca.IssueCertificateRequest) (*ca.IssueCertificateResponse, error) {
 	log := logger.LFromContext(ctx)
 
@@ -91,9 +106,9 @@ func (s *Service) IssueCertificate(ctx context.Context, req *ca.IssueCertificate
 		Subject: pkix.Name{
 			CommonName: req.UserId,
 		},
-		// NotBefore 回拨 5 分钟：容忍客户端/调用方时钟轻微偏快导致的 "not yet valid"
-		NotBefore:             now.Add(-5 * time.Minute),
-		NotAfter:              now.AddDate(1, 0, 0),
+		// NotBefore 回拨 notBeforeGrace：容忍客户端/调用方时钟轻微偏快导致的 "not yet valid"
+		NotBefore:             now.Add(-notBeforeGrace),
+		NotAfter:              now.AddDate(certValidityYears, 0, 0),
 		IsCA:                  false,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
@@ -116,7 +131,7 @@ func (s *Service) IssueCertificate(ctx context.Context, req *ca.IssueCertificate
 		PublicKeyPEM:   req.PublicKeyPem,
 		CertificatePEM: string(certPem),
 		SerialNumber:   serial.String(),
-		Status:         "active",
+		Status:         statusActive,
 		IssuedAt:       now,
 		// CA7 / CA3 ④ / CA9 as-of：X.509 模板有效期即落库口径（CA2「1 年、NotBefore 回拨 5 分钟」）
 		NotBefore: plate.NotBefore,
@@ -150,6 +165,9 @@ func (s *Service) IssueCertificate(ctx context.Context, req *ca.IssueCertificate
 	}, nil
 }
 
+// VerifySignature 验签（CA3 四段无条件递进）：记录存在性 → Redis CRL → MySQL status →
+// 有效期列；显式传 verify_at 时转 as-of 判定（CA9 四点修正）。业务拒绝以 valid=false +
+// reason 返回，记录不存在/损坏行才走 gRPC 错误；依赖故障一律 Unavailable（CA5 fail-closed）。
 func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRequest) (*ca.VerifySignatureResponse, error) {
 	log := logger.LFromContext(ctx)
 
@@ -160,17 +178,14 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 		return nil, err
 	}
 
-	response := &ca.VerifySignatureResponse{}
-
 	if record == nil {
 		log.Info("VerifySignature: CertRecord not found",
 			zap.String("cert_id", req.CertId),
 		)
 		// CA3 ①：记录不存在 → FailedPrecondition（业务拒绝，不计入熔断、不触发重试；
 		// §9.1 verify 行与 U21 ② 的 409 分支依赖本语义）
-		logger.Audit(log, "-", "verify_cert", "cert:"+req.CertId, "rejected")
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		return nil, status.Error(codes.FailedPrecondition, "certificate not found")
+		s.recordVerifyRejection(log, "-", req.CertId, "rejected")
+		return nil, status.Error(codes.FailedPrecondition, "ca-svc: certificate not found")
 	}
 
 	// CA9：显式传入 verify_at 即历史签章重验（as-of 判定），走四点修正分支；
@@ -189,21 +204,15 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 		log.Info("VerifySignature: certificate revoked (CRL)",
 			zap.String("cert_id", req.CertId),
 		)
-		logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected")
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		response.Reason = "certificate revoked"
-		return response, nil
+		return s.verifyRejected(log, record.UserID, req.CertId, "rejected", "certificate revoked")
 	}
 
 	// MySQL status 兜底：吊销已完成 MySQL UPDATE 但 Redis CRL 尚未同步时生效。
-	if record.Status == "revoked" {
+	if record.Status == statusRevoked {
 		log.Info("VerifySignature: certificate revoked (MySQL fallback)",
 			zap.String("cert_id", req.CertId),
 		)
-		logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected")
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		response.Reason = "certificate revoked"
-		return response, nil
+		return s.verifyRejected(log, record.UserID, req.CertId, "rejected", "certificate revoked")
 	}
 
 	// 证书有效期检查（CA3 ④）：not_before / not_after 列为唯一判据（CA7——CA2 模板有效期即落此
@@ -212,19 +221,36 @@ func (s *Service) VerifySignature(ctx context.Context, req *ca.VerifySignatureRe
 	// （CA9 同款取向；FailedPrecondition 兜底登记仅限显式 verify_at 的 as-of 分支，实时路径不引入）。
 	// result 收敛为 rejected（CA3），具体类别只进 reason 自由文本与审计附加字段，
 	// 调用方不得按文案分支。
-	if reason := certValidityKey(record, time.Now()); reason != "" {
-		log.Info("VerifySignature: "+reason,
+	if vKey := certValidityKey(record, time.Now()); vKey != "" {
+		log.Info("VerifySignature: "+vKey,
 			zap.String("cert_id", req.CertId),
 		)
-		logger.AuditWithFields(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected",
-			zap.String("validity_check", reason))
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		response.Reason = formatCertValidityReason(reason)
-		return response, nil
+		return s.verifyRejected(log, record.UserID, req.CertId, "rejected",
+			formatCertValidityReason(vKey), vKey)
 	}
 
+	response := &ca.VerifySignatureResponse{}
 	s.verifyWithStoredKey(log, req, record, response)
 	return response, nil
+}
+
+// recordVerifyRejection 落拒绝类「审计 + 计数」两拍（MR111）；validityKey 非空时审计带
+// validity_check 附加字段（与原 AuditWithFields 形态一致）。各调用点传入与原分支
+// 逐字相同的 result 取值，不做跨分支统一（审计口径不在本轮）。
+func (s *Service) recordVerifyRejection(log *zap.Logger, userID, certID, auditResult string, validityKey ...string) {
+	if len(validityKey) > 0 && validityKey[0] != "" {
+		logger.AuditWithFields(log, userID, "verify_cert", "cert:"+certID, auditResult,
+			zap.String("validity_check", validityKey[0]))
+	} else {
+		logger.Audit(log, userID, "verify_cert", "cert:"+certID, auditResult)
+	}
+	caSignatureVerificationsTotal.WithLabelValues(auditResult).Inc()
+}
+
+// verifyRejected 在 recordVerifyRejection 之上组装业务拒绝回包（valid=false + reason）。
+func (s *Service) verifyRejected(log *zap.Logger, userID, certID, auditResult, reason string, validityKey ...string) (*ca.VerifySignatureResponse, error) {
+	s.recordVerifyRejection(log, userID, certID, auditResult, validityKey...)
+	return &ca.VerifySignatureResponse{Reason: reason}, nil
 }
 
 // verifyWithStoredKey 解析证书记录内的公钥并执行验签——公式不变（CA3 ④ / CT3 ③：
@@ -275,7 +301,6 @@ func (s *Service) verifyWithStoredKey(log *zap.Logger, req *ca.VerifySignatureRe
 // 绝不按零值判「尚未生效 / 已过期」。
 func (s *Service) verifyAsOf(log *zap.Logger, req *ca.VerifySignatureRequest, record *CertRecord) (*ca.VerifySignatureResponse, error) {
 	verifyAt := req.VerifyAt.AsTime()
-	response := &ca.VerifySignatureResponse{}
 
 	// ② 第 ③ 段改判：吊销时间不晚于 verify_at 才构成「该时刻已吊销」
 	if record.RevokedAt != nil && !record.RevokedAt.After(verifyAt) {
@@ -284,10 +309,7 @@ func (s *Service) verifyAsOf(log *zap.Logger, req *ca.VerifySignatureRequest, re
 			zap.Time("verify_at", verifyAt),
 			zap.Time("revoked_at", *record.RevokedAt),
 		)
-		logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected")
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		response.Reason = "certificate revoked"
-		return response, nil
+		return s.verifyRejected(log, record.UserID, req.CertId, "rejected", "certificate revoked")
 	}
 
 	// ④ 损坏行兜底：先于有效期判定，两列零值的行一律 FailedPrecondition（CA9 明定）
@@ -295,24 +317,21 @@ func (s *Service) verifyAsOf(log *zap.Logger, req *ca.VerifySignatureRequest, re
 		log.Warn("VerifySignature (as-of): certificate validity not recorded",
 			zap.String("cert_id", req.CertId),
 		)
-		logger.Audit(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected")
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		return nil, status.Error(codes.FailedPrecondition, "certificate validity not recorded")
+		s.recordVerifyRejection(log, record.UserID, req.CertId, "rejected")
+		return nil, status.Error(codes.FailedPrecondition, "ca-svc: certificate validity not recorded")
 	}
 
 	// ③ 第 ④ 段有效期以 verify_at 为准（读列，不解析 PEM）
-	if reason := certValidityKey(record, verifyAt); reason != "" {
-		log.Info("VerifySignature (as-of): "+reason,
+	if vKey := certValidityKey(record, verifyAt); vKey != "" {
+		log.Info("VerifySignature (as-of): "+vKey,
 			zap.String("cert_id", req.CertId),
 			zap.Time("verify_at", verifyAt),
 		)
-		logger.AuditWithFields(log, record.UserID, "verify_cert", "cert:"+req.CertId, "rejected",
-			zap.String("validity_check", reason))
-		caSignatureVerificationsTotal.WithLabelValues("rejected").Inc()
-		response.Reason = formatCertValidityReason(reason)
-		return response, nil
+		return s.verifyRejected(log, record.UserID, req.CertId, "rejected",
+			formatCertValidityReason(vKey), vKey)
 	}
 
+	response := &ca.VerifySignatureResponse{}
 	s.verifyWithStoredKey(log, req, record, response)
 	return response, nil
 }
@@ -337,6 +356,9 @@ func certValidityKey(record *CertRecord, at time.Time) string {
 	}
 }
 
+// RevokeCertificate 吊销证书（CA4）：CAS 置 revoked 后写 Redis CRL；幂等——已吊销或
+// 并发竞态败者均回成功但不重复计指标（CA4「不含幂等重吊销」）。本服务无终端用户身份
+// 通道，审计 user_id 一律记 `-`；MySQL 失败 → Unavailable，Redis 写失败仅 WARN（CA5）。
 func (s *Service) RevokeCertificate(ctx context.Context, req *ca.RevokeCertificateRequest) (*ca.RevokeCertificateResponse, error) {
 	log := logger.LFromContext(ctx)
 
@@ -364,7 +386,7 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *ca.RevokeCertifica
 		Status:  ca.CertificateStatus_CERTIFICATE_STATUS_REVOKED,
 	}
 
-	if record.Status == "revoked" {
+	if record.Status == statusRevoked {
 		log.Warn("RevokeCertificate: already revoked", zap.String("cert_id", req.CertId))
 		logger.AuditWithFields(log, "-", "revoke_cert", "cert:"+record.CertID, "success",
 			zap.String("caller_service", callerService))
@@ -382,7 +404,7 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *ca.RevokeCertifica
 				logger.AuditFailure(log, "-", "revoke_cert", "cert:"+record.CertID, "failed")
 				return nil, rerr
 			}
-			if current != nil && current.Status == "revoked" {
+			if current != nil && current.Status == statusRevoked {
 				logger.AuditWithFields(log, "-", "revoke_cert", "cert:"+record.CertID, "success",
 					zap.String("caller_service", callerService))
 				return response, nil
@@ -438,7 +460,7 @@ func (s *Service) GetCertificate(ctx context.Context, req *ca.GetCertificateRequ
 		log.Info("GetCertificate: CertRecord not found",
 			zap.String("cert_id", req.CertId),
 		)
-		return nil, status.Error(codes.NotFound, "certificate not found")
+		return nil, status.Error(codes.NotFound, "ca-svc: certificate not found")
 	}
 
 	resp := &ca.GetCertificateResponse{
@@ -455,22 +477,6 @@ func (s *Service) GetCertificate(ctx context.Context, req *ca.GetCertificateRequ
 		resp.Reason = *record.Reason
 	}
 	return resp, nil
-}
-
-// certificateStatusToProto 将库内 status 字面量映射为 proto CertificateStatus 枚举
-// （值域对齐 CA7 ENUM('active','revoked')）。未知值为防御分支（正常写入不可达）→
-// UNSPECIFIED + WARN。log 由调用方传入（携带 ctx trace_id，不用全局 logger.L()：
-// 防御分支的留痕必须落在同一请求链路上）。
-func certificateStatusToProto(log *zap.Logger, status string) ca.CertificateStatus {
-	switch status {
-	case "active":
-		return ca.CertificateStatus_CERTIFICATE_STATUS_ACTIVE
-	case "revoked":
-		return ca.CertificateStatus_CERTIFICATE_STATUS_REVOKED
-	default:
-		log.Warn("certificateStatusToProto: unknown certificate status", zap.String("status", status))
-		return ca.CertificateStatus_CERTIFICATE_STATUS_UNSPECIFIED
-	}
 }
 
 // =============================================================================
@@ -527,8 +533,24 @@ func resolveCallerService(ctx context.Context) string {
 	return "unknown"
 }
 
-// formatCertValidityReason 将 checkCertValidity 的内部 key 映射为用户可见的
-// reason 字符串。新增有效性类别只需扩展此映射。
+// certificateStatusToProto 将库内 status 字面量映射为 proto CertificateStatus 枚举
+// （值域对齐 CA7 ENUM('active','revoked')）。未知值为防御分支（正常写入不可达）→
+// UNSPECIFIED + WARN。log 由调用方传入（携带 ctx trace_id，不用全局 logger.L()：
+// 防御分支的留痕必须落在同一请求链路上）。MR115：随 GetCertificate 的调用点归位本段。
+func certificateStatusToProto(log *zap.Logger, status string) ca.CertificateStatus {
+	switch status {
+	case statusActive:
+		return ca.CertificateStatus_CERTIFICATE_STATUS_ACTIVE
+	case statusRevoked:
+		return ca.CertificateStatus_CERTIFICATE_STATUS_REVOKED
+	default:
+		log.Warn("certificateStatusToProto: unknown certificate status", zap.String("status", status))
+		return ca.CertificateStatus_CERTIFICATE_STATUS_UNSPECIFIED
+	}
+}
+
+// formatCertValidityReason 将 certValidityKey 的内部 key 映射为用户可见的
+// reason 字符串。新增有效性类别只需扩展此映射（MR113：旧注释误写 checkCertValidity）。
 func formatCertValidityReason(key string) string {
 	switch key {
 	case "not_yet_valid":

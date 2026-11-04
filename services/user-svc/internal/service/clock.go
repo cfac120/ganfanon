@@ -27,6 +27,3 @@ func ShanghaiLocation() *time.Location {
 	})
 	return shanghaiLocation
 }
-
-// shanghaiLoc ShanghaiLocation 的包内别名（包内调用点共用同一单例）。
-func shanghaiLoc() *time.Location { return ShanghaiLocation() }

@@ -28,12 +28,14 @@ import (
 // 读取方法（persistedRootCA / record / statusUpdates），不直读字段——本类型可能被
 // 真并发用例复用（见 TestIntegration_InitCA_ConcurrentFirstBootSingleRow），无锁读写即成数据竞争。
 type mockStore struct {
-	mu            sync.Mutex
-	rootCA        *certpkg.RootCARecord // 当前存储的根 CA 记录（nil 表示无）
-	inserted      bool                  // InsertRootCAIgnore 返回的 affected 值
-	insertErr     error                 // InsertRootCAIgnore 可注入的错误
-	certInsertErr error                 // Insert (certificate) 可注入的错误
-	insertedAt    int                   // 计数器：记录 InsertRootCAIgnore 被调用次数
+	mu             sync.Mutex
+	rootCA         *certpkg.RootCARecord   // 当前存储的根 CA 记录（nil 表示无）
+	getRootCAQueue []*certpkg.RootCARecord // 非 nil 时 GetRootCA 按序弹出（并发竞态回读序列，MR108）
+	queueIdx       int                     // getRootCAQueue 的当前读取位
+	inserted       bool                    // InsertRootCAIgnore 返回的 affected 值
+	insertErr      error                   // InsertRootCAIgnore 可注入的错误
+	certInsertErr  error                   // Insert (certificate) 可注入的错误
+	insertedAt     int                     // 计数器：记录 InsertRootCAIgnore 被调用次数
 
 	// 证书 CRUD 控制字段（CA4 RevokeCertificate 测试需要）
 	certRecords      map[string]*certpkg.CertRecord // certID → record，模拟 MySQL certificates 表
@@ -101,6 +103,16 @@ func (m *mockStore) Revoke(_ context.Context, certID, reason string, revokedAt t
 func (m *mockStore) GetRootCA(_ context.Context) (*certpkg.RootCARecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// 队列模式（MR108：原 sequenceStore 并入）：预设多次调用的返回值序列，
+	// 如「首查空 → 插入败者 → 回读命中胜出者」；弹尽后返 nil（同原语义）。
+	if m.getRootCAQueue != nil {
+		if m.queueIdx >= len(m.getRootCAQueue) {
+			return nil, nil
+		}
+		r := m.getRootCAQueue[m.queueIdx]
+		m.queueIdx++
+		return r, nil
+	}
 	return m.rootCA, nil
 }
 
@@ -290,10 +302,10 @@ func TestInitCA_InsertRaceLoserReadsBackWinner(t *testing.T) {
 
 	winner := generateRootCARecord(t, masterKey)
 
-	// 使用支持调用序列的 mock：首查空 → 插入败者 → 回读命中胜出者
-	seq := &sequenceStore{
-		getRootCAResponses: []*certpkg.RootCARecord{nil, winner},
-		inserted:           false,
+	// 使用队列模式 mockStore：首查空 → 插入败者 → 回读命中胜出者（MR108）
+	seq := &mockStore{
+		getRootCAQueue: []*certpkg.RootCARecord{nil, winner},
+		inserted:       false,
 	}
 
 	cert, private, err := certpkg.InitCA(ctx, seq, masterKey)
@@ -349,45 +361,6 @@ func TestInitCA_InsertError_Propagates(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from InsertRootCAIgnore, got nil")
 	}
-}
-
-// =============================================================================
-// sequenceStore — 支持调用序列的 Store mock
-// =============================================================================
-
-// sequenceStore 可预设多次调用的返回值序列。
-// 适用于测试"第一次查询返回 A，第二次返回 B"等场景
-// （如并发竞态中 GetRootCA 首次 empty、重试时命中 winner）。
-type sequenceStore struct {
-	mu                 sync.Mutex
-	getRootCAResponses []*certpkg.RootCARecord // GetRootCA 的返回值队列
-	getRootCACallCount int
-	inserted           bool
-	insertErr          error
-}
-
-func (s *sequenceStore) Insert(_ context.Context, _ *certpkg.CertRecord) error { return nil }
-func (s *sequenceStore) FindByCertID(_ context.Context, _ string) (*certpkg.CertRecord, error) {
-	return nil, nil
-}
-func (s *sequenceStore) Revoke(_ context.Context, _, _ string, _ time.Time) error { return nil }
-
-func (s *sequenceStore) GetRootCA(_ context.Context) (*certpkg.RootCARecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.getRootCACallCount >= len(s.getRootCAResponses) {
-		return nil, nil
-	}
-	r := s.getRootCAResponses[s.getRootCACallCount]
-	s.getRootCACallCount++
-	return r, nil
-}
-
-func (s *sequenceStore) InsertRootCAIgnore(_ context.Context, _ *certpkg.RootCARecord) (bool, error) {
-	if s.insertErr != nil {
-		return false, s.insertErr
-	}
-	return s.inserted, nil
 }
 
 // =============================================================================

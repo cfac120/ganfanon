@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -22,9 +21,6 @@ const (
 	argon2SaltLen     = 16
 	argon2HashLen     = 32
 )
-
-// ErrInvalidPasswordHash 哈希串格式不符（非 argon2id PHC）——调用方按服务端数据损坏处理。
-var ErrInvalidPasswordHash = errors.New("model: invalid password hash format")
 
 // HashPassword 生成 argon2id PHC 串（$argon2id$v=19$m=65536,t=3,p=2$<salt>$<hash>）。
 func HashPassword(password string) (string, error) {

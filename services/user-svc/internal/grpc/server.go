@@ -4,14 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/cfac120/ganfanon/pkg/locale"
-	"strings"
+	"sort"
 	"time"
 
 	"buf.build/go/protovalidate"
 	"github.com/cfac120/ganfanon/pkg/grpcx"
 	"github.com/cfac120/ganfanon/pkg/health"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
+	"github.com/cfac120/ganfanon/pkg/locale"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	userv1 "github.com/cfac120/ganfanon/proto/gen/go/user/v1"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -19,30 +18,28 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 )
 
-// statsViewerRoles GetUserStats 的 GW6 透传鉴权角色集（4 个内部角色，U10 ⑥）。
-var statsViewerRoles = map[string]struct{}{
-	jwtx.RoleSales:       {},
-	jwtx.RoleInspector:   {},
-	jwtx.RoleAdmin:       {},
-	jwtx.RoleSeniorAdmin: {},
-}
-
 type userServiceServer struct {
 	userv1.UnimplementedUserServiceServer
-	store         store.Store
-	jwtSecret     string
-	jwtSecretPrev string
+	store     store.Store
+	statsAuth *grpcx.StatsAuthenticator
 }
 
+// NewUserServiceServer 装配被调 handler。jwtSecret / jwtSecretPrev 只服务于 GetUserStats
+// 的 GW6 透传鉴权（U10 ⑥）——角色集（4 个内部角色）与验签面一律取自
+// grpcx.StatsViewerRoles / grpcx.NewStatsAuthenticator（G16），不在本服务再复制一份；
+// 空 secret 属装配错误，构造期 panic。
 func NewUserServiceServer(store store.Store, jwtSecret, jwtSecretPrev string) *userServiceServer {
-	return &userServiceServer{store: store, jwtSecret: jwtSecret, jwtSecretPrev: jwtSecretPrev}
+	return &userServiceServer{
+		store: store,
+		statsAuth: grpcx.NewStatsAuthenticator(
+			"user-svc", jwtSecret, jwtSecretPrev, grpcx.StatsViewerRoles()...),
+	}
 }
 
 // GetUser 按 ID 查用户（notify-svc WebSocket 连接时查客户绑定销售）。
@@ -137,7 +134,7 @@ func (s *userServiceServer) ListUsersByIDs(ctx context.Context, in *userv1.ListU
 func (s *userServiceServer) GetUserStats(ctx context.Context, in *userv1.GetUserStatsRequest) (*userv1.GetUserStatsResponse, error) {
 	log := logger.LFromContext(ctx)
 
-	if err := s.requireStatsViewer(ctx); err != nil {
+	if _, err := s.statsAuth.Authenticate(ctx); err != nil {
 		return nil, err
 	}
 
@@ -173,7 +170,7 @@ func (s *userServiceServer) GetUserStats(ctx context.Context, in *userv1.GetUser
 
 	regionDistribution := make(map[string]int64, len(stats.RegionDistribution))
 	for id, cnt := range stats.RegionDistribution {
-		if id < 1 || id > 9 {
+		if !model.ValidRegionIDInt(int(id)) {
 			log.Warn("GetUserStats: skip unknown region id", zap.Int16("region_id", id))
 			continue
 		}
@@ -205,33 +202,7 @@ func (s *userServiceServer) GetUserStats(ctx context.Context, in *userv1.GetUser
 	}, nil
 }
 
-// requireStatsViewer GW6 透传鉴权：读 metadata `authorization`（Bearer 形式）、
-// jwtx 验签（先当前后 prev，J12）、RequireRole（4 个内部角色，U10 ⑥）。
-func (s *userServiceServer) requireStatsViewer(ctx context.Context) error {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return status.Errorf(codes.PermissionDenied, "user-svc: missing authorization metadata")
-	}
-	values := md.Get("authorization")
-	if len(values) == 0 || values[0] == "" {
-		return status.Errorf(codes.PermissionDenied, "user-svc: missing authorization metadata")
-	}
-	token := strings.TrimPrefix(values[0], "Bearer ")
-	var prev []string
-	if s.jwtSecretPrev != "" {
-		prev = append(prev, s.jwtSecretPrev)
-	}
-	claims, err := jwtx.ValidateAccessToken(token, s.jwtSecret, prev...)
-	if err != nil {
-		return status.Errorf(codes.PermissionDenied, "user-svc: invalid access token")
-	}
-	if _, ok := statsViewerRoles[claims.Role]; !ok {
-		return status.Errorf(codes.PermissionDenied, "user-svc: role not permitted for stats")
-	}
-	return nil
-}
-
-// topNMap 取 map 中 value 最大的前 n 项（并列取键序，保证确定性截断）。
+// topNMap 取 map 中 value 最大的前 n 项（value 降序、同 value 按键升序，确定性截断）。
 func topNMap(m map[string]int64, n int) map[string]int64 {
 	if n <= 0 || len(m) <= n {
 		return m
@@ -244,14 +215,12 @@ func topNMap(m map[string]int64, n int) map[string]int64 {
 	for k, v := range m {
 		items = append(items, kv{k, v})
 	}
-	// 稳定排序：value 降序，同 value 按键升序
-	for i := 0; i < len(items); i++ {
-		for j := i + 1; j < len(items); j++ {
-			if items[j].v > items[i].v || (items[j].v == items[i].v && items[j].k < items[i].k) {
-				items[i], items[j] = items[j], items[i]
-			}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].v != items[j].v {
+			return items[i].v > items[j].v
 		}
-	}
+		return items[i].k < items[j].k
+	})
 	out := make(map[string]int64, n)
 	for _, it := range items[:n] {
 		out[it.k] = it.v

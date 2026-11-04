@@ -134,6 +134,48 @@ func (pe *ProcessedEvents) MarkProcessed(ctx context.Context, tx *sql.Tx, eventI
 	return nil
 }
 
+// ClaimProcessed 在 handler 事务内认领事件，返回「是否首次认领」。
+//
+// 与 MarkProcessed 同表、同 DDL 源（ProcessedEventsTableDDL / WithTable 的表名口径），
+// 区别在语义与用途：
+//   - MarkProcessed 是框架在 handler 事务提交**之后**用小事务落的终态标记（重复键幂等容忍）；
+//   - 本方法供「业务副作用自身没有 DB 唯一约束兜底」的消费方，把去重行与业务写入压进
+//     **同一个事务**——避免「handler 事务已提交、markProcessedTx 未落、offset 未提交、
+//     重投后二次执行」的窗口。
+//
+// 实现取 `INSERT … ON DUPLICATE KEY UPDATE event_id=event_id`：重复键时显式写回原值，
+// MySQL 判定「行未变化」返回 RowsAffected=0，故 1 = 首次认领、0 = 已被认领。
+// 不得改用普通 INSERT 再判 1062——那要求在同一事务内吞掉语句级错误，调用方难以区分
+// 「已被认领」与「真失败」。认领行随事务回滚一并消失（与 handler 同生共死），
+// Process 的逐次独立事务重试因此不会产生永久认领。
+//
+// tx 必须由调用方（RunTx 或业务事务）提供且非 nil：ProcessParams.RunTx 允许收到 nil tx
+// （handler 自管连接的形态，见其文档），此时本方法返回 error 而不是 panic。
+func (pe *ProcessedEvents) ClaimProcessed(ctx context.Context, tx *sql.Tx, eventID, eventType string) (bool, error) {
+	if eventID == "" {
+		return false, fmt.Errorf("outbox: ClaimProcessed: eventID is empty")
+	}
+	if eventType == "" {
+		return false, fmt.Errorf("outbox: ClaimProcessed: eventType is empty")
+	}
+	if tx == nil {
+		return false, fmt.Errorf("outbox: ClaimProcessed: tx is nil")
+	}
+	query := fmt.Sprintf(
+		"INSERT INTO %s (event_id, event_type) VALUES (?, ?) ON DUPLICATE KEY UPDATE event_id=event_id",
+		pe.table,
+	)
+	res, err := tx.ExecContext(ctx, query, eventID, eventType)
+	if err != nil {
+		return false, fmt.Errorf("outbox: claim processed event(ID:%s) failed: %w", eventID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("outbox: claim processed event(ID:%s) rows affected: %w", eventID, err)
+	}
+	return n == 1, nil
+}
+
 // cleanupBatchSize 是 CleanupProcessedEvents 每批删除的行数，避免大表单次 DELETE 长时间持锁。
 const cleanupBatchSize = 1000
 

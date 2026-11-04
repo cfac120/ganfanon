@@ -55,10 +55,20 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 		return svcConfig{}, fmt.Errorf("ca-svc: 必需配置校验失败: %w", err)
 	}
 
-	_ = config.BindEnv("http.port", "HTTP_PORT")
-	_ = config.BindEnv("metrics.port", "METRICS_PORT")
-	_ = config.BindEnv("ca.master_key", "CA_MASTER_KEY")
-	_ = config.BindEnv("shutdown.grace", "SHUTDOWN_GRACE")
+	// N2：不再吞错。当前四处入参均为非空字面量，config.BindEnv 的空参守卫与
+	// viper.BindEnv 均不会报错——本组检查是防御性 fail-fast（不新建可触发该路径的用例）。
+	if err := config.BindEnv("http.port", "HTTP_PORT"); err != nil {
+		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
+	}
+	if err := config.BindEnv("metrics.port", "METRICS_PORT"); err != nil {
+		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
+	}
+	if err := config.BindEnv("ca.master_key", "CA_MASTER_KEY"); err != nil {
+		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
+	}
+	if err := config.BindEnv("shutdown.grace", "SHUTDOWN_GRACE"); err != nil {
+		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
+	}
 	viper.SetDefault("http.port", 8086)
 	viper.SetDefault("metrics.port", 9086)
 

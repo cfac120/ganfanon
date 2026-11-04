@@ -44,9 +44,15 @@ func TestIsDuplicateKey(t *testing.T) {
 	}
 }
 
-// TestStatusConstants 断言状态常量与 DDL ENUM 逐字一致（防与 000004 迁移漂移，CT5）。
+// TestStatusConstants 断言状态常量与 DDL ENUM 逐字一致（防与 000004 迁移漂移，CT5）；
+// N4 守护：同时扫 store 侧两条 CAS SQL 字面量——库内值与 Go 常量双轨处均可测。
 func TestStatusConstants(t *testing.T) {
 	assert.Equal(t, "generated", statusGenerated)
 	assert.Equal(t, "signed", statusSigned)
 	assert.Equal(t, "voided", statusVoided)
+
+	assert.Contains(t, voidContractSQL, "status = '"+statusVoided+"'")
+	assert.Contains(t, voidContractSQL, "status IN ('"+statusGenerated+"','"+statusSigned+"')")
+	assert.Contains(t, markSignedTxSQL, "status = '"+statusSigned+"'")
+	assert.Contains(t, markSignedTxSQL, "status = '"+statusGenerated+"'")
 }

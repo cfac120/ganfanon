@@ -23,7 +23,7 @@ spec:
         {{- include "ceramic.serviceLabels" (dict "Release" $.Release "Chart" $.Chart "name" $name) | nindent 8 }}
       annotations:
         # GC52：Prometheus（kubernetes_sd_configs role: pod）按本注解发现并抓取；
-        # 端口优先取独立 METRICS_PORT（user-svc 9081 / payment 9085 / ca 9086，GC1 / 附表 205）
+        # 端口优先取独立 METRICS_PORT（user-svc 9081 / payment 9085 / ca 9086，GC1 / GC43 主表 METRICS_PORT 行）
         prometheus.io/scrape: "true"
         prometheus.io/path: "/metrics"
         prometheus.io/port: "{{ if $svc.metricsPort }}{{ $svc.metricsPort }}{{ else }}{{ $svc.port }}{{ end }}"
@@ -52,7 +52,7 @@ spec:
             # GC41：每服务独立账号（账号名 = 服务名下划线形式）
             - name: MYSQL_USER
               value: "{{ $name | replace "-" "_" }}"
-            # DP3a 就绪门期望版本（附表 210；与 values.migration.expectedVersions 同源）
+            # DP3a 就绪门期望版本（GC43 主表 MIGRATION_EXPECTED_VERSION 行；与 values.migration.expectedVersions 同源）
             - name: MIGRATION_EXPECTED_VERSION
               value: "{{ $expected }}"
           envFrom:
@@ -88,7 +88,7 @@ spec:
               exec:
                 command: ["sh", "-c", "sleep 5"]
           # 两层注入：ConfigMap（非敏感共享）→ 服务专属 Secret（GC43：不使用跨服务共享 envFrom）
-          # 键清单 = secrets.yaml 的 $svcKeys（来源：§一 末尾附表 210/213/226）
+          # 键清单 = secrets.yaml 的 $svcKeys（来源：requirements.md §一 GC43 主表 Secret=是 的行 + GC43-B 启动必需键）
           envFrom:
             - configMapRef:
                 name: {{ $.Release.Name }}-config
@@ -137,12 +137,17 @@ spec:
             {{- if $svc.kafka }}
             # Kafka 仅注入 Kafka 客户端服务（kafka:true）：ca-svc / gateway 不接 Kafka
             #（CT9 / GC43 归属列），共享 configmap 不下发 Kafka 键，改在本处逐服务注入；
-            # 注入而不消费即缺陷（C11）
+            # 注入而不消费即缺陷（C11）——topic 键按 services.<name>.kafkaTopics 逐服务裁剪，
+            # 集合与各 services/<svc>/.env.example 一致；漏登记该列表直接渲染失败。
+            {{- $topics := $svc.kafkaTopics | default list }}
+            {{- if not $topics }}
+            {{- fail (printf "services.%s.kafkaTopics 未登记：按 GC43 主表归属列列出本服务发布 / 消费的 topic（user / product / order / sourcing / payment / notify）" $name) }}
+            {{- end }}
             - name: KAFKA_BROKERS
               value: {{ tpl $.Values.global.kafka.brokers $ | quote }}
-            {{- range $topic, $topicName := $.Values.global.config.kafkaTopics }}
+            {{- range $topic := $topics }}
             - name: KAFKA_TOPIC_{{ $topic | upper }}
-              value: "{{ $topicName }}"
+              value: {{ index $.Values.global.config.kafkaTopics $topic | quote }}
             {{- end }}
             {{- end }}
           # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET。

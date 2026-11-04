@@ -49,11 +49,20 @@ func NewService(store Store, certFinder CertFinder, verifier SignatureVerifier, 
 // gRPC 入站壳
 // =============================================================================
 
+// 壳→映射器的方法标识（MR112）：mapDomainErr 的 NotFound 分支按此分流，
+// 裸字面量双处维护会在改名单时静默丢失语义。
+const (
+	methodRender = "render"
+	methodSubmit = "submit"
+	methodVoid   = "void"
+	methodStatus = "status"
+)
+
 // ContractRender 渲染合同（CT2）。以 order_id 幂等：命中既有行返回既有内容（领域层实现）。
 func (s *Service) ContractRender(ctx context.Context, req *ca.ContractRenderRequest) (*ca.ContractRenderResponse, error) {
 	res, err := s.render(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr(ctx, "render", err)
+		return nil, mapDomainErr(ctx, methodRender, err)
 	}
 	return res, nil
 }
@@ -68,7 +77,7 @@ func (s *Service) SubmitSignature(ctx context.Context, req *ca.SubmitSignatureRe
 	}
 	res, err := s.submit(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr(ctx, "submit", err)
+		return nil, mapDomainErr(ctx, methodSubmit, err)
 	}
 	return res, nil
 }
@@ -77,7 +86,7 @@ func (s *Service) SubmitSignature(ctx context.Context, req *ca.SubmitSignatureRe
 func (s *Service) VoidContract(ctx context.Context, req *ca.VoidContractRequest) (*ca.VoidContractResponse, error) {
 	res, err := s.void(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr(ctx, "void", err)
+		return nil, mapDomainErr(ctx, methodVoid, err)
 	}
 	return res, nil
 }
@@ -86,7 +95,7 @@ func (s *Service) VoidContract(ctx context.Context, req *ca.VoidContractRequest)
 func (s *Service) GetContractStatus(ctx context.Context, req *ca.GetContractStatusRequest) (*ca.GetContractStatusResponse, error) {
 	res, err := s.getStatus(ctx, req)
 	if err != nil {
-		return nil, mapDomainErr(ctx, "status", err)
+		return nil, mapDomainErr(ctx, methodStatus, err)
 	}
 	return res, nil
 }
@@ -107,7 +116,7 @@ func mapDomainErr(ctx context.Context, method string, err error) error {
 	switch {
 	case errors.Is(err, ErrContractNotFound):
 		// 提交 → FailedPrecondition；作废 / 查询 → NotFound（order-svc 据此 404 / 继续取消编排）
-		if method == "void" || method == "status" {
+		if method == methodVoid || method == methodStatus {
 			return status.Error(codes.NotFound, "contract not found")
 		}
 		return status.Error(codes.FailedPrecondition, "contract not found")

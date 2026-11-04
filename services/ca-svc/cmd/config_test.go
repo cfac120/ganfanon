@@ -18,11 +18,16 @@ import (
 // setupViper 重置全局 viper 并绑定 C8 必需键。loadSvcConfig 与 pkg/config 均读写 viper
 // 全局实例，且 bindEnvLocked 会把 env 值回填 default 层——逐用例 Reset 防串扰
 // （否则上一用例回填的 ca.master_key 残留 default 层，「缺 key」用例会误读到旧值）。
-func setupViper(t *testing.T) {
+// skip 指定要跳过的配置键（如 "mysql.host"），复用同一张 binds/envs 表构造缺键场景（MR118）。
+func setupViper(t *testing.T, skip ...string) {
 	t.Helper()
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 
+	skipped := make(map[string]bool, len(skip))
+	for _, k := range skip {
+		skipped[k] = true
+	}
 	binds := [][2]string{
 		{"mysql.host", "MYSQL_HOST"},
 		{"mysql.port", "MYSQL_PORT"},
@@ -39,6 +44,9 @@ func setupViper(t *testing.T) {
 		t.Setenv(env, v)
 	}
 	for _, b := range binds {
+		if skipped[b[0]] {
+			continue
+		}
 		require.NoError(t, config.BindEnv(b[0], b[1]))
 	}
 }
@@ -111,21 +119,9 @@ func TestLoadSvcConfig_MasterKeyInvalid(t *testing.T) {
 }
 
 func TestLoadSvcConfig_MissingRequiredKey(t *testing.T) {
-	// 不绑定 mysql.host → C8 必需键校验 fail-fast（config.Validate 语义）
-	viper.Reset()
-	t.Cleanup(viper.Reset)
-	t.Setenv("MYSQL_PORT", "3306")
-	t.Setenv("MYSQL_USER", "root")
-	t.Setenv("MYSQL_PASSWORD", "pw")
-	t.Setenv("DB_NAME", "ca_db")
-	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
+	// 不绑定 mysql.host → C8 必需键校验 fail-fast（config.Validate 语义；经 setupViper skip 变体复用同一条目表）
+	setupViper(t, "mysql.host")
 	t.Setenv("CA_MASTER_KEY", "ignored-missing-host")
-	for _, b := range [][2]string{
-		{"mysql.port", "MYSQL_PORT"}, {"mysql.user", "MYSQL_USER"},
-		{"mysql.password", "MYSQL_PASSWORD"}, {"mysql.name", "DB_NAME"}, {"redis.addr", "REDIS_ADDR"},
-	} {
-		require.NoError(t, config.BindEnv(b[0], b[1]))
-	}
 
 	_, err := loadSvcConfig(&config.BaseConfig{})
 	require.Error(t, err)

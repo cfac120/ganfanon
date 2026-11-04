@@ -119,8 +119,8 @@ func NewRedisTokenStore(rdb *redis.Client) TokenStore {
 
 // rotateScript 在一个脚本内完成 active → used 与新条目建档（原子：并发持有同一 token 的
 // 两个请求只有一个能完成 rotation，另一个落到 used 分支）。
-// KEYS：1=旧条目 2=新条目 3=idx 4=新条目反查键；ARGV：1=旧 hash 2=新 hash 3=新 payload
-// 4=now 5=TTL 秒 6=user_id
+// KEYS：1=旧条目 2=新条目 3=idx 4=新条目反查键 5=吊销时刻键（revoked_at）
+// ARGV：1=旧 hash 2=新 hash 3=新 payload 4=now 5=TTL 秒 6=user_id
 const rotateScript = `
 local created = redis.call('HGET', KEYS[1], 'created_at')
 local revoked = redis.call('GET', KEYS[5])

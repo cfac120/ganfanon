@@ -258,6 +258,175 @@ func TestMarkProcessed_CustomTable(t *testing.T) {
 }
 
 // =============================================================================
+// ClaimProcessed：事务内认领（返回是否首次）
+// =============================================================================
+
+// 首次认领：ON DUPLICATE KEY UPDATE 写回原值，MySQL 返回 RowsAffected=1。
+func TestClaimProcessed_FirstClaimReturnsTrue(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec(`INSERT INTO processed_events \(event_id, event_type\) VALUES \(\?, \?\) ON DUPLICATE KEY UPDATE event_id=event_id`).
+		WithArgs("evt-1", "OrderCompleted").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "evt-1", "OrderCompleted")
+	require.NoError(t, err)
+	assert.True(t, claimed)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// 已被认领（重投 / 并发）：行未变化，RowsAffected=0 → claimed=false。
+func TestClaimProcessed_AlreadyClaimedReturnsFalse(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec(`INSERT INTO processed_events`).
+		WithArgs("evt-1", "OrderCompleted").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "evt-1", "OrderCompleted")
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// nil tx 必须返回 error 而不是 panic：RunTx 允许收到 nil tx（handler 自管连接形态）。
+func TestClaimProcessed_NilTxReturnsError(t *testing.T) {
+	sqlDB, _, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	claimed, err := pe.ClaimProcessed(context.Background(), nil, "evt-1", "OrderCompleted")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "tx is nil")
+	assert.False(t, claimed)
+}
+
+func TestClaimProcessed_EmptyEventIDReturnsError(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "", "OrderCompleted")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "eventID is empty")
+	assert.False(t, claimed)
+}
+
+func TestClaimProcessed_EmptyEventTypeReturnsError(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "evt-1", "")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "eventType is empty")
+	assert.False(t, claimed)
+}
+
+func TestClaimProcessed_DBError(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec(`INSERT INTO processed_events`).
+		WithArgs("evt-1", "OrderCompleted").
+		WillReturnError(errors.New("connection lost"))
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "evt-1", "OrderCompleted")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "connection lost")
+	assert.False(t, claimed)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// RowsAffected 本身报错（驱动不支持该返回时）必须下沉为 error，不得当作首次认领。
+func TestClaimProcessed_RowsAffectedError(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec(`INSERT INTO processed_events`).
+		WithArgs("evt-1", "OrderCompleted").
+		WillReturnResult(sqlmock.NewErrorResult(errors.New("no rows affected")))
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "evt-1", "OrderCompleted")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "rows affected")
+	assert.False(t, claimed)
+}
+
+func TestClaimProcessed_CustomTable(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+
+	pe, err := outbox.NewProcessedEvents(sqlDB, outbox.WithTable("custom_processed_events"))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	tx, err := sqlDB.Begin()
+	require.NoError(t, err)
+
+	mock.ExpectExec(`INSERT INTO custom_processed_events \(event_id, event_type\) VALUES \(\?, \?\) ON DUPLICATE KEY UPDATE event_id=event_id`).
+		WithArgs("evt-1", "OrderCompleted").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	claimed, err := pe.ClaimProcessed(context.Background(), tx, "evt-1", "OrderCompleted")
+	require.NoError(t, err)
+	assert.True(t, claimed)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// =============================================================================
 // ProcessedEvents 集成：IsProcessed + MarkProcessed 在同一对象上
 // =============================================================================
 
