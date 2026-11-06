@@ -235,7 +235,7 @@
 | `WS_MAX_CONNECTIONS` | notify-svc（单实例 WS 连接上限，N10） | `1000` | 否 |
 | `SHUTDOWN_GRACE` | 全部 8 服务 | `25s` | 否 |
 | `OUTBOX_POLL_INTERVAL` / `OUTBOX_BATCH_SIZE` | 3 个 Outbox 服务（order-svc / user-svc / sourcing-svc）的 worker 轮询间隔与批量（OB3「配置注入」的落点） | `5s` / `100` | 否 |
-| `PAYMENT_HMAC_KEY` | payment-svc | 无，必填 | 是 |
+| `PAYMENT_HMAC_KEY` | payment-svc | 无，必填（**原始字符串字节 ≥32B，不作 base64 解码**；空串或长度不足均启动失败，PAY2） | 是 |
 | `CA_MASTER_KEY` | ca-svc | 无，必填（≥32B base64，AES-256-GCM 加密 CA 根私钥） | 是 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 全部 | `localhost:4318` | 否 |
 | `ES_URL` / `ES_API_KEY` / `ES_WRITER_API_KEY` | gateway **只读**（GW5 审计查询）/ Filebeat **只写**（E4） | `http://localhost:9200` / 无 / 无 | 否 / 是（生产必填） / 是（生产必填） |
@@ -271,14 +271,13 @@
 | product-svc | 5 个 `mysql.*` 键、`redis.addr`、`jwt.secret`、`kafka.brokers`、`s3.endpoint` / `s3.access_key` / `s3.secret_key` | — |
 | order-svc | 5 个 `mysql.*` 键、`redis.addr`、`jwt.secret`、`kafka.brokers`、`s3.endpoint` / `s3.access_key` / `s3.secret_key` | — |
 | sourcing-svc | 5 个 `mysql.*` 键、`redis.addr`、`jwt.secret`、`kafka.brokers` | — |
-| payment-svc | 5 个 `mysql.*` 键、`redis.addr`、`jwt.secret`、`kafka.brokers` | `PAYMENT_HMAC_KEY`（`GC43` 必填） |
+| payment-svc | 5 个 `mysql.*` 键、`redis.addr`、`jwt.secret`、`kafka.brokers` | `PAYMENT_HMAC_KEY`（`GC43` 必填；原始字符串字节 ≥32B，不作 base64 解码） |
 | ca-svc | 5 个 `mysql.*` 键、`redis.addr`（**不校 `jwt.secret`**：ca-svc 为纯 gRPC 被调方、身份仅 §2.5 `x-caller-service` 声明式白名单（CA8），包内 0 处验签消费点，强制注入即违 C11「注入而不消费即视为缺陷」（2026-10-15 从本行移除 `jwt.secret`，同步 helm `secrets.yaml` 与 `cmd/config.go`）。**不接 Kafka**：`GC43` 登记 ca-svc 与 gateway 不接 `KAFKA_BROKERS`） | `CA_MASTER_KEY`（`GC43` 必填，AES-256-GCM 32B base64） |
 | notify-svc | 5 个 `mysql.*` 键、`redis.addr`、`jwt.secret`、`kafka.brokers`、`mongodb.uri` | — |
 
 **「5 个 `mysql.*` 键」展开：** `mysql.host` / `mysql.port` / `mysql.user` / `mysql.password` / `mysql.name`（`DB_NAME` 经 `mysql.name` 承载，C5）。**清单外的键不得加入 `Validate`**（如 `s3.bucket_prefix` / `s3.public_endpoint` / `redis.password` 有合法空值——本地无 `requirepass` 可留空，GC41 生产才设）；**清单内的键缺失或为空串一律启动失败**（C8「空串即缺失」），由 §3.2 C4 的 `Validate` 在 config 装载后立即执行。服务专属必填密钥那一列同样纳入各自 `Validate` 的等价校验（`loadSvcConfig` 内自校验），**空值不得经 base64 解码等步骤静默放行**（C8）。
 
 ### 指标与告警（GC52）
-DP3b
 **既有指标（归属澄清，2026-10-15 校正：** `ca_signature_verifications_total` / `ca_crl_fallback_total` / `ca_certificates_issued_total` / `ca_certificates_revoked_total` 四项**不由 `pkg/` 提供**，实现落点为 `services/ca-svc/internal/certificate/metrics.go`；递增点与 `ca_signature_verifications_total{result}` 的标签取值集合以 CA2 / CA3 / CA4 各行登记为准（`result` ∈ `success` / `rejected` / `signature_invalid` / `failed`），其他服务不得自定同名指标。**余下指标均由 `pkg/` 已实现、直接复用**）：** `ca_signature_verifications_total{result}`、`ca_crl_fallback_total`、`ca_certificates_issued_total` / `ca_certificates_revoked_total`、`grpc_circuit_breaker_state{service,state}`（`state ∈ {closed, open, half_open}`，**Value 为 0/1——当前状态为 1**；**`state="open"` 持续 5min → 告警**）、`grpc_retry_attempts_total{service,method}`、`outbox_published_total{topic,event_type}` / `outbox_publish_errors_total{topic,event_type}`、`outbox_pending_count{topic}`、`outbox_poll_duration_seconds{topic}`、`outbox_dead_letter_total{topic,event_type}` / `outbox_dead_letter_errors_total{topic,event_type}`、`kafka_dlq_total{consumer_group,topic}`（**本项目无 Kafka DLQ topic**——死信一律落库表 `outbox_dead_letter` / `consumer_dead_letter`（OB5 / OB7 / EV7），故本指标**不表示 Kafka DLQ topic 投递**：计「消费端重试耗尽、写入 `consumer_dead_letter`」的次数，**唯一**由 `pkg/outbox` 的 `Process` 在 `consumer_dead_letter` **落盘成功后**递增（已废弃的 `ProcessedEvents.Retry` 不含落库、**不递增**本指标——否则 DLQ 写失败时指标已增会把告警误导为「已死信」），**应设告警**）、`refresh_token_reuse_total`、`user_ca_compensation_failure_total`。
 
 | 新增指标 | 类型 | 标签 | 告警阈值 |
@@ -520,15 +519,15 @@ Phase 5: 前端（依赖 gateway + notify-svc WebSocket）
 
 | 服务 | HTTP `/ready` checker | gRPC readiness checker | 排除规则与依据 |
 | --- | --- | --- | --- |
-| gateway | 待实现 | 不适用（非纯 gRPC 服务） | gateway 的自有依赖（Redis 限流计数器、ES 只读查询）均为可降级项，装配时按「可降级依赖不进 readiness」定 |
+| gateway | 不传 checker（`ReadyHandler()` 恒 200） | 不适用（非纯 gRPC 服务） | 自有依赖（Redis 限流计数器 / 吊销检查、ES 只读查询）均为可降级项，且无自有 DB；按「可降级依赖不进 readiness」不传 checker（GC1 / GW17） |
 | user-svc | `NewMySQLChecker` | `NewMySQLChecker` | **Kafka 排除**：outbox 先落 MySQL，事件由后台 worker 补投（GC1 ①）；**Redis 排除**：GC37 故障降级放行（GC1 ①） |
 | product-svc | `NewMySQLChecker` | 不适用 | **Redis 排除**：M4 吊销检查 fail-open，券幂等以 MySQL UNIQUE 为权威，leader 故障按 GC28 跳过，预签名限流故障只影响媒体写路径；**Kafka 排除**：#25 / #26 丢失不影响券可用性，`order.completed` 消费失败按 OB7 重试 / 死信；**S3 排除**：仅媒体预签名与回流受影响，产品 / 券核心读写及既有公开图片不由本服务代理，不得因媒体依赖故障摘下整个服务 |
-| order-svc | 待实现 | 不适用 | **Kafka 排除**：outbox 先落 MySQL（GC1 ①）；Redis 是否排除**待需求定** |
-| sourcing-svc | 待实现 | 不适用 | 同 order-svc（GC1 ① 已登记 Kafka 排除） |
+| order-svc | `NewMySQLChecker` | 不适用 | **Kafka 排除**：outbox 先落 MySQL（GC1 ①）；**Redis 排除**：M4 吊销检查 fail-open（GC37）、leader 抢锁失败跳过并告警（GC28 ⑤），均为可降级项 |
+| sourcing-svc | `NewMySQLChecker` | 不适用 | 同 order-svc（GC1 ① 已登记 Kafka 排除；Redis 为只读吊销检查 + leader 锁，按 GC37 / GC28 ⑤ 可降级排除） |
 | payment-svc | 不适用（纯 gRPC） | `NewMySQLChecker` + `NewRedisChecker` + `kafkacheck.NewChecker` | **口径明确**：payment-svc 经 OB8 直接发布、不经 outbox，Kafka 故障即事件丢失且无 outbox 兜底，**须纳入 readiness**；MySQL / Redis 为支付核心依赖，一并纳入 |
 | ca-svc | 不适用（无业务 HTTP server） | `NewMySQLChecker` | **Redis 排除**：CA5 允许 Redis 故障时降级为纯 MySQL status 检查 |
-| notify-svc | 待实现 | 不适用 | MongoDB（`MONGO_URI`）是否纳入**待需求定**；Redis / Kafka 排除**待需求定** |
-**「待实现 / 待需求定」的含义：** 该服务尚未实现（无 `cmd/` 装配）且其依赖的排除口径需求尚未登记——实现该服务时须先补齐其口径再装配，**不得默认把全部依赖塞进 readiness**（那等于让任一依赖抖动直接摘流量）。
+| notify-svc | MongoDB ping checker（本服务按 H4 `NamedChecker` 接口自建，`mongo.Client.Ping`） | 不适用 | **MongoDB 纳入**：唯一主库（N26 / N32 / N42），故障即无法读写消息与会话；H5 内置 checker 不含 Mongo，由本服务按 H4 接口自建、**不新增 `pkg/health` 公共件**。**Redis 排除**：M4 吊销检查 fail-open（GC37）、Pub/Sub 订阅降级；**Kafka 排除**：消费失败按 OB7 重试 / 死信，不让 broker 抖动摘下整个服务 |
+**装配纪律：** 本表各行均为确定口径，计划编制与实现阶段按本表逐服务装配，**不得留白、不得另立组合，也不得默认把可降级依赖塞进 readiness**（那等于让任一依赖抖动直接摘流量）。调整任一服务的组合须先回写本表；实现机制（handler / `NamedChecker` 接口 / 超时 / gRPC Health 注册）以 H1–H6 为权威源，跨服务附加口径以 GC1 为准。
 
 
 ### 3.5 pkg/jwtx — JWT 工具

@@ -97,7 +97,7 @@ message CreatePaymentResponse {
 // 非幂等写、永不盲重试；默认超时 3s，属客户操作路径由 order-svc 以 TimeoutInterceptor(5s) 构造（§一 弹性表 G1）
 message ConfirmPayRequest {
   string payment_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 32}];
-  string pay_token = 2 [(buf.validate.field).string.min_len = 1];  // 必须校验：按 PAY2 的签名串与编码（64 字符小写 hex）重算 HMAC 并比对未过期（PAY6）；只下 min_len——格式不符也走 HMAC 比对判为验签失败，不误报成入参校验
+  string pay_token = 2 [(buf.validate.field).string.min_len = 1];  // 必须校验：按 PAY2 的签名串与编码（64 字符小写 hex）重算 HMAC 并比对未过期（PAY6）；只下 min_len——格式不符也走服务层 HMAC 比对；HMAC 不匹配（含格式不符）→ InvalidArgument（PAY6），不由 protovalidate 抢判
 }
 
 // ConfirmPayResponse — 支付确认响应（PAY6）
@@ -168,7 +168,7 @@ message RefundResponse {
 }
 
 // QueryPaymentRequest — 超时后幂等查询支付结果 / 收银台轮询 / 惰性关单（PAY11）
-// 只读，可重试 2 次、超时 3s（§一 弹性表 payment-svc 行）
+// 幂等查单（含惰性关单写副作用），可重试 2 次、超时 3s（§一 弹性表 payment-svc 行）
 // 查询键二选一（PAY11：恰传其一；同传以 payment_no 为准；都不传 → InvalidArgument）
 message QueryPaymentRequest {
   option (buf.validate.message).cel = {
@@ -255,7 +255,7 @@ service PaymentService {
   rpc ConfirmPay(ConfirmPayRequest) returns (ConfirmPayResponse);
   // 关单（CAS，非幂等写；超时 3s；在飞判定 pay:idem:{biz_no}:CONFIRM 为 PENDING 时 Aborted，PAY12）
   rpc ClosePayment(ClosePaymentRequest) returns (ClosePaymentResponse);
-  // 查询支付结果（只读，可重试 2 次，超时 3s；超时后幂等查询的唯一裁决通道，§一 弹性表）
+  // 查询支付结果（幂等查单，含惰性关单写副作用；可重试 2 次，超时 3s；超时后唯一裁决通道，§一 弹性表）
   rpc QueryPayment(QueryPaymentRequest) returns (QueryPaymentResponse);
   // Dashboard 聚合统计（只读；调用方 gateway 可重试 2 次 / 超时 3s / 各服务独立实例，§一 弹性表 Get*Stats 行、GW6 / GW8；
   // 终端用户身份走 metadata 透传、须验签并 RequireRole，不得入消息字段，GC50）

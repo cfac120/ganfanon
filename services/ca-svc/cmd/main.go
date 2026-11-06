@@ -31,10 +31,9 @@ func main() {
 	os.Exit(run())
 }
 
-// run 只持有最外层收尾（logger cleanup）；全部业务资源在 startup 内注册 defer。
-// N1：zap 的 Fatal 走 os.Exit，defer 无论注册在哪一层都不会执行——fail-fast 统一经
-// fatal 助手在 startup 作用域退出，配合 startup 入口的显式 cleanup（见其注释），
-// 已导出未导出的 span / 已打开的 DB / Redis 连接才有确定的收尾路径。
+// run 只持有最外层收尾（logger cleanup）；业务资源在 startup 内注册 defer，仅**正常关停**
+// 路径按序执行。fatal 走 os.Exit（不执行任何 defer），启动期资源由进程退出回收——GC53 的
+// 关停顺序只约束正常路径。
 func run() int {
 	//1. Logger — MustNewFromEnv 从环境变量读取全部配置（SERVICE_NAME / LOG_MODE
 	//   / LOG_LEVEL / LOG_DIR / LOG_MAX_*），失败 panics；cleanup 在退出前 Sync。
@@ -42,18 +41,16 @@ func run() int {
 	defer baseCleanup()
 
 	config.MustLoad(".env")
-	return startup(baseCleanup)
+	return startup()
 }
 
-// startup 装配全部依赖与服务器并阻塞至关停，返回进程退出码（资源 defer 在本作用域收尾）。
-func startup(baseCleanup func()) int {
+// startup 装配全部依赖与服务器并阻塞至关停，返回进程退出码（正常路径的资源 defer 在本作用域收尾）。
+func startup() int {
 	lg := logger.L()
 
 	//2. Config — svcConfig 服务专项在 cmd/config.go 加载（HTTP_PORT/METRICS_PORT/
 	//   DB_NAME/CA_MASTER_KEY，K8s 由 deployments.yaml 注入）；BaseConfig 公共项已由
-	//   run 内 MustLoad 载入。baseCleanup 与 run 的 defer 重复注册幂等（lumberjack
-	//   Sync 二次为空操作），形参保留是「fail 路径先经本作用域」的编译期证据。
-	_ = baseCleanup
+	//   run 内 MustLoad 载入（须在 logger bootstrap 之后：config.Load 依赖已初始化的 logger）。
 	cfg, err := config.UnmarshalBaseConfig()
 	if err != nil {
 		fatal(lg, "ca-svc: UnmarshalBaseConfig", err)
@@ -75,7 +72,7 @@ func startup(baseCleanup func()) int {
 	startupCtx, cancelStartup := context.WithTimeout(ctx, caStartupTimeout)
 	defer cancelStartup()
 
-	_, tracerShutdown := otelx.InitTracer(ctx, os.Getenv("SERVICE_NAME"))
+	_, tracerShutdown := otelx.InitTracer(ctx, svcCfg.ServiceName)
 	defer tracerShutdown()
 
 	//4. Meter — otelx.InitMeter 初始化指标导出器（注册冲突由紧随其后的
@@ -215,6 +212,9 @@ func startup(baseCleanup func()) int {
 			break // Serve 已按正常关闭路径返回
 		}
 		lg.Error("ca-svc: gRPC serve failed, shutting down", zap.Error(err))
+		// 监听/accept 层故障属异常出口：与 GC53 ⑦ 的「排空超时非零码」同语义，
+		// 让容器以非零退出被记为 CrashLoop，而不是静默 Completed。
+		exitCode = 1
 		server.Stop()
 	}
 	lg.Info("ca-svc: gRPC server stopped")
@@ -229,8 +229,9 @@ func startup(baseCleanup func()) int {
 	return 0
 }
 
-// fatal 启动/运行期 fail-fast 统一出口：ERROR 落文本后在**当前作用域**退出——
-// zap 的 Fatal 即 os.Exit(1)，startup 内先于此注册的 defer 得以执行（N1）；
+// fatal 启动/运行期 fail-fast 统一出口：ERROR 落文本后 os.Exit(1)。
+// os.Exit 不执行 defer，故 startup 内已注册的 Close / Shutdown 不会运行——连接由进程退出
+// 回收，只有正常关停路径才按序释放（与 payment-svc 同款口径）。
 // 消息格式与原 lg.Fatal(fmt.Sprintf("%s: %s", msg, err)) 逐字一致（MR101）。
 func fatal(lg *zap.Logger, msg string, err error) {
 	lg.Error(fmt.Sprintf("%s: %v", msg, err))

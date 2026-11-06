@@ -37,7 +37,8 @@ func setupViper(t *testing.T, skip ...string) {
 		{"redis.addr", "REDIS_ADDR"},
 	}
 	envs := map[string]string{
-		"MYSQL_HOST": "127.0.0.1", "MYSQL_PORT": "3306", "MYSQL_USER": "root",
+		"SERVICE_NAME": "ca-svc",
+		"MYSQL_HOST":   "127.0.0.1", "MYSQL_PORT": "3306", "MYSQL_USER": "root",
 		"MYSQL_PASSWORD": "pw", "DB_NAME": "ca_db", "REDIS_ADDR": "127.0.0.1:6379",
 	}
 	for env, v := range envs {

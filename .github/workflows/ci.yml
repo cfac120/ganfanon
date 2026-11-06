@@ -463,6 +463,7 @@ jobs:
           }
           check user_db 3
           check product_db 3
+          check payment_db 1
           check ca_db 5
 
       - name: Run integration tests (services)

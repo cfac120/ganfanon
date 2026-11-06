@@ -16,6 +16,9 @@ import (
 type svcConfig struct {
 	HTTPAddr    string // gRPC 监听地址（helm 统一以 HTTP_PORT 键注入端口，纯 gRPC 服务同键）
 	MetricsAddr string // /metrics 监听地址
+	// ServiceName 服务名（SERVICE_NAME，GC43 主表「全部服务」）：logger 已要求该键才能
+	// bootstrap，此处再经 config.BindEnv 取一份供 tracer 使用，不让 main 散落 os.Getenv（ST8）。
+	ServiceName string
 	DBName      string
 	// MasterKey CA 根证书私钥加密主密钥（AES-256-GCM 32 字节，env 为 base64 编码；
 	// 此处存解码后字节）。缺失/非法 fail-fast：无主密钥无法解密已持久化的根证书。
@@ -63,6 +66,9 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	if err := config.BindEnv("metrics.port", "METRICS_PORT"); err != nil {
 		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
 	}
+	if err := config.BindEnv("service.name", "SERVICE_NAME"); err != nil {
+		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
+	}
 	if err := config.BindEnv("ca.master_key", "CA_MASTER_KEY"); err != nil {
 		return svcConfig{}, fmt.Errorf("ca-svc: %w", err)
 	}
@@ -71,6 +77,12 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	}
 	viper.SetDefault("http.port", 8086)
 	viper.SetDefault("metrics.port", 9086)
+
+	// 服务名：logger bootstrap 已强制要求，此处防御性 fail-fast（避免 tracer 拿到空 service.name）。
+	serviceName := viper.GetString("service.name")
+	if serviceName == "" {
+		return svcConfig{}, errors.New("SERVICE_NAME 未设置（GC43 主表；logger bootstrap 已要求该键）")
+	}
 
 	// GC43 标 CA_MASTER_KEY 必填、C8 明令「空值不得经 base64 解码等步骤静默放行」：
 	// DecodeString("") 返回 ([]byte{}, nil)——空串解码**成功**，故必须先判空再解码，
@@ -100,6 +112,7 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	return svcConfig{
 		HTTPAddr:      fmt.Sprintf(":%d", viper.GetInt("http.port")),
 		MetricsAddr:   fmt.Sprintf(":%d", viper.GetInt("metrics.port")),
+		ServiceName:   serviceName,
 		DBName:        dbName,
 		MasterKey:     masterKey,
 		ShutdownGrace: shutdownGrace,
