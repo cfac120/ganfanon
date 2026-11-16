@@ -141,14 +141,14 @@ func appendSupplierTagChanged(ctx context.Context, tx *sql.Tx, supplierID, categ
 }
 
 // supplierChangedEntry supplier.changed 载荷内的标签项（冗余信息，消费端仅当
-// full_snapshot=true 时用于全量重建标签副本，S22）。
+// full_snapshot=true 时用于替换该供应商全部标签，不影响其他供应商，S22）。
 type supplierChangedEntry struct {
 	Category        string `json:"category"`
 	QualityStandard int    `json:"quality_standard"`
 }
 
 // supplierChangedPayload U22 事件负载（方案 SE9）：{supplier_id, name, status, tags[], full_snapshot}
-// → sourcing-svc 全量覆盖本地供应商副本。
+// → sourcing-svc 逐供应商同步；full_snapshot 仅替换当前供应商全部标签。
 type supplierChangedPayload struct {
 	EventID      string                 `json:"event_id"`
 	SupplierID   string                 `json:"supplier_id"`

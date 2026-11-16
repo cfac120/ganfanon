@@ -173,8 +173,8 @@ func (c *SupplierSnapshotCron) release(holder string) {
 	}
 }
 
-// runSnapshot 发布全量快照：先在同一事务内占用 run_date 唯一执行权，再写入全部
-// status != pending_review 供应商（含 disabled 与无标签）的 UserSupplierChanged。
+// runSnapshot 发布逐供应商全量快照事件集合：先在同一事务内占用 run_date 唯一执行权，再写入全部
+// status != pending_review 供应商（含 disabled 与无标签）的 UserSupplierChanged；每条只承载一个供应商，无全表清空语义。
 // 返回 published=false 表示当日已由其他副本/前次调用成功完成，本次不写事件。
 func (c *SupplierSnapshotCron) runSnapshot(ctx context.Context, runDate string, now time.Time) (bool, error) {
 	l := logger.LFromContext(ctx)

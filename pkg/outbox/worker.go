@@ -351,7 +351,7 @@ func (w *Worker) poll(ctx context.Context) ([]*OutboxRecord, error) {
 		 FROM %s
 		 WHERE published_at IS NULL
 		   AND (next_retry_at IS NULL OR next_retry_at <= NOW())
-		 ORDER BY created_at ASC
+		 ORDER BY created_at ASC, id ASC
 		 LIMIT ?`,
 		w.cfg.tableName,
 	)
@@ -400,15 +400,27 @@ const claimTTL = 5 * time.Minute
 // 投递成功后 markPublished 清除 next_retry_at；失败由 handlePublishError
 // 覆盖为真实重试时间；Worker 崩溃则记录最迟 claimTTL 后重新可见。
 //
+// 同一 aggregate_id 只允许当前最早的未发布行被认领，顺序为 created_at ASC、id ASC。
+// predecessor 不考虑其认领或退避状态：较早行处于重试、认领 TTL 或发送失败时，
+// 后续行仍不得越过；较早行发布成功或移入死信并删除后，后续行才可被认领。
+// LEFT JOIN 与认领 UPDATE 是单条原子语句，多副本不能分别认领同聚合的前后两行。
+//
 // 截止点用 DB 侧 DATE_ADD(NOW(3), …) 计算（非 Go 时钟）：认领窗口与
 // poll/claim 的 NOW() 比较共用同一时钟源，消除 Pod 与 DB 时钟偏移导致的
 // 认领保护失效 / 窗口拉长。
 func (w *Worker) claim(ctx context.Context, id string) (bool, error) {
 	query := fmt.Sprintf(
-		`UPDATE %s SET next_retry_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)
-		 WHERE id = ? AND published_at IS NULL
-		   AND (next_retry_at IS NULL OR next_retry_at <= NOW())`,
-		w.cfg.tableName,
+		`UPDATE %s AS target
+		 LEFT JOIN %s AS predecessor
+		   ON predecessor.aggregate_id = target.aggregate_id
+		  AND predecessor.published_at IS NULL
+		  AND (predecessor.created_at < target.created_at
+		       OR (predecessor.created_at = target.created_at AND predecessor.id < target.id))
+		 SET target.next_retry_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)
+		 WHERE target.id = ? AND target.published_at IS NULL
+		   AND (target.next_retry_at IS NULL OR target.next_retry_at <= NOW())
+		   AND predecessor.id IS NULL`,
+		w.cfg.tableName, w.cfg.tableName,
 	)
 	res, err := w.db.ExecContext(ctx, query, int64(claimTTL.Seconds()), id)
 	if err != nil {

@@ -296,7 +296,7 @@
 | AD4 | 支付统计卡片：总支付额/定金/尾款/成功率/退款金额（**`deposit_amount` / `balance_amount` 由 `GetPaymentStatsResponse` 下发，PAY15**）— gateway gRPC GetPaymentStats | PAY15 |
 | AD5 | 用户统计卡片：注册总数 / 活跃客户数 / 供应商总数 / 角色分布（**6 角色**）/ 区域分布（区域名→人数，支持可选时间范围筛选）/ **待分配客户数（`unassigned_customers`，无绑定销售客户，可点击跳 AD51 的 `sales_id=unassigned` 清单）** — gateway gRPC 调 user-svc | U14, U8 |
 | AD6 | 产品统计卡片：产品总数/分类分布 — gateway gRPC 调 product-svc | PR9 |
-| AD7 | 寻源统计卡片：竞价数/报价数/中标率/供应商参与度 — gateway gRPC GetSourcingStats | S20 |
+| AD7 | 寻源统计卡片（gateway gRPC `GetSourcingStats`）：① 竞价状态概览（`active_auctions` / `awaiting_selection` / `completed_auctions` / `total_auctions`）；② 有效报价数 `active_bids` 与供应商参与率 `avg_bid_rate`；③ **寻源单中标率（寻源单级）** `selection_rate`，与 AD54 的供应商个体竞标成功率（供应商级）显式区分；④ **当前 active 供应商 L1 材质分布** `supplier_distribution`。①—③ 受 `time_range`（按 `sourcing_requests.created_at`）筛选，④为当前副本快照、不受有效时间窗影响；逆序区间整卡全零且④为空。④按 `count DESC, category ASC` 排序并受 `options.top_n` 限制，0 = 不限 | S20 |
 | AD8 | errgroup 并行 gRPC 调用 5 服务（order / payment / user / product / sourcing），单服务失败渲染独立错误卡片（"—"），不拖垮整页 | GW6, 方案 §12.2 |
 | AD9 | 按角色过滤数据：销售只看自己客户的订单统计，驻场监造/管理/高级管理看全部 | U7-U8 |
 
@@ -346,14 +346,14 @@
 |---|------|-------------|
 | AD33 | 采购需求列表：Kafka `order.confirmed` → sourcing-svc **自动生成** sourcing_requests（订单与寻源单 1:1），HTMX 分页。**无手动发布入口** | S1-S2 |
 | AD34 | 需求详情：产品明细 / **目标材质集合（`categories`，L1 材质 code 数组、去重）** / 数量 / **质量要求（`quality_standard`，**取自客户下单所选**，O1 / S2；展示为等级名称如"SGS"而非数字）** | S1, S2, O1 |
-| AD35 | 报价收集查看：各供应商报价列表（价格/交货期/报价时间），按价格排序 | S6 |
+| AD35 | 报价收集查看：各供应商报价列表（价格/交货期/报价时间），由 sourcing-svc 在详情 `bids[]` 中按 `quote_amount` **数值升序**、并列按 `supplier_id ASC` 返回；金额字符串不得按字典序排序，SSR 不另设第二套排序口径 | S6 |
 | AD36 | 报价截止倒计时展示。截止后**在同一次 leader 定时执行内**完成截止判定 + 评分排序 + 转 `UNDER_REVIEW`（**不留 `CLOSED` 中间态**），界面自动刷新；排序失败则保持 `OPEN` 由下次执行重试 | S7 |
 | AD37 | 加权评分排序结果展示：**价格 65% + 交货期 35%**（无历史质量维度），含评分明细；**仅在有效报价 ≥ 3 家时展示排序与 Top 3** | S8 |
 | AD38 | **Top 3 选定界面（高级管理，有效报价 ≥ 3 家）**：展示前三名供应商详情（报价 / 交期 / 评分）→ **直接选定**（`POST /api/v1/sourcing/{id}/select`，`RequireRole(senior_admin)`，`selection_source=top3`）。**Top 3 之外的供应商不可选、无"跳过 Top 3"入口**；**无审阅提交、无审批环节** | S11, S12 |
-| AD39 | **有效报价 < 3 家（含 0 家）**：**不排序、无 Top 3**，界面展示已有报价供参考 + "从供应商名录指定"入口 → 从本地供应商主数据副本名录选 `status=active` 供应商（`selection_source=manual`）→ 直接生效 | S9, S11, S12 |
+| AD39 | **有效报价 < 3 家（含 0 家）**：**不排序、无 Top 3**，界面展示已有报价供参考 + "从供应商名录指定"入口 → 名录数据源固定为 `GET /api/v1/sourcing/suppliers`（§9.4，SA；sourcing 本地副本、服务端强制 `status='active'`、分页返回 `supplier_id/supplier_name/status`），选定请求携 `selection_source=manual` → 直接生效；不得以 user-svc 名录或无状态的 stats 响应替代 | S9, S11, S12 |
 | AD40 | 两种选定路径的界面由 `quote_count` 驱动互斥：≥3 家只渲染 Top 3 选择器，<3 家只渲染名录选择器；**均无审批、均直接生效** | S11, S12 |
 | AD41 | 竞价状态跟踪（**4 状态**）：**进行中**（`OPEN`，接受报价）/ **待选定**（`UNDER_REVIEW`，**已截止**即进入——有效报价 <3 家时不排序也转入本状态，S9 / S13；等高级管理选定）/ **已选定**（`SUPPLIER_SELECTED`）/ **已中止**（`CANCELLED`）。采购需求单状态实时更新 | S14 |
-| AD42 | 已中止竞价列表（`order.cancelled` 触发 S17），展示中止时间（`sourcing_requests.cancelled_at`，S1 / S17）、竞价单号与已报价供应商（#33 已通知）。**MVP 不展示「中止原因」——sourcing 侧（`sourcing_requests`）与订单侧（`orders`）均无取消原因列，S17 亦不记录原因** | S17 |
+| AD42 | 已中止竞价列表（`order.cancelled` 触发 S17），展示中止时间（`sourcing_requests.cancelled_at`，S1 / S17）、竞价单号（即 `sourcing_requests.id`，UUID 整串展示，不另设人类可读单号列，S1）与已报价供应商（**数据源登记：「已报价供应商」列逐行取详情端点 `GET /api/v1/sourcing/{id}` A/SA/S 视角 `bids[]` 的 `supplier_id` 去重集合（§9.4 详情行）；列表行本身只提供 `supplier_id` / `selected_at` 供阶段与中标方判定**）。**#33 标注按中止前阶段区分（阶段判定：列表行 `selected_at` 非 NULL = `SUPPLIER_SELECTED` 段，NULL = `OPEN` / `UNDER_REVIEW` 段）：`OPEN` / `UNDER_REVIEW` 段已报价供应商均为接收方；`SUPPLIER_SELECTED` 段仅原中标方接收（**原中标方 = S17 释放后留存的 `supplier_id`**，S14 / S17），其他已报价供应商不得标注“#33 已通知”，无报价 manual 中标者不属于本列表的“已报价供应商”列**（S17）。**MVP 不展示「中止原因」——sourcing 侧与订单侧均无取消原因列，S17 亦不记录原因** | S17 |
 | AD74 | **角色分权**：销售与管理对寻源全流程**只有查看权**（无选定按钮、无发布入口）；仅高级管理见"选定供应商"操作（AD38-AD40）。选定后 sourcing-svc 经 Outbox 发布 `sourcing.supplier.selected` → order-svc 推进 SUPPLIER_SELECTED。**跨文档引用一律用事件名或需求编号（S16），不用方案 §七的事件编号（SE#）**（两套编号空间并存：方案 SE3 = 该事件，需求 S3 = 发布通知 #7） | S11, S16, U7 |
 
 ### 3.8 产品管理（管理）
@@ -376,7 +376,7 @@
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
-| AD54 | 供应商列表 + 编辑 + 禁用/启用（`RequireRole(admin, senior_admin)`；**无创建**——供应商公开自助注册，U2 / U20）：搜索 + 筛选（**含 `status=pending_review` 待审核筛选**），展示基础信息 + 能力标签 + **个体竞标成功率**（total_bids / wins / win_rate，取自 sourcing-svc REST）。**编辑表单可改字段白名单：姓名 / 国家 / 区域 / 语言**（邮箱、角色、口令、证书字段不可改，见 U19）；**禁用/启用按钮仅对 `active` / `disabled` 可用**——`pending_review` 行只显示"审核"操作（走 AD56），点击启用会得到 409 | U19, S21 |
+| AD54 | 供应商列表 + 编辑 + 禁用/启用（`RequireRole(admin, senior_admin)`；**无创建**——供应商公开自助注册，U2 / U20）：搜索 + 筛选（**含 `status=pending_review` 待审核筛选**），展示基础信息 + 能力标签 + **个体竞标成功率（供应商级）**（取自 `GET /api/v1/sourcing/suppliers/stats` 的 `items[]`，按 `supplier_id` 归并；`total_bids / wins` 只统计同一有效报价集合，无报价 manual 选定不计入；`pending_review` 不在 sourcing 副本；**stats 请求成功时，user-svc 列表中的任何供应商只要按 `supplier_id` 找不到 stats 行（含审核拒绝后、每日快照前及正常同步延迟），均按 `total_bids=0,wins=0,win_rate=0` 展示，不作为加载失败；只有 stats 请求本身失败才显示加载失败**）。**编辑表单可改字段白名单：姓名 / 国家 / 区域 / 语言**（邮箱、角色、口令、证书字段不可改，见 U19）；**禁用/启用按钮仅对 `active` / `disabled` 可用**——`pending_review` 行只显示"审核"操作（走 AD56），点击启用会得到 409 | U19, S21 |
 | AD55 | 能力标签编辑（**管理员维护**，供应商不自助维护、创建时不采集）：品类下拉——数据源为 product-svc 材质列表（**仅 L1**，固定 5 值：骨瓷/瓷/炻器/陶/玻璃，分类已无 L2 层（PR3）；前端调 product-svc REST 拉取）；质量标准下拉——**固定 6 值可比较枚举**：NONE 常规品质(0) < SGS 第三方检验(1) < ISO9001(2) < CE 欧盟合规(3) < FDA 美国食品接触(4) < LFGB 德国食品接触(5)，必选。交互：同品类重复提交=更新（upsert 语义，`PUT /api/v1/admin/suppliers/{id}/tags`），删除按品类（`DELETE /api/v1/admin/suppliers/{id}/tags/{category}`），响应返回更新后全量标签列表直接重渲染 | U9, U15, S4-S5, PR3 |
 | AD56 | **供应商注册审核（管理审核）**：待审核列表 `GET /api/v1/admin/suppliers?status=pending_review`（AD54 同页签）→ 详情（基础信息；**注册未采集能力标签**，标签在审核后由 AD55 维护）→ 通过 `POST /api/v1/admin/suppliers/{id}/approve`（204）/ 拒绝 `POST /api/v1/admin/suppliers/{id}/reject`（**`reason` 必填**，204）；非 `pending_review` 提交 → 409。**无创建表单**。**#31（新供应商待审核）进管理 / 高级管理 inbox，#32（审核结果）进供应商 inbox**（AD72 / N41）。**被拒供应商的恢复：** 拒绝后为 `disabled`，其邮箱不可再次自助注册；如需恢复，管理员在 AD54 列表对其点"启用"（`disabled → active`，U19）——此路径**不再经审核端点**，供应商会收到 #32（`result=approved`）得知可登录 | U19-U20, U22, N41 |
 
@@ -460,7 +460,7 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | SP4 | 待报价数：sourcing-svc REST 查询（`GET /api/v1/sourcing?status=OPEN&bid_submitted=false` 的 `total`，服务端按邀约快照过滤，§9.4） | S6, S14 |
-| SP5 | 中标数：sourcing-svc REST 查询（`GET /api/v1/sourcing?status=SUPPLIER_SELECTED` 的 `total`，§9.4） | S16 |
+| SP5 | 中标数：sourcing-svc REST 查询 `GET /api/v1/sourcing?status=SUPPLIER_SELECTED&win=true` 的 `total`（§9.4 列表行；以 `sourcing_requests.supplier_id=本人` 判定，**含无报价 manual 中标**）。`win=true` 必须携带，不得只按 `status=SUPPLIER_SELECTED` 计数，否则会把他人中标的受邀竞价计入；历史报价端点 `GET /api/v1/sourcing/bids` 不再作为中标数来源（S23） | S11, S16, S23 |
 | SP6 | 进行中订单数：order-svc REST 查询（按 `supplier_id` 过滤，IN_PRODUCTION~SHIPPED——**有意只统计进入生产后**；OR11 供应商可见范围为 `SUPPLIER_SELECTED` 及之后，两者口径不同、非缺陷） | FF1-FF9, EV2 |
 | SP7 | Gateway SSR 渲染时 errgroup 并行调 sourcing-svc + order-svc（**REST**），单服务失败显示"—"不阻塞页面 | GW7 |
 
@@ -469,17 +469,17 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | SP8 | 待报价采购需求列表（**数据源为 `GET /api/v1/sourcing?status=OPEN&bid_submitted=false`，服务端按 `sourcing_invitations` 邀约快照过滤出与本供应商相关的寻源单**，S1 / §9.4；不在邀约快照内的寻源单不可见）。**#7（采购需求已发布）走 inbox + 邮件、不走 WS**（通道矩阵见 SP21），HTMX 分页 | S3-S4, N14 |
-| SP9 | 采购需求详情（数据源：`GET /api/v1/sourcing/{id}` 的供应商视角，§9.4 按 `role=supplier` 裁剪响应）：**目标材质（`categories`，L1 材质 code 数组，可多个）** / **数量与规格（取自 `items[]` 明细快照：逐条 `product_name` / `spec` / `qty`，S1 / S2）** / 质量要求（`quality_standard` 6 值枚举，**取自客户下单所选**（O1 / S2）；**它是"能否收到本需求"的准入门槛**——供应商在相关材质行上的最低质量等级须 ≥ 本值，S4 ③） / 报价截止时间（`deadline`）。**无「交货期要求」字段** | S1, S2, S4, S6 |
+| SP9 | 采购需求详情（数据源：`GET /api/v1/sourcing/{id}` 的供应商视角，§9.4 按 `role=supplier` 裁剪响应）：**目标材质（`categories`，L1 材质 code 数组，可多个）** / **数量与规格（取自 `items[]` 明细快照：逐条 `product_name` / `spec` / `qty`，S1 / S2）** / 质量要求（`quality_standard` 6 值枚举，**取自客户下单所选**（O1 / S2）；**它是"能否收到本需求"的准入门槛**——供应商在相关材质行上的最低质量等级须 ≥ 本值，S4 ③） / 报价截止时间（`deadline`）。**无「交货期要求」字段**；自身报价固定包装为 `bid`（无报价时 `bid=null`，对象字段 = S6 的 `sourcing_id/quote_amount/quote_lead_days/created_at/updated_at`），供 SP11 修改表单回显 | S1, S2, S4, S6 |
 | SP10 | 报价表单：价格 + 交货期（天数），提交后 sourcing-svc 记录 bid。**金额口径同 FW23** | S6, FW23 |
-| SP11 | 报价截止前可修改报价（覆盖之前报价），截止后不可修改。UI 显示截止倒计时。**报价 REST 按 `deadline` 校验而非 `status`**（排序失败时竞价停在 `OPEN`、不重开报价窗口） | S6-S7 |
-| SP12 | **报价即将截止提醒（#8，WS 实时推送）**：待报价列表高亮该条目。**无"报价已截止"通知** | S7, N13, N23 |
+| SP11 | 仅 `OPEN` 且未过 `deadline` 时可提交或修改报价（覆盖之前报价）；`CANCELLED` / `UNDER_REVIEW` / `SUPPLIER_SELECTED` 或已过截止均不可修改，UI 显示截止倒计时并对非 `OPEN` 单禁用表单。**排序失败时竞价停在 `OPEN`，但 `deadline` 已过仍不重开窗口**（S6 / S7） | S6-S7, S14 |
+| SP12 | **报价即将截止提醒（#8，WS 实时推送）**：待报价列表按 notification 帧的 `type="#8"` + `ref_id`（N44，值即 `sourcing_id`）定位并高亮该条目，不解析自由文案 `body`，也不以最新 inbox 猜测目标。**无"报价已截止"通知** | S7, N13, N23, N44 |
 
 ### 4.4 竞价记录
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | SP13 | 历史报价列表（参与的所有竞价），HTMX 分页（**端点 `GET /api/v1/sourcing/bids`；分页 / 排序 / 字段口径见 S23**）。展示**竞价 4 状态**（进行中 `OPEN` / 待选定 `UNDER_REVIEW` / 已选定 `SUPPLIER_SELECTED` / 已中止 `CANCELLED`）+ 是否中标（`win`；**最近修改在前**） | S6, S14-S16, **S23** |
-| SP14 | 中标记录：显示选定时间（`sourcing_requests.selected_at`，S1 / S11）+ 采购单入口链接；未中标记录：仅显示选定时间与「未中标」标记。**#10（供应商已选定）走 WS 实时** | S16, N13 |
+| SP14 | 竞价结果记录（数据源 `GET /api/v1/sourcing?status=SUPPLIER_SELECTED`，§9.4）：中标记录显示选定时间 `selected_at` + 采购单入口（SP15）；未中标的受邀记录仅显示选定时间与「未中标」标记。**manual 非受邀中标者按当前 `supplier_id=本人` 获得列表与详情只读权限，#10 回链不得再因不在邀约快照而 403；#10 走 WS 实时**（S11 / S16 / N13） | S11, S16, N13 |
 
 ### 4.5 采购单
 

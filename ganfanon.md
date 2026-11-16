@@ -326,7 +326,7 @@ WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 ga
 |-------|----------|----------|----------|--------|
 | `order-events` | order-svc | 按 `order_id` hash | 7 天 | sourcing-svc、product-svc（行为发券）、notify-svc |
 | `sourcing-events` | sourcing-svc | 按 `sourcing_id` hash | 7 天 | order-svc、notify-svc |
-| `user-events` | user-svc | 按 `user_id` hash | 7 天 | sourcing-svc（供应商副本）、notify-svc（**仅 #31 / #32**） |
+| `user-events` | user-svc | `user.supplier*` 按 `supplier_id` hash；`user.name.changed` 按 `user_id` hash | 7 天 | sourcing-svc（供应商副本）、notify-svc（**仅 #31 / #32**） |
 | `payment-events` | payment-svc | 按 `order_id` hash | 7 天 | order-svc |
 | `coupon-events` | product-svc（优惠券模块） | 按 `customer_id` hash | 7 天 | notify-svc（#25 / #26） |
 
@@ -413,7 +413,7 @@ WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 ga
 
 **价格快照的信任边界（全程唯一一道实时价校验）：** 询价车为客户端存储，客户提交的 `snapshot_price` 只用于页面展示，**服务端不采信**；**确认订单时、落库之前**以服务端实时价比对（单价 = `skus.base_price × 区域系数 × 质量系数`，口径同 §12.2），不一致即**阻断创建**（尚未落库，无订单行）并返回最新价要求客户重新确认，通过则 `original_price` 与 `order_items` 直接以服务端实时价写入；**落库即价格冻结，合同渲染前不二次校验**。**质量等级的切换必然触发一次该比对失败**（客户端快照价是按旧质量取的）——这**不是异常**，而是"改质量 → 看新价 → 确认"的正常一步：失败响应不落库、不消耗幂等键，前端展示新旧价对比（并标注质量等级变化）后以同一 `Idempotency-Key` 重试即成功（需求 CL26）。
 
-**质量等级同时是价格因子（与寻源准入无关）：** 展示价 / 成交价的单价 = `skus.base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=create_order result=price_mismatch`。
+**质量等级同时是价格因子与寻源准入门槛（但不进入竞价评分公式）：** 展示价 / 成交价的单价 = `skus.base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=create_order result=price_mismatch`。
 
 **销售让利（统一走优惠券）：** 销售经 product-svc 优惠券 REST 从模板选券、定向发给绑定客户，**无需审批、不能自定义折扣率与规则**；下单时只读核验，**定金支付成功后才核销**；`total_amount = Σ(original_price × qty) − coupon_amount`，`original_price` 全程不变，价格链只有"快照 + 减券"两个动作，无改价分支（币种与定金比例见 §5.4）；取消沿用 Saga 回滚（§11.2）。
 
@@ -440,7 +440,7 @@ sourcing-svc:
     │     │     → **高级管理从供应商名录指定**（selection_source=manual）
     │     └── 计算异常（DB / 序列化错误）→ 保持 OPEN，由下一次定时器重试；sourcing_ranking_failed_total 递增
     ├── 高级管理选定供应商（RequireRole(senior_admin)）
-    │     → 发布 sourcing.supplier.selected → order-svc 消费 → SUPPLIER_SELECTED（同事务写 supplier_id）
+    │     → 发布 sourcing.supplier.selected（含 selected_at）→ order-svc 消费 → 正常推进 SUPPLIER_SELECTED；若订单已 CANCELLED，仅补写选定历史、不改变取消状态
     │     → notify-svc → #10（中标 / 未中标供应商 + 绑定销售，inbox + WS）
     └── 产出正式生产单数据，sourcing-svc 生命周期结束（后续 IN_PRODUCTION 由 order-svc 管理）
 ```
@@ -451,9 +451,9 @@ sourcing-svc:
 
 **报价截止时间的设定：** 寻源单生成时写入 `deadline = created_at + SOURCING_QUOTE_WINDOW_HOURS`（默认 72h，可配置）。#8 报价即将截止由 leader 定时器在 `deadline` 前 2h 发布一次（同一寻源单幂等，仅一次）。
 
-**定时器与 leader 选举：** 报价截止判定、自动排序、事件发布、#8 截止提醒均由 sourcing-svc 内 goroutine 定时器驱动，多副本部署下必须选举：Redis `SETNX lock:cron-leader-sourcing {instance_id} EX 30` + leader 每 10s 续约；续约与释放必须校验 value（释放以 Lua 保证"比对 + 删除"原子，统一口径见需求文档 GC28）。
+**定时器与 leader 选举：** 报价截止判定、自动排序、事件发布、#8 截止提醒均由 sourcing-svc 内 goroutine 定时器驱动，多副本部署下必须选举：Redis `SET lock:cron-leader-sourcing {instance_id} NX PX 30000` + leader 每 10s 续约；续约与释放必须校验 value（释放以 Lua 保证"比对 + 删除"原子，统一口径见需求文档 GC28）。
 
-**报价截止后的窗口约束：** 报价 REST 按 `deadline` 校验而非按 `status` 校验，"已过截止时刻但仍为 `OPEN`"不会重开报价窗口。
+**报价截止后的窗口约束：** 报价 REST 仅接受 `OPEN` 且未过 `deadline` 的寻源单，`CANCELLED` 等非 `OPEN` 状态一律拒绝；状态用于排除已中止 / 已截止单，`deadline` 用于判定报价窗口。"已过截止时刻但仍为 `OPEN`"（排序失败）不会重开报价窗口。
 
 **竞价单状态机（4 状态）：**
 
@@ -468,11 +468,11 @@ sourcing-svc:
 
 **单供应商约束：** 一个订单只允许一个供应商承接；采购需求单按**订单**粒度生成（非按明细逐行）。
 
-**品类与匹配口径：** 分类仅 L1 材质单层（固定 5 值：`bone-china` / `porcelain` / `stoneware` / `earthenware` / `glass`，器型不是分类维度）；`products` 为 **SPU 粒度（材质 × 花色系列）**，器型 × 尺寸为其下 `skus` 表选购变体（下单链路以 SKU 为最小单位；套装为 `shape_code='set'` 的 SKU）。供应商标签打在 L1 材质上（业务口径：能做某材质即能做全部器型），寻源单 `category` 取订单明细下单时快照的 L1 code。供应商副本由 sourcing-svc 消费 `user.supplier.changed` 与 `user.supplier_tag.changed` 全量覆盖维护（user-svc 为权威源）。
+**品类与匹配口径：** 分类仅 L1 材质单层（固定 5 值：`bone-china` / `porcelain` / `stoneware` / `earthenware` / `glass`，器型不是分类维度）；`products` 为 **SPU 粒度（材质 × 花色系列）**，器型 × 尺寸为其下 `skus` 表选购变体（下单链路以 SKU 为最小单位；套装为 `shape_code='set'` 的 SKU）。供应商标签打在 L1 材质上（业务口径：能做某材质即能做全部器型），寻源单 `category` 取订单明细下单时快照的 L1 code。供应商副本由 sourcing-svc 消费 `user.supplier.changed`（主数据按 `supplier_id` upsert；`full_snapshot=true` 时在同一事务内按 `tags[]` 替换该供应商全部能力标签，不清空其他供应商行）与 `user.supplier_tag.changed`（能力标签单行增量 upsert / 删除）维护，单供应商标签全量替换仅由前者的 `full_snapshot=true` 触发（user-svc 为权威源；变更仅对新寻源生效）。每日全量快照是逐供应商事件集合，不做全表清空、无空快照语义；供应商主数据不物理删除，失效由 `disabled` 状态同步。
 
 **质量要求是订单属性，不是寻源属性（唯一下单入口）：** 质量要求由客户在**确认订单时选择**（询价车 → 确认订单页，6 值枚举，**缺省 `SGS`**），**订单级单值**——简化处理：一个订单的所有明细共享同一质量要求，不做逐行质量。落库为 `orders.quality_standard`，随 `order.confirmed` 原样传给 sourcing-svc 作为寻源单的匹配门槛（方案 §3.2 / §3.3，需求 O1 / CR2 / S1 / S2）。**质量等级不改变供应商可比性**（同一竞价单内所有供应商面对同一质量要求），只作准入筛选，故**不进竞价评分公式**。**注意其业务后果：默认 SGS 意味着未达 SGS（即 NONE）的供应商在默认下单质量下不会进入匹配**——只有客户主动选择"常规品质"才会收到其报价；这是质量门槛的应有语义，不是 bug（需求 S4 ③）。
 
-**匹配结果必须在寻源单生成时落库为邀约快照（不可事后重算）：** 供应商副本是**全量覆盖**的，历史标签一经覆盖即不可追溯；若"谁被邀约"靠查询时重算，则 ① "变更仅对新寻源生效、进行中竞价使用快照"无从实现，② #8 的收件人「未报价供应商」（= 邀约集 − 已报价集）无从计算，③ 供应商 Portal「待报价列表」与寻源详情的可见范围没有过滤依据。故寻源单生成时须把匹配出的供应商集合写入邀约快照（表与列见需求 S1 / S2），后续所有"与己相关"判定一律以该快照为准。
+**匹配结果必须在寻源单生成时落库为邀约快照（不可事后重算）：** 供应商副本逐供应商覆盖，历史标签一经替换即不可追溯；若"谁被邀约"靠查询时重算，则 ① "变更仅对新寻源生效、进行中竞价使用快照"无从实现，② #8 的收件人「未报价供应商」（= 邀约集 − 已报价集）无从计算，③ 供应商 Portal「待报价列表」与受邀者寻源详情的可见范围没有过滤依据。故寻源单生成时须把匹配出的供应商集合写入邀约快照（表与列见需求 S1 / S2），后续邀约相关判定一律以该快照为准；manual 非受邀中标者另按当前 `sourcing_requests.supplier_id` 获得列表与详情只读权限，不回写邀约快照。
 
 供应商须**同时**满足下列 ①②③：
 
@@ -491,7 +491,7 @@ score           = 0.65 × price_score + 0.35 × lead_time_score
 ```
 
 - 报价价格 ≤ 0 或交期 ≤ 0 → 视为无效报价剔除。
-- 排序：`score` 降序；同分按 `quote_price` 升序，再按报价提交时间升序（稳定排序）；取前 3 为 Top 3。
+- 排序：`score` 降序；同分按 `quote_price` 升序，再按最近一次提交时间 `COALESCE(updated_at, created_at)` 升序，最后按 `supplier_id ASC` 决胜（稳定排序）；取前 3 为 Top 3。
 - 全部报价价格相同时 `price_score` 恒为 1，无除零路径。
 
 ### 3.4 生产 & 质检流程
@@ -968,7 +968,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 | 字段 | 说明 | 赋值时机 |
 |------|------|----------|
 | `sales_id` | 绑定销售 | **确认订单（创建 `PENDING`）时**写入，数据源为 user-svc 的客户绑定关系（创建请求只读校验阶段经 gRPC `GetUser` 获取，§3.2） |
-| `supplier_id` | 选定供应商 | 消费 `sourcing.supplier.selected` 推进至 SUPPLIER_SELECTED 时写入 |
+| `supplier_id` | 选定供应商 | 消费 `sourcing.supplier.selected` 正常推进至 SUPPLIER_SELECTED 时写入；订单已 CANCELLED 时仅补写选定历史、不改变取消状态 |
 | `inspector_id` | 驻场监造 | 供应商选定之后指派，可为空 |
 
 三字段为订单的"当前负责人"引用（人员更换时可更新），与 `customer_name` / `sales_name` 的下单一次性快照口径不同。`inspector_id` 未指派则不推送该类通知；`supplier_id` 同时是供应商 Portal 过滤订单数据的依据。
@@ -994,7 +994,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 | 6 | 合同已签章 | 客户 | order-svc | 绑定销售 | ✓ | — | — |
 | 7 | 采购需求已发布 | 系统 | sourcing-svc | 匹配供应商 | ✓ | — | ✓ |
 | 8 | 报价即将截止 | 系统（leader 定时器） | sourcing-svc | 未报价供应商 | ✓ | ✓ | — |
-| 10 | 供应商已选定 | 高级管理（选定动作） | sourcing-svc | 中标 / 未中标供应商 + 绑定销售（`target_user_ids=[sales_id]`） | ✓ | ✓ | — |
+| 10 | 供应商已选定 | 高级管理（选定动作） | sourcing-svc | 中标者 +（邀约快照全集 − 中标者，含受邀未报价者）+ 非空绑定销售；manual 未受邀中标者也必入接收集，完整公式见 S16 | ✓ | ✓ | — |
 | 11 | 生产单已下发 | 驻场监造（生产开始确认） | order-svc | 供应商 + 驻场监造 | ✓ | — | — |
 | 12 | 生产进度更新 | 驻场监造 | order-svc | 绑定销售 | ✓ | — | — |
 | 13 | 质检结果（通过 / 不通过，payload 携 `result`） | 驻场监造 | order-svc | 绑定销售 | ✓ | — | — |
@@ -1007,7 +1007,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 | 30 | 订单已取消 | 系统 / 客户 | order-svc | 客户 + 绑定销售 +（`supplier_id` 非空时）选定供应商 | ✓ | — | ✓ |
 | 31 | 供应商注册待审核（`user.supplier_registration.submitted`） | 供应商（自助注册） | user-svc | 全部管理 + 高级管理（`target_user_ids`，发布方本地解析） | ✓ | — | — |
 | 32 | 供应商审核结果（`user.supplier_review.completed`，payload 携 `result=approved\|rejected`） | 管理 / 高级管理（审核动作） | user-svc | 供应商本人 | ✓ | — | — |
-| 33 | 竞价中止 | 系统（消费 `order.cancelled`） | sourcing-svc | 已报价供应商 | ✓ | ✓ | — |
+| 33 | 竞价中止 | 系统（消费 `order.cancelled`） | sourcing-svc | OPEN / UNDER_REVIEW 段 = 全部已报价供应商去重；SUPPLIER_SELECTED 段 = 原中标者（含无报价 manual 中标者）；两段均不含绑定销售，完整公式见 S17 | ✓ | ✓ | — |
 
 **矩阵说明 — 通道分层：**
 
@@ -1032,18 +1032,18 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 |---|------|-------|--------|--------|------|
 | SE1 | `order.confirmed` | order-events | order-svc | sourcing-svc | 自动生成采购寻源单 |
 | SE2 | `sourcing.review.started` | sourcing-events | sourcing-svc | order-svc（+ notify-svc 以独立 consumer group 推 #22） | 推进订单至 SOURCING_REVIEW |
-| SE3 | `sourcing.supplier.selected` | sourcing-events | sourcing-svc | order-svc（+ notify-svc 推 #10） | 推进订单至 SUPPLIER_SELECTED，同事务写 `supplier_id` |
+| SE3 | `sourcing.supplier.selected` | sourcing-events | sourcing-svc | order-svc（+ notify-svc 推 #10） | 携 `selected_at`；正常推进订单至 SUPPLIER_SELECTED，订单已 CANCELLED 时仅补选定历史、不改变取消状态 |
 | SE5 | `user.name.changed` | user-events | user-svc | —（不消费） | 用户改名审计账；订单冗余 `customer_name` / `sales_name` 为下单快照，不回写 |
-| SE6 | `user.supplier_tag.changed` | user-events | user-svc | sourcing-svc | 供应商能力标签副本全量覆盖（变更仅对新寻源生效） |
+| SE6 | `user.supplier_tag.changed` | user-events | user-svc | sourcing-svc | 供应商能力标签副本单行增量同步（单供应商标签全量替换由 SE9 的 `full_snapshot=true` 触发；变更仅对新寻源生效） |
 | SE7 | `order.completed` | order-events | order-svc | product-svc（行为发券，+ notify-svc 推 #19） | 行为优惠券发放；与 #19 为同一事件、两个 consumer group |
 | SE8 | `order.cancelled` | order-events | order-svc | sourcing-svc（中止竞价 → #33；**无对应寻源单（如 PENDING 取消）→ 幂等忽略**） | 中止进行中的竞价流程（#30 走 SE13，不消费本事件） |
 | SE13 | `order.cancelled.notified` | order-events | order-svc | notify-svc（#30） | 订单已取消通知；全取消区间统一路径（§四 #30 投递口径） |
-| SE9 | `user.supplier.changed` | user-events | user-svc | sourcing-svc | 供应商主数据副本全量覆盖（`{supplier_id, name, status, tags[], full_snapshot}`） |
+| SE9 | `user.supplier.changed` | user-events | user-svc | sourcing-svc | 逐供应商同步主数据；`full_snapshot=true` 时在同事务替换该供应商全部能力标签，不影响其他供应商（`{supplier_id, name, status, tags[], full_snapshot}`） |
 | SE10 | `payment.succeeded` | payment-events | payment-svc | order-svc | 推进 PENDING → CONFIRMED / SHIPPED → COMPLETED |
 | SE11 | `payment.closed` | payment-events | payment-svc | order-svc | 关单结果；**订单状态不变（定金单保持 PENDING、尾款单保持 SHIPPED）**，可重开支付单 |
 | SE12 | `payment.refunded` | payment-events | payment-svc | order-svc | 退款结果（审计与对账，无状态推进） |
 
-**副本一致性兜底：** user-svc 每日 00:00（Redis leader 选举）发布一次 `full_snapshot=true` 的 `user.supplier.changed`，sourcing-svc 消费后全量覆盖本地供应商副本（含无标签供应商），修正 SE6 / SE9 丢失导致的不一致。sourcing-svc 的 manual 指定只从本地副本中 `status=active` 的供应商选择，保持无同步 gRPC 依赖。
+**副本一致性兜底：** user-svc 每日 00:00（Redis leader 选举）发布一轮逐供应商 `full_snapshot=true` 的 `user.supplier.changed`，每个供应商一条；sourcing-svc 主数据按 `supplier_id` upsert，并在同一事务内以该事件 `tags[]` 替换对应供应商全部能力标签（含无标签供应商），不清空其他供应商，修正 SE6 / SE9 丢失导致的不一致。sourcing-svc 的 manual 指定只从本地副本中 `status=active` 的供应商选择，保持无同步 gRPC 依赖。
 
 ---
 
@@ -1134,7 +1134,7 @@ Portal 不含能力标签维护页面（标签由管理员在 §8.2 审核通过
 
 ### 11.2 核心模式
 
-**Outbox 模式：** order-svc / user-svc / sourcing-svc 三个服务在本地事务中同写业务数据与待发布事件，独立 worker 投递 Kafka；多副本并发用 `SELECT ... FOR UPDATE SKIP LOCKED`，**不依赖 leader 选举**。表列、重试退避、死信、链路传播与已发布行清理见需求文档 **OB1–OB9 / GC15**。
+**Outbox 模式：** order-svc / user-svc / sourcing-svc 三个服务在本地事务中同写业务数据与待发布事件，独立 worker 投递 Kafka；多副本并发用 `claimTTL=5min` 的**原子条件 UPDATE 认领**，**不依赖 leader 选举**。同一 `aggregate_id` 只允许 `(created_at,id)` 最早的未发布行被认领；前序行在退避、认领 TTL 或重试期间后续行不得越过，前序发布或移入死信删除后才放行，从而与聚合根分区键共同保证正常发布顺序。表列、聚合顺序护栏、重试退避、死信、链路传播与已发布行清理见需求文档 **OB1–OB10 / GC15**。
 
 **卡单扫描（order-svc）：** 定时扫描未推进订单并上报 `order_stuck_count`，四档阈值为 `PENDING` 48h / `SOURCING` = 报价窗口 + 24h / `SOURCING_REVIEW` 24h / `SHIPPED` 30d；leader 选举与触发条件见需求文档 **EV8 / EV9**。两条阈值理由保留在此：
 
@@ -1164,7 +1164,7 @@ Portal 不含能力标签维护页面（标签由管理员在 §8.2 审核通过
 
 ### 11.4 gRPC 调用弹性
 
-order-svc 作为编排服务同步调用 4 个下游（user-svc〔下单取绑定销售〕/ payment-svc / ca-svc / product-svc〔价格与优惠券〕）；product-svc 另有一条只读出向调用 user-svc（`GetUser` 销售定向发券归属校验 / `ListUserIDsByRole` 全量发券客户清单，需求 PR15 / PR14③）；sourcing-svc 无同步 gRPC 通信。
+order-svc 作为编排服务同步调用 4 个下游（user-svc〔下单取绑定销售〕/ payment-svc / ca-svc / product-svc〔价格与优惠券〕）；product-svc 另有一条只读出向调用 user-svc（`GetUser` 销售定向发券归属校验 / `ListUserIDsByRole` 全量发券客户清单，需求 PR15 / PR14③）；sourcing-svc **无同步 gRPC 下游**，与 order-svc 纯 Kafka；唯一同步入站例外是 gateway 为 Dashboard 调用 `GetSourcingStats`。
 
 **熔断取舍（原则层）：**
 
@@ -1206,13 +1206,13 @@ order-svc 作为编排服务同步调用 4 个下游（user-svc〔下单取绑�
 | 管理后台 Dashboard | gRPC 并行 + 部分降级（单服务失败显示错误卡片，不是整体 500） |
 | 供应商 Portal Dashboard | gateway SSR 时 REST 并行（按供应商 ID 过滤，单服务失败显示"—"） |
 | 跨服务列表查询 | 按主要归属方查，对方只提供 ID 列表 |
-| 供应商名录（sourcing-svc） | 本地副本（消费 SE6 / SE9 全量覆盖 + 每日快照兜底），不走同步 gRPC |
+| 供应商名录（sourcing-svc） | 本地副本（消费 SE6 单行增量 + SE9 逐供应商快照替换 + 每日快照兜底），不走同步 gRPC |
 
 > 价格查询**禁止串行逐行**：20 行 × (3s 超时 × 最多 2 次重试) 在下游"慢而不死"时会让 `POST /api/v1/orders` 挂数分钟，必须批量接口或 errgroup 并行 + 整体 deadline。
 
 ### 12.3 冗余字段同步口径
 
-改名事件 `user.name.changed` 在 user-svc 本地事务内与业务更新同写 Outbox，但**订单侧不消费**——`customer_name` / `sales_name` 为下单快照不回写，事件仅作审计账（SE5）。"变更仅对新业务生效、进行中流程用快照"的现行同步示例是 SE6 / SE9 → sourcing-svc（全量覆盖本地副本）。Outbox 表内 `event_type` 用 PascalCase、Kafka 用 dot.case，Worker 内映射（**OB** 系列）。
+改名事件 `user.name.changed` 在 user-svc 本地事务内与业务更新同写 Outbox，但**订单侧不消费**——`customer_name` / `sales_name` 为下单快照不回写，事件仅作审计账（SE5）。"变更仅对新业务生效、进行中流程用快照"的现行同步示例是 SE6 / SE9 → sourcing-svc（SE6 单行增量，SE9 逐供应商主数据 upsert + 单供应商标签全量替换）。Outbox 表内 `event_type` 用 PascalCase、Kafka 用 dot.case，Worker 内映射（**OB** 系列）。
 
 本项目无库存概念（下单后排产），不需要 product-svc 与 order-svc 之间的实时数量同步；无 `product-events` topic，产品改名不经事件传播。
 

@@ -45,6 +45,7 @@
 | Redis 实例 / ACL | §一 GC17 附表 B |
 | Kafka topic 与分区键 | §一 GC19 附表 |
 | 环境变量 | §一 GC43 全表 + GC43-A + GC43-B |
+| 审计 `action` / `result` / `resource`（含 `dead_letter` 登记） | §3.1 L18 / L19 / L20 |
 | 指标与告警 | §一 GC52 |
 | 订单状态机 | `requirements/4.7-order-svc.md` OR1（10 态，单一事实来源） |
 | 支付 / 合同 / 竞价状态机 | `4.4-payment-svc.md` PAY16 / `4.3-4.5-ca-svc.md` CT5 / `4.6-sourcing-svc.md` S14 |

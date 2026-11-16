@@ -25,11 +25,13 @@ message SupplierDistribution {
 }
 
 // GetSourcingStatsRequest — Dashboard 统计请求（S20）
-// time_range 可选：按 sourcing_requests.created_at（寻源单生成时刻）筛选，空 = 全量；
+// time_range 可选：仅筛选①—③的寻源单及报价聚合，按 sourcing_requests.created_at（生成时刻）过滤；
+// start_time / end_time 各自缺省表示该侧不限，双侧均空 = 全量，有效区间两端均含；
+// ④供应商分布始终为当前 active 副本快照、不受有效 time_range 影响；start_time > end_time 时整响应全零且④为空数组 + WARN（P3）。
 // 日界按 Asia/Shanghai 换算（GC28 ④，proto 层不表达时区，与 common/v1 TimeRange 同口径）
 message GetSourcingStatsRequest {
   common.v1.TimeRange time_range = 1;
-  // supplier_distribution 返回条数上限（common.v1.StatsOptions.top_n，0 = 不限；负值 → InvalidArgument；S20）
+  // supplier_distribution 先按 count DESC, category ASC 稳定排序，再按 common.v1.StatsOptions.top_n 限制条数（0 = 不限；负值 → InvalidArgument；S20）
   common.v1.StatsOptions options = 2;
 }
 
@@ -68,7 +70,8 @@ message GetSourcingStatsResponse {
   reserved "on_time_rate", "quality_pass_rate";
   double selection_rate = 7;     // 中标率 = SUPPLIER_SELECTED 寻源单数 ÷ 寻源单总数（= total_auctions，分母含被订单取消中止的 CANCELLED，S17），0.0~1.0；服务端算好下发，分母为 0（尚无寻源单）时取 0
 
-  // ④ 供应商分布（仅 L1 材质维度，无 region 维度）
+  // ④ 供应商分布（仅 L1 材质维度，无 region 维度）；始终取当前 active 副本快照，有效 time_range 不影响本字段；
+  // 按 count DESC, category ASC 稳定排序后应用 options.top_n；逆序空区间时本字段为空数组（S20）。
   repeated SupplierDistribution supplier_distribution = 8;
 
   int64 total_auctions = 9;      // 寻源单总数（S20 中标率分母）；= active_auctions + completed_auctions——awaiting_selection（UNDER_REVIEW）已计入 active_auctions、是它的子集，不参与加总（三字段直加会重复计一次）；S20「四态计数可加总」指 OPEN + UNDER_REVIEW + SUPPLIER_SELECTED + CANCELLED
