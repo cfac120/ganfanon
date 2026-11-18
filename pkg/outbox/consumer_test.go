@@ -765,14 +765,17 @@ func TestProcess_SuccessMarksProcessed(t *testing.T) {
 
 	calls := 0
 	committed := 0
+	postCommit := 0
 	err = pe.Process(context.Background(), outbox.ProcessParams{
 		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
-		Commit: func() error { committed++; return nil },
-		RunTx:  outbox.DirectTxRunner(func(context.Context) error { calls++; return nil }),
+		Commit:      func() error { committed++; return nil },
+		OnCommitted: func() { postCommit++ },
+		RunTx:       outbox.DirectTxRunner(func(context.Context) error { calls++; return nil }),
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
 	assert.Equal(t, 1, committed, "handler 成功→标记后框架应提交 offset（OB7）")
+	assert.Equal(t, 1, postCommit, "业务与 offset 均提交后才允许写成功审计")
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -815,6 +818,7 @@ func TestProcess_ExhaustedWritesDLQAndIncrementsMetric(t *testing.T) {
 	err = pe.Process(context.Background(), outbox.ProcessParams{
 		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
 		Commit:       func() error { committed++; return nil },
+		OnCommitted:  func() { t.Fatal("死信路径不得触发业务成功回调") },
 		Payload:      []byte(`{"k":1}`),
 		TraceContext: []byte(`{"traceparent":"00-aaa-bbb-01"}`),
 		RunTx: outbox.DirectTxRunner(func(context.Context) error {
@@ -938,8 +942,9 @@ func TestProcess_CommitFailureReturnsError(t *testing.T) {
 
 	err = pe.Process(context.Background(), outbox.ProcessParams{
 		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
-		Commit: func() error { return errors.New("offset commit failed") },
-		RunTx:  outbox.DirectTxRunner(func(context.Context) error { return nil }),
+		Commit:      func() error { return errors.New("offset commit failed") },
+		OnCommitted: func() { t.Fatal("offset 提交失败不得触发业务成功回调") },
+		RunTx:       outbox.DirectTxRunner(func(context.Context) error { return nil }),
 	})
 	assert.Error(t, err, "Commit 失败必须返回 error（调用方不得视为已消费）")
 	assert.Contains(t, err.Error(), "commit offset")

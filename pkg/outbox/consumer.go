@@ -224,6 +224,8 @@ func (pe *ProcessedEvents) CleanupProcessedEvents(ctx context.Context, retention
 //   - Commit：框架驱动的 offset 提交闭包（「手动 commit」由框架提供的落点）——
 //     服务将 sarama session 的 MarkMessage + Commit 封装于此；非 nil 时框架仅在
 //     DB 终态（已标记 / 已落死信）落盘**之后**调用它，返回其 error；nil 则由调用方自行 commit
+//   - OnCommitted：可选的业务成功提交后回调；仅在 handler 事务、processed 标记与
+//     offset Commit 均成功后调用。去重命中、失败重试与死信路径不调用。
 type ProcessParams struct {
 	EventID       string
 	EventType     string
@@ -233,6 +235,7 @@ type ProcessParams struct {
 	Payload       json.RawMessage
 	TraceContext  json.RawMessage
 	Commit        func() error
+	OnCommitted   func()
 }
 
 // DirectTxRunner 把纯 handler（不接 tx）包装为 RunTx 形态，每次尝试收到 nil tx。
@@ -297,7 +300,13 @@ func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) error {
 		if err := pe.markProcessedTx(ctx, p); err != nil {
 			return err
 		}
-		return commitIfSet(p.Commit)
+		if err := commitIfSet(p.Commit); err != nil {
+			return err
+		}
+		if p.OnCommitted != nil {
+			p.OnCommitted()
+		}
+		return nil
 	}
 
 	ree, exhausted := errors.AsType[RetryExhaustedError](lastErr)

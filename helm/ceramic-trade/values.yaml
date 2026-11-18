@@ -282,7 +282,7 @@ migration:
     user-svc: 3      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox（未上线合并，历史序号 5-8 已回并 create）
     product-svc: 3   # 000001_create_product_tables / 000002_create_coupon_tables / 000003_create_consumer_tables
     order-svc: 0
-    sourcing-svc: 0
+    sourcing-svc: 3   # 000001_create_sourcing_tables / 000002_create_outbox / 000003_create_consumer_tables
     payment-svc: 1   # 000001_create_payment_tables
     ca-svc: 5        # 000001_create_certificates + 000002_create_ca_root + 000004_create_contracts + 000005_create_signatures（序号 3 空缺：原 000003_alter_certificates_as_of 在未建库窗口内已删除、列变更并入 000001 / 000002）
   # batch 1: 无跨服务 schema 依赖；同权重 hook 仍按名称逐个创建并等待完成，实际串行迁移（DP3）

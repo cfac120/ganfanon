@@ -111,6 +111,32 @@ func TestWorker_Poll_SQLUsesDeterministicAggregateOrder(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestWorker_Poll_NullTraceContextScans — span-less 写入路径落 NULL trace_context 时，
+// poll 必须经 SQL 侧 COALESCE 兜底（database/sql 不支持 NULL → *json.RawMessage 直接
+// 扫描，扫描失败会让整轮 poll 报错、该行永久卡住队列）。sqlmock 不执行 SQL，
+// 故以锚定正则锁定 COALESCE 片段 + 兜底值行验证扫描链路。
+func TestWorker_Poll_NullTraceContextScans(t *testing.T) {
+	sqlDB, mock := newMockDB(t)
+	w := newTestWorker(t, sqlDB)
+
+	rows := sqlmock.NewRows([]string{
+		"id", "aggregate_id", "event_type", "payload", "delivery_attempts",
+		"trace_context", "created_at", "published_at", "next_retry_at",
+	}).AddRow("evt-null", "agg-1", "OrderConfirmed", json.RawMessage(`{}`), 0,
+		json.RawMessage(`{}`), time.Now(), nil, nil)
+	mock.ExpectQuery(`(?s)SELECT .+COALESCE\(trace_context, '\{\}'\).+FROM outbox .+ORDER BY created_at ASC, id ASC LIMIT \?`).
+		WithArgs(w.cfg.batchSize).
+		WillReturnRows(rows)
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM outbox WHERE published_at IS NULL`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+
+	records, err := w.poll(context.Background())
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.NotNil(t, records[0].TraceContext, "COALESCE 兜底后扫描必须拿到非 nil 值")
+	assert.NoError(t, mock.ExpectationsWereMet(), "COALESCE 片段缺失即此处失败")
+}
+
 // =============================================================================
 // 退避：指数增长 + 0~20% 抖动 + clamp
 // =============================================================================
@@ -329,9 +355,9 @@ func TestWorker_Shutdown_DrainsBatchAfterCancel(t *testing.T) {
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM outbox`).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
 	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
-		WithArgs(sqlmock.AnyArg(), "evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs(int64(300), "evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
-		WithArgs(sqlmock.AnyArg(), "evt-2").WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs(int64(300), "evt-2").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE outbox SET published_at`).
 		WithArgs("evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE outbox SET published_at`).
@@ -497,9 +523,9 @@ func TestWorker_BatchAbortsAfterConsecutiveSendFailures(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(3))
 	// 仅 evt-1 / evt-2 被认领（熔断后 evt-3 不认领）
 	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
-		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs(int64(300), "evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
-		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs(int64(300), "evt-2").WillReturnResult(sqlmock.NewResult(0, 1))
 	// 两次失败各持久化一次重试状态
 	mock.ExpectExec(`UPDATE outbox SET delivery_attempts`).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))

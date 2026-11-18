@@ -236,7 +236,8 @@ jobs:
             else
               # CI 专用 RFC1918 测试网段；真实部署仍须由环境 values / --set 提供实际节点网段
               helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
-                --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 > /dev/null
+                --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
+                --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= > /dev/null
             fi
             echo "  helm template $v OK"
           done
@@ -247,6 +248,7 @@ jobs:
           if helm template ceramic helm/ceramic-trade \
                -f helm/ceramic-trade/values-staging.yaml \
                --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
+               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
                --set infra.elasticsearch.enabled=true > /dev/null 2>&1; then
             echo "ERROR: 该组合必须渲染失败（INF5 硬门失效）" >&2
             exit 1
@@ -259,6 +261,7 @@ jobs:
           if helm template ceramic helm/ceramic-trade \
                -f helm/ceramic-trade/values-staging.yaml \
                --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
+               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
                --set global.config.corsOrigins="" > /dev/null 2>&1; then
             echo "ERROR: 非 dev 空 CORS_ORIGINS 必须渲染失败（CORS 硬门失效）" >&2
             exit 1
@@ -270,18 +273,21 @@ jobs:
         run: |
           if helm template ceramic helm/ceramic-trade \
                -f helm/ceramic-trade/values-staging.yaml \
+               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
                --set networkPolicy.kubeletPodCIDR="" > /dev/null 2>&1; then
             echo "ERROR: 非 dev 空 kubeletPodCIDR 必须渲染失败（DP1a 硬门失效）" >&2
             exit 1
           fi
           echo "  kubelet 探针网段硬门生效 OK"
 
-      # 回归门（M6：GC43/GC55 必填密钥硬门）：非 dev 空值 / 默认 JWT 值必须渲染失败（secrets.yaml）
+      # 回归门（M6：GC43/GC55 必填密钥硬门）：空值、占位值与非 ≥32B base64 JWT 均须失败
       - name: Hard gate regression（非 dev 必填密钥：JWT / SSR_COOKIE_KEY / CA_MASTER_KEY / PAYMENT_HMAC_KEY）
         run: |
           for override in \
             "global.jwt.secret=" \
             "global.jwt.secret=change-me-in-production" \
+            "global.jwt.secret=CHANGE_ME" \
+            "global.jwt.secret=c2hvcnQ=" \
             "services.gateway.ssrCookieKey=" \
             "services.ca-svc.masterKey=" \
             "services.payment-svc.hmacKey=" \
@@ -290,6 +296,7 @@ jobs:
             if helm template ceramic helm/ceramic-trade \
                  -f helm/ceramic-trade/values-staging.yaml \
                  --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
+               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
                  --set "$override" > /dev/null 2>&1; then
               echo "ERROR: 必填密钥硬门失效 —— --set $override 应渲染失败（secrets.yaml M6）" >&2
               exit 1
@@ -465,6 +472,7 @@ jobs:
           check product_db 3
           check payment_db 1
           check ca_db 5
+          check sourcing_db 3
 
       - name: Run integration tests (services)
         run: |

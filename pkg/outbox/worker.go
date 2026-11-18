@@ -345,8 +345,13 @@ func (w *Worker) poll(ctx context.Context) ([]*OutboxRecord, error) {
 	defer func() {
 		w.metrics.PollDurationSeconds.WithLabelValues(w.serializer.Topic()).Observe(time.Since(start).Seconds())
 	}()
+	// trace_context 经 COALESCE 兜底：无 span 的写入路径（span-less 消费 / 测试直插）
+	// 会落 NULL，而 database/sql 不支持 NULL → *json.RawMessage 直接扫描——扫描失败
+	// 会让整轮 poll 报错、该行永久卡住队列。空对象与 nil 在 InjectTraceHeader 语义等价
+	// （都不产生 trace 头）。
 	query := fmt.Sprintf(
-		`SELECT id, aggregate_id, event_type, payload, delivery_attempts, trace_context,
+		`SELECT id, aggregate_id, event_type, payload, delivery_attempts,
+		        COALESCE(trace_context, '{}') AS trace_context,
 		        created_at, published_at, next_retry_at
 		 FROM %s
 		 WHERE published_at IS NULL

@@ -57,14 +57,17 @@ spec:
               command: ["/bin/sh", "-c"]
               args:
                 - |
-                  set -eu
+                  set -euo pipefail
                   ts="$(date +%Y%m%d-%H%M%S)"
                   out="/backup/{{ $cfg.db }}-${ts}.sql.gz"
+                  tmp="${out}.tmp"
+                  trap 'rm -f "${tmp}"' EXIT
                   echo "mysqldump {{ $cfg.db }} → ${out}"
                   mysqldump --single-transaction --quick --routines --triggers \
                     -h"$MYSQL_HOST" -P"$MYSQL_PORT" -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
-                    "{{ $cfg.db }}" | gzip > "${out}"
-                  # 保留策略：仅删本库自己的旧 dump（retentionDays 天）
+                    "{{ $cfg.db }}" | gzip > "${tmp}"
+                  mv "${tmp}" "${out}"
+                  # 仅成功的完整 dump 参与保留策略；仅删本库自己的旧文件
                   find /backup -name '{{ $cfg.db }}-*.sql.gz' -mtime +{{ $.Values.infra.mysql.backup.retentionDays }} -delete
                   echo "done；当前保留：$(ls -1 /backup/{{ $cfg.db }}-*.sql.gz | wc -l) 份"
               env:

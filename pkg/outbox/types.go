@@ -35,6 +35,22 @@ type OutboxRecord struct {
 // created_at 由 SQL NOW(3) 写入，不回填到 record.CreatedAt。
 // 调用方不应将同一 *OutboxRecord 复用于多次 InsertRecord 调用。
 func InsertRecord(ctx context.Context, tx *sql.Tx, table string, record *OutboxRecord) error {
+	return insertRecord(ctx, tx, table, record, false)
+}
+
+// InsertRecordWithCreatedAt 在事务中重插历史记录，并保留 record.CreatedAt。
+// 仅供死信重放等必须维持原聚合顺序的调用方使用；普通发布应使用 InsertRecord。
+func InsertRecordWithCreatedAt(ctx context.Context, tx *sql.Tx, table string, record *OutboxRecord) error {
+	if record == nil {
+		return fmt.Errorf("outbox: InsertRecordWithCreatedAt: record is nil")
+	}
+	if record.CreatedAt.IsZero() {
+		return fmt.Errorf("outbox: InsertRecordWithCreatedAt: created_at is zero")
+	}
+	return insertRecord(ctx, tx, table, record, true)
+}
+
+func insertRecord(ctx context.Context, tx *sql.Tx, table string, record *OutboxRecord, preserveCreatedAt bool) error {
 	if table == "" {
 		return fmt.Errorf("outbox: InsertRecord: table name is empty")
 	}
@@ -61,15 +77,18 @@ func InsertRecord(ctx context.Context, tx *sql.Tx, table string, record *OutboxR
 		record.TraceContext = TraceContextFromCtx(ctx)
 	}
 
+	createdAtExpr := "NOW(3)"
+	args := []any{record.ID, record.AggregateID, record.EventType, record.Payload, record.TraceContext}
+	if preserveCreatedAt {
+		createdAtExpr = "?"
+		args = append(args, record.CreatedAt.UTC())
+	}
 	query := fmt.Sprintf(
 		`INSERT INTO %s (id, aggregate_id, event_type, payload, delivery_attempts, trace_context, created_at)
-		 VALUES (?, ?, ?, ?, 0, ?, NOW(3))`,
-		table,
+		 VALUES (?, ?, ?, ?, 0, ?, %s)`,
+		table, createdAtExpr,
 	)
-	_, err := tx.ExecContext(ctx, query,
-		record.ID, record.AggregateID, record.EventType, record.Payload, record.TraceContext,
-	)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("outbox: insert record %s: %w", record.ID, err)
 	}
 	return nil
