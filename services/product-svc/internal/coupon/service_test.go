@@ -173,7 +173,7 @@ type fakeCatalog struct {
 	err   error
 }
 
-func (f *fakeCatalog) PriceCouponLines(ctx context.Context, items []SkuQty, regionID int8, qualityStd uint32) ([]PricedCouponLine, error) {
+func (f *fakeCatalog) PriceCouponLines(ctx context.Context, items []SkuQty) ([]PricedCouponLine, error) {
 	if f.err != nil {
 		return nil, f.err
 	}

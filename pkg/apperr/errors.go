@@ -49,9 +49,9 @@ var (
 	// 4xxxx 段中唯一 HTTP 409。
 	ErrPriceMismatch = AppError{Code: 40002, Message: "price mismatch", HTTPStatus: 409}
 	// ErrMoqNotMet 下单逐行 qty ≥ moq 不满足 (40003)。
-	ErrMoqNotMet = AppError{Code: 40003, Message: "moq not met", HTTPStatus: 400}
+	ErrMoqNotMet = AppError{Code: 40003, Message: "minimum order quantity not met", HTTPStatus: 400}
 	// ErrCouponInvalid 券核验不通过 (40004)。
-	ErrCouponInvalid = AppError{Code: 40004, Message: "coupon invalid", HTTPStatus: 400}
+	ErrCouponInvalid = AppError{Code: 40004, Message: "coupon is not available for this order", HTTPStatus: 400}
 	// ErrUnauthorized 用户未认证或认证已过期 (40100)。
 	ErrUnauthorized = AppError{Code: 40100, Message: "unauthorized", HTTPStatus: 401}
 	// ErrForbidden 用户已认证但无权限访问目标资源 (40300)。

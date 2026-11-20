@@ -35,15 +35,14 @@ func safeDSNPrefix(dsn string) string {
 // logError 记录 ERROR 日志。
 //
 // pkg/db 是库：错误路径不得因全局 logger 未就绪而 panic，进而吞掉调用方的原始
-// error / panic。该不变量由 pkg/logger 在根上保证——L() / LFromContext() 在
-// 未初始化 / 已 Reset / 已 cleanup 时回退为进程级 zap.NewNop()（恒非 nil、
-// 不 panic，日志静默丢弃），装配正确性由 main() 的 MustNew* 保证。故此处无需
-// recover：历史上它的唯一理由是「LFromContext 未初始化时 panic」，该 panic 源
-// 已被 Nop 兜底消除，继续保留只是死代码。
+// error / panic。pkg/logger 的 L()/LFromContext() 按 L13 在未初始化 / 已 Reset /
+// 已 cleanup 时 panic，故本函数必须以 recover 收敛日志旁路的 panic；它只兜住日志
+// 写入本身，不影响调用方原始 error / panic 的传播。
 //
 // ctx 只用于经 LFromContext 携带 trace_id（事务回滚失败这类运行期信号必须能与
 // 请求链路对齐）。
 func logError(ctx context.Context, msg string, fields ...zap.Field) {
+	defer func() { _ = recover() }()
 	logger.LFromContext(ctx).Error(msg, fields...)
 }
 

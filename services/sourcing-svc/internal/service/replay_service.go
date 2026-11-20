@@ -57,16 +57,15 @@ func (s *Service) auditReplay(ctx context.Context, operatorID, id, source, event
 }
 
 // replayPublish 发布侧重放：以原 original_id 作为 outbox.id 重新插入，保留死信行（OB9）。
-// 同时恢复 original_created_at，避免重放的前序事件排到仍待投递的后继事件之后。
+// created_at 由 DB 写 NOW(3)：重放是新的入队尝试，按当前队列排序，不恢复原始业务时序（OB3）。
 func (s *Service) replayPublish(ctx context.Context, id string, item *model.DeadLetterItem) (*model.ReplayResult, error) {
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		return outbox.InsertRecordWithCreatedAt(ctx, tx, "outbox", &outbox.OutboxRecord{
+		return outbox.InsertRecord(ctx, tx, "outbox", &outbox.OutboxRecord{
 			ID:           item.EventID, // 复用原 event_id（= 原 outbox 行 id）
 			AggregateID:  item.AggregateID,
 			EventType:    item.EventType,
 			Payload:      item.Payload,
 			TraceContext: item.TraceContext,
-			CreatedAt:    item.CreatedAt,
 		})
 	})
 	if err != nil {

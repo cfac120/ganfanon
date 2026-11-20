@@ -213,19 +213,19 @@ func TestDisplayPrice_InvalidRegionOrQuality(t *testing.T) {
 func TestPriceCouponLines(t *testing.T) {
 	fs := seedStore()
 	s := newTestService(t, fs)
-	lines, err := s.PriceCouponLines(t.Context(), []coupon.SkuQty{{SKUID: "s-1", Qty: 10}}, 1, 1)
+	lines, err := s.PriceCouponLines(t.Context(), []coupon.SkuQty{{SKUID: "s-1", Qty: 10, OriginalPrice: "77.77"}})
 	require.NoError(t, err)
 	require.Len(t, lines, 1)
 	require.Equal(t, "bone-china", lines[0].Category)
 	require.Equal(t, "blue-peony", lines[0].Pattern)
-	require.Equal(t, "10.00", lines[0].OriginalPrice)
+	require.Equal(t, "77.77", lines[0].OriginalPrice, "券核验必须复用下单价格快照，不得按当前目录价重算")
 }
 
 func TestPriceCouponLines_NotOnSale(t *testing.T) {
 	fs := seedStore()
 	fs.product.Status = model.StatusOffShelf
 	s := newTestService(t, fs)
-	_, err := s.PriceCouponLines(t.Context(), []coupon.SkuQty{{SKUID: "s-1", Qty: 10}}, 1, 1)
+	_, err := s.PriceCouponLines(t.Context(), []coupon.SkuQty{{SKUID: "s-1", Qty: 10, OriginalPrice: "10.00"}})
 	require.ErrorIs(t, err, apperr.ErrFailedPrecondition)
 }
 

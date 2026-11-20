@@ -37,6 +37,8 @@ func mustDecide(ok bool) DecisionFunc {
 func assertReplay(t *testing.T, resp *paymentv1.CreatePaymentResponse, rec *model.Transaction, reopenRejected bool) {
 	t.Helper()
 	assert.Equal(t, rec.PaymentNo, resp.PaymentNo)
+	assert.Equal(t, rec.BizNo, resp.BizNo)
+	assert.Equal(t, rec.Seq, resp.Seq)
 	assert.Equal(t, statusEnumOf(rec.Status), resp.Status)
 	assert.Equal(t, reopenRejected, resp.ReopenRejected)
 	assert.True(t, timestamppb.New(rec.ExpireAt).AsTime().Equal(resp.ExpireAt.AsTime()), "expire_at 应为原行取值")
@@ -130,6 +132,8 @@ func TestCreate_FirstSuccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, paymentv1.TransactionStatus_TRANSACTION_STATUS_INIT, resp.Status)
 	assert.False(t, resp.ReopenRejected)
+	assert.Equal(t, "o1-DEPOSIT-1", resp.BizNo)
+	assert.Equal(t, uint32(1), resp.Seq)
 	assert.Len(t, resp.PayToken, 64)
 
 	rec, err := st.FindByBizNo(t.Context(), "o1-DEPOSIT-1")

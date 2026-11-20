@@ -60,6 +60,9 @@ type ClientChainOpt struct {
 	Downstream string
 	// Timeout 单次调用默认超时（一般 3s，支付/签章 5s），必填且 > 0。
 	Timeout time.Duration
+	// MethodTimeouts 按完整 RPC 方法名覆盖 Timeout；nil 表示全方法使用默认值。
+	// 用于同一物理连接上的 payment CreatePayment/ConfirmPay=5s、其余方法=3s。
+	MethodTimeouts map[string]time.Duration
 	// MaxRetries 重试次数（项目口径最多 2）；0 表示该下游不挂重试层。
 	MaxRetries int
 	// Breaker 该下游的独立熔断器实例；nil 表示该下游不启用熔断。
@@ -94,7 +97,7 @@ func NewClientUnaryInterceptors(opt ClientChainOpt) []grpc.UnaryClientIntercepto
 
 	ics := []grpc.UnaryClientInterceptor{
 		CallerServiceClientInterceptor(opt.CallerService),
-		TimeoutInterceptor(opt.Timeout),
+		TimeoutInterceptorWithMethodOverrides(opt.Timeout, opt.MethodTimeouts),
 	}
 	if opt.MaxRetries > 0 {
 		ics = append(ics, RetryInterceptor(opt.Downstream, opt.MaxRetries))

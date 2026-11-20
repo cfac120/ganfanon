@@ -92,6 +92,7 @@ user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整
 | REST 身份 / 角色门禁（`JWTAuth` 自行验签 / `RequireRole` / `CtxUserID` / `CtxUserRole`）、`PagingQuery`、限流 | `pkg/middleware` |
 | 角色词汇（6 角色单一事实源，禁硬编码 `"sales"`） | `pkg/jwtx/roles.go` |
 | 地域词汇（国家 249 / 区域 9 / 语言 13） | `pkg/locale` |
+| 证书验签 `reason` → `reason_code` / 文案（user-svc 与 order-svc 共用） | `pkg/certreason` |
 | 探针（REST `HealthHandler` / `ReadyHandler`；gRPC `RegisterGRPCHealth`） | `pkg/health` |
 | 链路追踪（`Init(ctx, serviceName, endpoint)`，**失败降级 noop、不阻断启动**） | `pkg/otelx` |
 | 事件投递（Outbox worker / 信封）、错误映射（E1–E13）、DB / Redis / gRPC 基建 | `pkg/outbox`、`pkg/apperr`、`pkg/db`、`pkg/grpcx` |

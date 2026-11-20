@@ -191,7 +191,10 @@ func TestValidateCouponAdapter_InvalidReason(t *testing.T) {
 
 	resp, err := srv.ValidateCoupon(t.Context(), &productv1.ValidateCouponRequest{
 		CouponId: "i-1", CustomerId: "c-1", RegionId: 1,
-		Items: []*productv1.CouponValidateItem{{SkuId: "s-1", Qty: 1}},
+		Items: []*productv1.CouponValidateItem{{
+			SkuId: "s-1", Qty: 1,
+			OriginalPrice: &commonv1.Money{CurrencyCode: "USD", Amount: "25.00"},
+		}},
 	})
 	require.NoError(t, err)
 	require.False(t, resp.Valid)

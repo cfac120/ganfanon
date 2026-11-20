@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/certreason"
 	"github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/client"
@@ -325,41 +325,8 @@ type VerifyResponse struct {
 	Message    string `json:"message,omitempty"`
 }
 
-// mapReasonCode ca-svc VerifySignatureResponse.reason 自由文本 → reason_code 的
-// 最佳努力 substring 映射（U21 ② 唯一登记处；未命中一律 other 兜底，不得因未命中
-// 而失败或拒绝响应）。CA3 明令调用方不得按文案分支——本表仅做展示映射。
-func mapReasonCode(reason string) string {
-	r := strings.ToLower(reason)
-	switch {
-	case strings.Contains(r, "certificate revoked"):
-		return "certificate_revoked"
-	case strings.Contains(r, "certificate expired"):
-		return "cert_expired"
-	case strings.Contains(r, "certificate not yet valid"):
-		return "cert_not_yet_valid"
-	case strings.Contains(r, "signature verification failed"):
-		return "signature_verification_failed"
-	default:
-		return "other"
-	}
-}
-
-// reasonCodeMessage reason_code 同源的稳定英文文案（E10：契约文案一律英文；
-// 前端仅据 HTTP 503 与 valid=false 分支（AD69），reason_code/message 仅供展示）。
-func reasonCodeMessage(code string) string {
-	switch code {
-	case "certificate_revoked":
-		return "certificate has been revoked"
-	case "cert_expired":
-		return "certificate has expired"
-	case "cert_not_yet_valid":
-		return "certificate is not yet valid"
-	case "signature_verification_failed":
-		return "signature verification failed"
-	default:
-		return "verification failed"
-	}
-}
+// reason_code 映射与稳定文案统一由 pkg/certreason 提供（U21 ② / CT3 单一实现）：
+// user-svc 与 order-svc 不得各建一份，本服务只做调用。
 
 // DebugVerify 调试验签（U21 ②，管理员）：document_hash 已由 handler 侧 hex 解码为
 // 32 字节、verify_at 已解析为 Timestamp（§9.1 L978 入参解码与透传义务）；本层
@@ -383,9 +350,9 @@ func (s *CertAdminService) DebugVerify(ctx context.Context, certID string, docHa
 
 	resp := &VerifyResponse{Valid: valid}
 	if !valid {
-		code := mapReasonCode(reason)
+		code := certreason.Map(reason)
 		resp.ReasonCode = code
-		resp.Message = reasonCodeMessage(code)
+		resp.Message = certreason.Message(code)
 	}
 	return resp, nil
 }

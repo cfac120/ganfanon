@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"sync"
+
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/IBM/sarama"
 	"github.com/cfac120/ganfanon/pkg/testutil"
@@ -16,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
-	"sync"
 )
 
 // =============================================================================
@@ -227,6 +228,43 @@ func TestWorker_HandlePublishError_Metric(t *testing.T) {
 // TestWorker_HandlePublishError_DLQMoveFailureFallback 覆盖死信移入失败的回退
 // 分支：DeadLetterErrorsTotal 递增 + 回退 UPDATE 带 published_at IS NULL 守卫
 // 且落盘 delivery_attempts（不得复活已被其他实例发布/认领的行）。
+// TestWorker_ProcessBatch_ExhaustedRetriesDLQOnly 锁「已达上限但上次死信移入失败」的记录
+// 下一轮只重试移入死信，不再投递 Kafka。producer 置 nil：若误走 publishToKafka 会直接 panic。
+func TestWorker_ProcessBatch_ExhaustedRetriesDLQOnly(t *testing.T) {
+	initTestLogger(t)
+	sqlDB, mock := newMockDB(t)
+	w := newTestWorker(t, sqlDB)
+
+	mock.ExpectExec(`(?s)UPDATE outbox AS target LEFT JOIN outbox AS predecessor .*`).
+		WithArgs(sqlmock.AnyArg(), "evt-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO outbox_dead_letter").
+		WithArgs(
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+		).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("DELETE FROM outbox WHERE id").WithArgs("evt-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	record := &OutboxRecord{
+		ID:               "evt-1",
+		AggregateID:      "agg-1",
+		EventType:        "OrderConfirmed",
+		Payload:          json.RawMessage(`{"k":"v"}`),
+		DeliveryAttempts: 10,
+		TraceContext:     json.RawMessage(`{}`),
+		CreatedAt:        time.Now(),
+	}
+	w.processBatch(context.Background(), []*OutboxRecord{record})
+
+	assert.Equal(t, float64(1), promtestutil.ToFloat64(
+		w.metrics.DeadLetterTotal.WithLabelValues("order-events", "OrderConfirmed")))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestWorker_HandlePublishError_DLQMoveFailureFallback(t *testing.T) {
 	initTestLogger(t)
 	sqlDB, mock := newMockDB(t)
@@ -305,6 +343,28 @@ func TestMoveToDeadLetter_InsertsAndDeletes(t *testing.T) {
 	expectDLQInsertAndDelete(mock)
 
 	err := w.moveToDeadLetter(context.Background(), dlqRecord(), errors.New("kafka timeout"))
+	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMoveToDeadLetter_UpsertsRepeatedCycle(t *testing.T) {
+	initTestLogger(t)
+	sqlDB, mock := newMockDB(t)
+	w := newTestWorker(t, sqlDB)
+
+	mock.ExpectBegin()
+	mock.ExpectExec("ON DUPLICATE KEY UPDATE").
+		WithArgs(
+			sqlmock.AnyArg(), "evt-1", "agg-1", "OrderConfirmed",
+			json.RawMessage(`{"k":"v"}`), 10, json.RawMessage(`{}`),
+			"replay failed", sqlmock.AnyArg(),
+		).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("DELETE FROM outbox WHERE id").WithArgs("evt-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	err := w.moveToDeadLetter(context.Background(), dlqRecord(), errors.New("replay failed"))
 	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

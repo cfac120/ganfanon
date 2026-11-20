@@ -8,10 +8,11 @@ import (
 // 本文件承载 §9.2 优惠券域请求 / 响应 DTO（字段名即 JSON 键，金额一律十进制字符串，
 // 日期 ISO 8601 UTC——E5 / GC26 / FE1）。类型定义属组件④ 清单、组件③ 入站端口引用。
 
-// SkuQty 是核验入参的 SKU 行（PR16）。
+// SkuQty 是核验入参的 SKU 行（PR16）；OriginalPrice 为 order-svc 经 GetProductPrice 取得的复核快照。
 type SkuQty struct {
-	SKUID string
-	Qty   uint32
+	SKUID         string
+	Qty           uint32
+	OriginalPrice string
 }
 
 // PricedCouponLine 是命中行计价结果（PR16 / PR20）。
@@ -26,11 +27,10 @@ type PricedCouponLine struct {
 
 // ValidateReq 是 ValidateCoupon 入参（PR16 契约）。
 type ValidateReq struct {
-	CouponID        string
-	CustomerID      string
-	RegionID        int8
-	QualityStandard *uint32 // nil = SGS(1)，显式 0 = NONE
-	Items           []SkuQty
+	CouponID   string
+	CustomerID string
+	RegionID   int8
+	Items      []SkuQty
 }
 
 // ValidateResp 是 ValidateCoupon 出参（PR16 排他清单）。

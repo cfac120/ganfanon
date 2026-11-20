@@ -13,9 +13,9 @@ import (
 type svcConfig struct {
 	// ServiceName 服务标识（SERVICE_NAME），供 tracer 与 REST server 共用。
 	ServiceName string
-	// KafkaTopicCoupon 出站 topic（GC19 / GC43：KAFKA_TOPIC_COUPON 注入，默认 coupon-events）。
+	// KafkaTopicCoupon 出站 topic（GC19 / GC43：KAFKA_TOPIC_COUPON 注入，禁止字面量默认）。
 	KafkaTopicCoupon string
-	// KafkaTopicOrder 入站 topic（KAFKA_TOPIC_ORDER 注入，默认 order-events）。
+	// KafkaTopicOrder 入站 topic（KAFKA_TOPIC_ORDER 注入，禁止字面量默认）。
 	KafkaTopicOrder string
 	// UserSvcAddr user-svc gRPC 地址（GC43 附表规范名 USER_SVC_GRPC_ADDR，禁别名）。
 	UserSvcAddr string
@@ -29,7 +29,7 @@ type svcConfig struct {
 
 // loadSvcConfig 读取服务专项 env（照 user-svc cmd/config.go 模式）：
 // 必需键经 config.RequiredKeys("product-svc") 中央目录 + config.Validate fail-fast（C8）；
-// 默认值先 SetDefault 再 BindEnv（.env 与显式 env 覆盖默认；显式空串按未设置回退默认）。
+// topic 必须由 KAFKA_TOPIC_* 注入非空值，不设代码默认（GC19）。
 func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	_ = base // S3 派生与公共键由 BaseConfig 承载（NewMediaClient / main 消费）；本函数只收服务专项
 	requiredKeys, err := config.RequiredKeys("product-svc")
@@ -40,8 +40,6 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 		return svcConfig{}, fmt.Errorf("product-svc: 必需配置校验失败: %w", err)
 	}
 
-	viper.SetDefault("kafka.topic_coupon", "coupon-events")
-	viper.SetDefault("kafka.topic_order", "order-events")
 	viper.SetDefault("default.region_id", 1)
 	viper.SetDefault("http.port", "8082")
 	viper.SetDefault("shutdown.grace", "25s")

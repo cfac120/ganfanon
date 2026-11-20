@@ -202,9 +202,9 @@ func TestPublishDeadLetterReplay(t *testing.T) {
 	require.Equal(t, "sourcing.published", headerOf(msgs[0], "event_type"), "Kafka header 为 dot.case（EventTypeMap 映射）")
 }
 
-// TestPublishDeadLetterReplayPreservesOrder — 前序死信重放必须恢复原 created_at，
-// 不得排到仍待投递的同聚合后继事件之后。
-func TestPublishDeadLetterReplayPreservesOrder(t *testing.T) {
+// TestPublishDeadLetterReplayUsesCurrentQueueOrder — 死信重放是新的入队尝试：
+// 保留原 event_id，但使用新的 created_at；既有待投递后继不得被重放行重新堵在队尾。
+func TestPublishDeadLetterReplayUsesCurrentQueueOrder(t *testing.T) {
 	SkipIfShort(t)
 	database := DB(t)
 	app := newTestApp(t, database)
@@ -231,7 +231,7 @@ func TestPublishDeadLetterReplayPreservesOrder(t *testing.T) {
 	var replayedCreated time.Time
 	require.NoError(t, database.QueryRowContext(context.Background(),
 		`SELECT created_at FROM outbox WHERE id = ?`, eventA).Scan(&replayedCreated))
-	require.Equal(t, originalCreated, replayedCreated)
+	require.Greater(t, replayedCreated, laterCreated, "重放须以当前时间入队，不得恢复原始业务时序")
 
 	sourcingTopic := uniqueTopic("sourcing-events")
 	worker := newShortWorker(t, database, kafkaAddr, sourcingTopic)
@@ -242,8 +242,8 @@ func TestPublishDeadLetterReplayPreservesOrder(t *testing.T) {
 	defer func() { _ = closeFn() }()
 	msgs := read(context.Background(), 15*time.Second)
 	require.Len(t, msgs, 2)
-	require.Equal(t, eventA, eventIDOf(t, msgs[0]), "重放前序必须先投递")
-	require.Equal(t, eventB, eventIDOf(t, msgs[1]), "原待投递后继不得越过前序")
+	require.Equal(t, eventB, eventIDOf(t, msgs[0]), "既有待投递后继先于重放行投递")
+	require.Equal(t, eventA, eventIDOf(t, msgs[1]), "重放行保留原 event_id 并按新时间随后投递")
 }
 
 // TestOutboxOrdering — OB4/DoD3：同聚合多条事件按 (created_at,id) 到达；

@@ -268,7 +268,7 @@ func TestStore_ListDeadLettersUnion(t *testing.T) {
 
 	dlCols := []string{"id", "source", "event_id", "event_type", "topic", "consumer_group", "payload", "error_message", "delivery_attempts", "trace_context", "created_at", "moved_at"}
 	ts := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
-	mock.ExpectQuery(anchored(`SELECT id, 'publish' AS source, original_id AS event_id, event_type, '' AS topic, '' AS consumer_group, payload, COALESCE(error_message, '') AS error_message, delivery_attempts, trace_context, original_created_at AS created_at, moved_at FROM outbox_dead_letter UNION ALL SELECT id, 'consume' AS source, event_id, event_type, topic, consumer_group, payload, COALESCE(error_message, '') AS error_message, retry_count AS delivery_attempts, trace_context, created_at, NULL AS moved_at FROM consumer_dead_letter ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?`)).
+	mock.ExpectQuery(anchored(`SELECT id, 'publish' AS source, original_id AS event_id, event_type, '' AS topic, '' AS consumer_group, payload, COALESCE(error_message, '') AS error_message, delivery_attempts, trace_context, original_created_at AS created_at, moved_at FROM outbox_dead_letter UNION ALL SELECT id, 'consume' AS source, event_id, event_type, topic, consumer_group, payload, COALESCE(error_message, '') AS error_message, retry_count AS delivery_attempts, trace_context, created_at, NULL AS moved_at FROM consumer_dead_letter ORDER BY created_at DESC, source ASC, id ASC LIMIT ? OFFSET ?`)).
 		WithArgs(20, 0).
 		WillReturnRows(sqlmock.NewRows(dlCols).
 			AddRow("d1", "publish", "evt1", "SourcingPublished", "", "", []byte(`{}`), "kafka timeout", 10, nil, ts, ts).

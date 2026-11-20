@@ -260,7 +260,7 @@ networkPolicy:
   # Ingress 控制器，供其访问 gateway/notify-svc）
   ingress:
     gateway: ["ingress-all"]
-    user-svc: ["gateway", "notify-svc", "order-svc", "product-svc"]   # DP1a：:8081 额外放行 notify-svc（N5/N21）+ order-svc（CR2①/OR15）+ product-svc（PR15/PR14③）
+    user-svc: ["gateway", "notify-svc", "order-svc", "product-svc"]   # DP1a：:8081 额外放行 notify-svc（N5/N21）+ order-svc（CR2①/OR15/OR11）+ product-svc（PR15/PR14③）
     product-svc: ["gateway", "order-svc"]
     order-svc: ["gateway"]
     sourcing-svc: ["gateway"]

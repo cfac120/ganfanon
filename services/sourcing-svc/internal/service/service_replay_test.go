@@ -27,8 +27,8 @@ func TestReplayDeadLetter_Publish(t *testing.T) {
 		ms := &mockStore{pubDead: item}
 		svc, mock, _ := newTestService(t, ms, &fakeClaimer{}, testNow)
 
-		mock.ExpectExec("INSERT INTO outbox").
-			WithArgs("evt-1", "s1", "SourcingPublished", sqlmock.AnyArg(), sqlmock.AnyArg(), testNow).
+		mock.ExpectExec(`(?s)INSERT INTO outbox .*NOW\(3\)`).
+			WithArgs("evt-1", "s1", "SourcingPublished", sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
 		got, err := svc.ReplayDeadLetter(t.Context(), "sa1", "dl-1")

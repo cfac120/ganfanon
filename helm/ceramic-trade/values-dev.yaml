@@ -11,6 +11,9 @@ global:
   rustfs:
     accessKey: ceramic-dev-s3
     secretKey: ceramic-dev-s3-secret
+    # 浏览器直传 / 下载入口：必须与 ingress.s3Host 一致且由宿主可解析；
+    # 留空会派生集群内 DNS，浏览器无法访问预签名 URL（GC47 / DP1b）。
+    publicEndpoint: "http://s3.ceramic-trade-dev.local"
 
 # 开发环境在集群内运行基础设施
 infra:
@@ -46,6 +49,7 @@ infra:
 ingress:
   enabled: true
   host: ceramic-trade-dev.local
+  s3Host: s3.ceramic-trade-dev.local   # 与 global.rustfs.publicEndpoint 同源（GC47 / DP1b）
 
 # 开发环境启用首个 senior_admin 引导（U18 / DP3）；生产环境凭证带外交付，
 # 不经 values 落盘（values-prod 保持 enabled: false，由外部 Secret Manager 注入）。

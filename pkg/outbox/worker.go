@@ -267,6 +267,13 @@ func (w *Worker) processBatch(ctx context.Context, records []*OutboxRecord) {
 		if !claimed {
 			continue
 		}
+		// 已达到投递上限但上次死信移入失败：本轮只重试移入死信，禁止再次投递 Kafka。
+		// 否则 DLQFallbackDelay 到期后会把本应进入 outbox_dead_letter 的事件重新发出，
+		// 绕过 EV7 / OR20 的死信可见性与人工重放口径。
+		if record.DeliveryAttempts >= w.cfg.maxAttempts {
+			w.moveToDeadLetterOrPersist(ctx, record, errDeadLetterMovePending)
+			continue
+		}
 		if err := w.publishToKafka(record); err != nil {
 			_ = withOpDone(func(c context.Context) error {
 				w.handlePublishError(c, record, err)
@@ -474,6 +481,37 @@ func (w *Worker) markPublished(ctx context.Context, id, eventType string) error 
 	return nil
 }
 
+var errDeadLetterMovePending = errors.New("outbox: delivery attempts exhausted; dead-letter move pending")
+
+// moveToDeadLetterOrPersist 尝试把已耗尽记录移入死信；移入失败时持久化 attempts 与
+// DLQFallbackDelay，供下一轮只重试移入，不再重新投递 Kafka（OB10）。
+func (w *Worker) moveToDeadLetterOrPersist(ctx context.Context, record *OutboxRecord, cause error) {
+	dlqErr := w.moveToDeadLetter(ctx, *record, cause)
+	if dlqErr == nil {
+		return
+	}
+	topic := w.serializer.Topic()
+	w.metrics.DeadLetterErrorsTotal.WithLabelValues(topic, w.resolveEventType(record.EventType)).Inc()
+	logger.LFromContext(ctx).Error("outbox move to dead letter failed",
+		zap.String("id", record.ID),
+		zap.String("event_type", record.EventType),
+		zap.Int("attempts", record.DeliveryAttempts),
+		zap.Error(dlqErr),
+	)
+	// 关停窗口内 ctx 已取消时仍须落盘计数与认领保护：用 WithoutCancel + 独立守卫
+	// （AND published_at IS NULL，不得复活已被其他实例发布/认领的行）。
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.pollInterval)
+	defer persistCancel()
+	persistQuery := fmt.Sprintf(
+		`UPDATE %s SET delivery_attempts = ?, next_retry_at = DATE_ADD(NOW(3), INTERVAL ? MICROSECOND) WHERE id = ? AND published_at IS NULL`,
+		w.cfg.tableName,
+	)
+	if _, dbErr := w.db.ExecContext(persistCtx, persistQuery, record.DeliveryAttempts, persistDelayMicroseconds(w.cfg.dlqFallbackDelay), record.ID); dbErr != nil {
+		logger.LFromContext(persistCtx).Warn("outbox persist attempts after dlq failure failed",
+			zap.String("id", record.ID), zap.Error(dbErr))
+	}
+}
+
 // handlePublishError 处理投递失败：计算下次重试或移入死信。
 func (w *Worker) handlePublishError(ctx context.Context, record *OutboxRecord, err error) {
 	w.metrics.PublishErrorsTotal.WithLabelValues(
@@ -493,29 +531,7 @@ func (w *Worker) handlePublishError(ctx context.Context, record *OutboxRecord, e
 	)
 	record.DeliveryAttempts++
 	if record.DeliveryAttempts >= w.cfg.maxAttempts {
-		if dlqErr := w.moveToDeadLetter(ctx, *record, err); dlqErr != nil {
-			topic := w.serializer.Topic()
-			w.metrics.DeadLetterErrorsTotal.WithLabelValues(topic, w.resolveEventType(record.EventType)).Inc()
-			logger.LFromContext(ctx).Error("outbox move to dead letter failed",
-				zap.String("id", record.ID),
-				zap.String("event_type", record.EventType),
-				zap.Int("attempts", record.DeliveryAttempts),
-				zap.Error(dlqErr),
-			)
-			// 持久化 delivery_attempts 防止下次 poll 继续尝试投递，延迟 dlqFallbackDelay 后重试 DLQ 移入。
-			// 关停窗口内 ctx 已取消时仍须落盘计数与认领保护：用 WithoutCancel + 独立守卫
-			// （AND published_at IS NULL，不得复活已被其他实例发布/认领的行）。
-			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.pollInterval)
-			persistQuery := fmt.Sprintf(
-				`UPDATE %s SET delivery_attempts = ?, next_retry_at = DATE_ADD(NOW(3), INTERVAL ? MICROSECOND) WHERE id = ? AND published_at IS NULL`,
-				w.cfg.tableName,
-			)
-			if _, dbErr := w.db.ExecContext(persistCtx, persistQuery, record.DeliveryAttempts, persistDelayMicroseconds(w.cfg.dlqFallbackDelay), record.ID); dbErr != nil {
-				logger.LFromContext(persistCtx).Warn("outbox persist attempts after dlq failure failed",
-					zap.String("id", record.ID), zap.Error(dbErr))
-			}
-			persistCancel()
-		}
+		w.moveToDeadLetterOrPersist(ctx, record, err)
 		return
 	}
 
@@ -546,7 +562,13 @@ func (w *Worker) moveToDeadLetter(ctx context.Context, record OutboxRecord, last
 		insertQuery := fmt.Sprintf(
 			`INSERT INTO %s (id, original_id, aggregate_id, event_type, payload,
 				delivery_attempts, trace_context, error_message, original_created_at, moved_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))`,
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
+			ON DUPLICATE KEY UPDATE
+				delivery_attempts = VALUES(delivery_attempts),
+				trace_context = VALUES(trace_context),
+				error_message = VALUES(error_message),
+				original_created_at = VALUES(original_created_at),
+				moved_at = NOW(3)`,
 			w.cfg.deadLetterTableName,
 		)
 		_, err := tx.ExecContext(ctx, insertQuery, id,
@@ -554,12 +576,10 @@ func (w *Worker) moveToDeadLetter(ctx context.Context, record OutboxRecord, last
 			record.TraceContext, errMsg, record.CreatedAt,
 		)
 		if err != nil {
-			if !isDuplicateKeyError(err) {
-				return err
-			}
-			// original_id 重复：上次 moveToDeadLetter 事务在 INSERT 成功后 DELETE 失败回滚，
-			// DLQ 条目已存在但 outbox 行未删除。继续执行 DELETE 完成幂等清理。
+			return err
 		}
+		// original_id 已存在时保留死信行 id，仅刷新本轮失败、创建与移入时刻；
+		// 既覆盖首次移入后 DELETE 失败的重试，也覆盖人工重放后的再次耗尽。
 
 		deleteQuery := fmt.Sprintf(`DELETE FROM %s WHERE id = ?`, w.cfg.tableName)
 		_, err = tx.ExecContext(ctx, deleteQuery, record.ID)

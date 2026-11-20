@@ -40,14 +40,16 @@ func (f *fakeProductSvc) GetProductStats(ctx context.Context, start, end *time.T
 
 // fakeCouponSvc 是 CouponService 入站端口的假实现。
 type fakeCouponSvc struct {
-	validate *coupon.ValidateResp
-	redeem   *coupon.RedeemResp
-	rollback *coupon.RollbackResp
-	query    *coupon.QueryResp
-	err      error
+	validate   *coupon.ValidateResp
+	validateIn *coupon.ValidateReq
+	redeem     *coupon.RedeemResp
+	rollback   *coupon.RollbackResp
+	query      *coupon.QueryResp
+	err        error
 }
 
 func (f *fakeCouponSvc) ValidateCoupon(ctx context.Context, in coupon.ValidateReq) (*coupon.ValidateResp, error) {
+	f.validateIn = &in
 	return f.validate, f.err
 }
 func (f *fakeCouponSvc) RedeemCoupon(ctx context.Context, in coupon.RedeemReq) (*coupon.RedeemResp, error) {
@@ -98,10 +100,14 @@ func TestValidateCouponAdapter(t *testing.T) {
 
 	resp, err := srv.ValidateCoupon(t.Context(), &productv1.ValidateCouponRequest{
 		CouponId: "i-1", CustomerId: "c-1", RegionId: 1,
-		Items: []*productv1.CouponValidateItem{{SkuId: "s-1", Qty: 10}},
+		Items: []*productv1.CouponValidateItem{{
+			SkuId: "s-1", Qty: 10,
+			OriginalPrice: &commonv1.Money{CurrencyCode: "USD", Amount: "25.00"},
+		}},
 	})
 	require.NoError(t, err)
 	require.True(t, resp.Valid)
+	require.Equal(t, "25.00", fake.validateIn.Items[0].OriginalPrice, "下单复核价须逐行透传给券核验")
 	require.Equal(t, productv1.CouponInvalidReason_COUPON_INVALID_REASON_UNSPECIFIED, resp.InvalidReason)
 	require.Equal(t, "1.25", resp.CouponAmount.Amount)
 	require.Equal(t, "USD", resp.CouponAmount.CurrencyCode)

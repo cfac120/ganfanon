@@ -129,13 +129,17 @@ func TestListProducts_BatchesDependentReads(t *testing.T) {
 func TestPriceCouponLines_BatchesDependentReads(t *testing.T) {
 	fs := countingProductFixture()
 	s := newCountingProductService(t, fs)
-	items := []coupon.SkuQty{{SKUID: "s-1", Qty: 1}, {SKUID: "s-2", Qty: 2}, {SKUID: "s-3", Qty: 3}}
-	lines, err := s.PriceCouponLines(t.Context(), items, 1, 1)
+	items := []coupon.SkuQty{
+		{SKUID: "s-1", Qty: 1, OriginalPrice: "10.00"},
+		{SKUID: "s-2", Qty: 2, OriginalPrice: "5.00"},
+		{SKUID: "s-3", Qty: 3, OriginalPrice: "8.00"},
+	}
+	lines, err := s.PriceCouponLines(t.Context(), items)
 	require.NoError(t, err)
 	require.Len(t, lines, 3)
 	require.Equal(t, 1, fs.calls["get_sku"]+fs.calls["batch_get_sku"])
 	require.Equal(t, 1, fs.calls["get_product"]+fs.calls["batch_get_product"])
 	require.Equal(t, 1, fs.calls["categories"])
-	require.Equal(t, 1, fs.calls["regions"])
-	require.Equal(t, 1, fs.calls["qualities"])
+	require.Zero(t, fs.calls["regions"], "价格快照入参不再需要读取区域系数")
+	require.Zero(t, fs.calls["qualities"], "价格快照入参不再需要读取质量系数")
 }

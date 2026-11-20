@@ -24,6 +24,12 @@ func TestAppError_Error(t *testing.T) {
 	assert.Equal(t, "[40001] invalid param", apperr.ErrInvalidParam.Error())
 }
 
+// TestOrderContractMessages 锁 E10 两条订单下单项的对外契约文案。
+func TestOrderContractMessages(t *testing.T) {
+	assert.Equal(t, "minimum order quantity not met", apperr.ErrMoqNotMet.Message)
+	assert.Equal(t, "coupon is not available for this order", apperr.ErrCouponInvalid.Message)
+}
+
 func TestAppError_WithMessage(t *testing.T) {
 	e1 := apperr.ErrInvalidParam
 	e2 := e1.WithMessage("email bad")

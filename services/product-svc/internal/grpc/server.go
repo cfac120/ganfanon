@@ -231,14 +231,13 @@ func newCouponServiceServer(svc CouponService) *couponServiceServer {
 func (s *couponServiceServer) ValidateCoupon(ctx context.Context, in *productv1.ValidateCouponRequest) (*productv1.ValidateCouponResponse, error) {
 	items := make([]coupon.SkuQty, 0, len(in.Items))
 	for _, it := range in.Items {
-		items = append(items, coupon.SkuQty{SKUID: it.SkuId, Qty: it.Qty})
+		items = append(items, coupon.SkuQty{SKUID: it.SkuId, Qty: it.Qty, OriginalPrice: it.OriginalPrice.GetAmount()})
 	}
 	resp, err := s.svc.ValidateCoupon(ctx, coupon.ValidateReq{
-		CouponID:        in.CouponId,
-		CustomerID:      in.CustomerId,
-		RegionID:        int8(in.RegionId),
-		QualityStandard: in.QualityStandard,
-		Items:           items,
+		CouponID:   in.CouponId,
+		CustomerID: in.CustomerId,
+		RegionID:   int8(in.RegionId),
+		Items:      items,
 	})
 	if err != nil {
 		return nil, mapServiceError(err)

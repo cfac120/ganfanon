@@ -216,16 +216,19 @@ enum RollbackResult {
 }
 
 // CouponValidateItem — 核验入参行（行粒度 = SKU，PR9 / O1）
-// 品类与花色由 product-svc 按 sku_id 经 skus → products 本地反查，调用方不传（PR16）
+// 品类与花色由 product-svc 按 sku_id 经 skus → products 本地反查，调用方不传（PR16）。
+// original_price 是 order-svc 刚经 GetProductPrice 取得的逐行复核价；本方法只据此计算券额，
+// 不再按另一时刻的目录价重算，避免 original_price 与 coupon_amount 来自不同价格快照。
 message CouponValidateItem {
   string sku_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];
   uint32 qty = 2 [(buf.validate.field).uint32.gte = 1];
+  common.v1.Money original_price = 3 [(buf.validate.field).required = true];
 }
 
 // ValidateCouponRequest — 核验优惠券（只读，可重试 2 次）
-// 入参契约 = PR16 `{coupon_id, customer_id, region_id, quality_standard?, items[]}`；
+// 入参契约 = PR16 `{coupon_id, customer_id, region_id, items[]}`；original_price 已包含区域与质量系数。
 // 无「最低消费」概念（券为单价折扣，门槛由适用品类与最小订单数量表达，PR12 / PR16）——
-// 券金额按 quality_standard 对应 original_price 逐行以 ROUND(original_price × discount_rate, 2) × qty 累计（PR20），不传订单总额
+// 券金额按 items[].original_price 逐行以 ROUND(original_price × discount_rate, 2) × qty 累计（PR20），不传订单总额
 message ValidateCouponRequest {
   string coupon_id = 1 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 券实例 ID（coupon_instances.id VARCHAR(36)，PR1；= CR2 请求体 coupon_id）
   string customer_id = 2 [(buf.validate.field).string = {min_len: 1, max_len: 36}];  // 下单客户（校验 customer_scope，PR12 / PR16）
@@ -233,9 +236,9 @@ message ValidateCouponRequest {
   // 本单行（最小订单数量与逐行抵扣的计算基数）。max_items 100 = PR16 / CR2 的整单统一上限；
   // 调用方须在下单前置校验中拒绝超限行并提示客户拆成多个订单，不得拆分本方法后合并核验结果。
   repeated CouponValidateItem items = 4 [(buf.validate.field).repeated = {min_items: 1, max_items: 100}];
-  // presence 语义同 GetProductPriceRequest：未设置（nil）= SGS(1)；显式 0 = NONE（系数 0.95）。
-  // order-svc 必须透传 CR2 的订单级质量等级，供 PR20 计算含质量系数的 original_price。
-  optional uint32 quality_standard = 5 [(buf.validate.field).uint32.lte = 5];
+  // 原 quality_standard 已退役：质量系数已包含在 items[].original_price 的 GetProductPrice 快照中。
+  reserved 5;
+  reserved "quality_standard";
 }
 
 // ValidateCouponResponse — 核验响应（出参契约 = PR16）

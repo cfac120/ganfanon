@@ -182,7 +182,7 @@ func TestListDeadLetters_Page(t *testing.T) {
 	s, _, mock := newTestStore(t)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM consumer_dead_letter")).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, event_id, event_type, topic, consumer_group, payload, error_message, trace_context, retry_count, created_at FROM consumer_dead_letter ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, event_id, event_type, topic, consumer_group, payload, error_message, trace_context, retry_count, created_at FROM consumer_dead_letter ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?")).
 		WithArgs(20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 

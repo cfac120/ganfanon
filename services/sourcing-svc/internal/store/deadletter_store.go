@@ -11,7 +11,7 @@ import (
 
 // ListDeadLetters 双死信 UNION ALL 归一后统一分页（OR20 ④：不得分别取两页再在 service 拼接；
 // total 为两表合计）。发布侧 topic / consumer_group 以空串占位（topic 由 service 以注入的
-// SourcingTopic 回填）、消费侧 moved_at 为 NULL；created_at DESC, id ASC 稳定排序。
+// SourcingTopic 回填）、消费侧 moved_at 为 NULL；归一 created_at DESC, source ASC, id ASC 稳定排序。
 func (s *mysqlStore) ListDeadLetters(ctx context.Context, page, pageSize int) ([]model.DeadLetterItem, int64, error) {
 	limit, offset, err := db.Paginate(page, pageSize)
 	if err != nil {
@@ -22,7 +22,7 @@ func (s *mysqlStore) ListDeadLetters(ctx context.Context, page, pageSize int) ([
 		`FROM outbox_dead_letter UNION ALL ` +
 		`SELECT id, 'consume' AS source, event_id, event_type, topic, consumer_group, payload, ` +
 		`COALESCE(error_message, '') AS error_message, retry_count AS delivery_attempts, trace_context, created_at, NULL AS moved_at ` +
-		`FROM consumer_dead_letter ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?`
+		`FROM consumer_dead_letter ORDER BY created_at DESC, source ASC, id ASC LIMIT ? OFFSET ?`
 	rows, err := s.db.QueryContext(ctx, unionQuery, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list dead letters: %w", err)

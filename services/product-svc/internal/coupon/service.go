@@ -38,9 +38,9 @@ type UserReader interface {
 	ListUsersByIDs(ctx context.Context, ids []string) ([]*userv1.UserContact, error)
 }
 
-// CatalogPricer 是产品目录计价端口（product.Service 实现：逐行反查 + 展示价）。
+// CatalogPricer 是产品目录反查端口（product.Service 实现：SKU/SPU 校验 + 品类花色快照）。
 type CatalogPricer interface {
-	PriceCouponLines(ctx context.Context, items []SkuQty, regionID int8, qualityStd uint32) ([]PricedCouponLine, error)
+	PriceCouponLines(ctx context.Context, items []SkuQty) ([]PricedCouponLine, error)
 }
 
 // EventPublisher 是事件发布端口（组件⑤ 直发实现）。
@@ -632,13 +632,9 @@ func (s *Service) publishIssuedWhile(ctx context.Context, notifs []IssuedNotific
 // --- 核验（PR16，只读） ---
 
 // ValidateCoupon 核验券：PR16 短路顺序 客户 → status → 区域 → 有效期 → 品类 → 花色 → 最小数量；
-// 命中行按 CatalogPricer 计价，coupon_amount = Σ ROUND(original_price×rate,2)×qty。
+// 命中行复用 items[].original_price 下单复核快照，coupon_amount = Σ ROUND(original_price×rate,2)×qty。
 func (s *Service) ValidateCoupon(ctx context.Context, in ValidateReq) (*ValidateResp, error) {
 	now := s.nowTime()
-	qualityStd := service.QualitySGS
-	if in.QualityStandard != nil {
-		qualityStd = *in.QualityStandard
-	}
 
 	inst, err := s.store.GetInstance(ctx, in.CouponID)
 	if err != nil {
@@ -679,7 +675,7 @@ func (s *Service) ValidateCoupon(ctx context.Context, in ValidateReq) (*Validate
 		return s.validateInvalid(ctx, in, "EXPIRED", inst.DiscountRate), nil
 	}
 
-	lines, err := s.catalog.PriceCouponLines(ctx, in.Items, in.RegionID, qualityStd)
+	lines, err := s.catalog.PriceCouponLines(ctx, in.Items)
 	if err != nil {
 		return nil, err
 	}

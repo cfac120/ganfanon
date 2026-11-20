@@ -87,7 +87,7 @@
 | 事件（26）/ 通知（19）/ topic（5） | 已定义；通道矩阵 1+4+6+8 = 19；topic 分区键见 GC19 附表 |
 | 错误码（**E1–E13**）| 已定义；**13 个码值**（条目编号 E1–E13，E11 / E12 / E13 为 2026-09-20 新增的 `pkg/apperr` 实现面条款、**不新增码值**；码值以 §三 E2 / E3 段为准）；`message` 为对外契约（E10）|
 | 指标 / Redis key（**26**）/ 环境变量（GC43+GC43-A） | 已定义，正文引用全覆盖 |
-| 写端点幂等（**60 个写端点全覆盖**） | 现行口径 = `requirements.md` §九 通用约定 ⑧：三类默认口径（① 唯一约束兜底 / ② 覆盖语义 / ③ 状态机兜底）+ **16 个显式例外**（含 `POST /orders/{id}/qc` 同内容去重、`POST /admin/ops/stuck-orders/{id}/finish` 先 CAS 后写事件；**逐项清单以 `requirements.md` §九 通用约定 ⑧ 为准，本行不复述**）（发券两处无幂等键、创建 SPU 与两处预签名天然非幂等、reset-password 以最后一次为准、assignment 走 OR15、`POST /orders` 走 OR16、shipment 两处重放返 409、reissue 走 `nonce_id`、password-reset 走 OTP 单次消费、bids upsert、conversations read 单调推进）。本行「13 项 / 4 已定义 / 6 天然幂等 / 2 补定义 / 1 防重」为 **2026-09-13 历史登记口径，保留不改** |
+| 写端点幂等（**60 个写端点全覆盖**） | 现行口径 = `requirements.md` §九 通用约定 ⑧：三类默认口径（① 唯一约束兜底 / ② 覆盖语义 / ③ 状态机兜底）+ **19 个显式例外**（含 `POST /orders/{id}/progress` 追加式天然非幂等、`POST /orders/{id}/payments` / `POST /orders/{id}/acceptance` 台账判据、`POST /orders/{id}/qc` 同内容去重、`POST /admin/ops/stuck-orders/{id}/finish` 先 CAS 后写事件；**逐项清单以 `requirements.md` §九 通用约定 ⑧ 为准，本行不复述**）（发券两处无幂等键、创建 SPU 与两处预签名天然非幂等、reset-password 以最后一次为准、assignment 走 OR15、`POST /orders` 走 OR16、shipment 两处重放返 409、reissue 走 `nonce_id`、password-reset 走 OTP 单次消费、bids upsert、conversations read 单调推进）。本行「13 项 / 4 已定义 / 6 天然幂等 / 2 补定义 / 1 防重」为 **2026-09-13 历史登记口径，保留不改** |
 | RBAC | 见端点行 |
 | 部署与观测 | 已定义（GC1 / GC52 / DP 系列） |
 

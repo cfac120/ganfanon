@@ -258,6 +258,8 @@ func (s *Service) createInTx(ctx context.Context, in CreateInput, now, expireAt 
 			ExpireAt:       timestamppb.New(re.ExpireAt),
 			Status:         paymentv1.TransactionStatus_TRANSACTION_STATUS_INIT,
 			ReopenRejected: false,
+			BizNo:          re.BizNo,
+			Seq:            re.Seq,
 		}
 		return nil
 	})
@@ -330,6 +332,8 @@ func (s *Service) finishCreateReplay(ctx context.Context, rec *model.Transaction
 		ExpireAt:       timestamppb.New(rec.ExpireAt),
 		Status:         transactionStatusEnum(rec.Status),
 		ReopenRejected: opts.Rejected,
+		BizNo:          rec.BizNo,
+		Seq:            rec.Seq,
 	}
 	cached := false
 	if opts.Held && isTerminalStatus(rec.Status) {

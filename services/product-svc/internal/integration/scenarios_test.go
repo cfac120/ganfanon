@@ -338,7 +338,7 @@ func TestIntegration_ValidateCouponRealDB(t *testing.T) {
 
 	resp, err := cpnSvc.ValidateCoupon(context.Background(), coupon.ValidateReq{
 		CouponID: instID, CustomerID: "c-1", RegionID: 1,
-		Items: []coupon.SkuQty{{SKUID: skuID, Qty: 10}},
+		Items: []coupon.SkuQty{{SKUID: skuID, Qty: 10, OriginalPrice: "10.00"}},
 	})
 	require.NoError(t, err)
 	require.True(t, resp.Valid)
@@ -348,7 +348,7 @@ func TestIntegration_ValidateCouponRealDB(t *testing.T) {
 	// 非券主客户 → CUSTOMER_NOT_MATCHED（短路顺序首位命中）
 	resp, err = cpnSvc.ValidateCoupon(context.Background(), coupon.ValidateReq{
 		CouponID: instID, CustomerID: "c-other", RegionID: 1,
-		Items: []coupon.SkuQty{{SKUID: skuID, Qty: 10}},
+		Items: []coupon.SkuQty{{SKUID: skuID, Qty: 10, OriginalPrice: "10.00"}},
 	})
 	require.NoError(t, err)
 	require.False(t, resp.Valid)

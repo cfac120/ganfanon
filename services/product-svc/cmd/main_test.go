@@ -47,6 +47,8 @@ DB_NAME=product_db
 REDIS_ADDR=127.0.0.1:6379
 JWT_SECRET=s
 KAFKA_BROKERS=127.0.0.1:9092
+KAFKA_TOPIC_COUPON=coupon-events
+KAFKA_TOPIC_ORDER=order-events
 S3_ENDPOINT=rustfs:9000
 S3_REGION=us-east-1
 S3_ACCESS_KEY=ak
@@ -56,7 +58,7 @@ S3_SECRET_KEY=sk
 	config.MustLoad(envFile)
 }
 
-// TestLoadSvcConfig_Defaults 锁默认值：端口 8082、region 1、topic 默认 coupon-events/order-events。
+// TestLoadSvcConfig_Defaults 锁默认值：端口 8082、region 1；topic 来自注入值。
 func TestLoadSvcConfig_Defaults(t *testing.T) {
 	resetViper(t)
 	cfg, err := loadSvcConfig(nil)
@@ -68,7 +70,7 @@ func TestLoadSvcConfig_Defaults(t *testing.T) {
 	require.Equal(t, 25*time.Second, cfg.ShutdownGrace)
 }
 
-// TestLoadSvcConfig_TopicEnvOverride 锁显式 env 覆盖默认。
+// TestLoadSvcConfig_TopicEnvOverride 锁 topic 按显式 env 注入。
 func TestLoadSvcConfig_TopicEnvOverride(t *testing.T) {
 	resetViper(t)
 	t.Setenv("KAFKA_TOPIC_COUPON", "my-coupons")
@@ -81,6 +83,14 @@ func TestLoadSvcConfig_TopicEnvOverride(t *testing.T) {
 	require.Equal(t, "my-orders", cfg.KafkaTopicOrder)
 	require.Equal(t, ":9090", cfg.HTTPAddr)
 	require.Equal(t, "product-test", cfg.ServiceName)
+}
+
+// TestLoadSvcConfig_TopicRequired 锁 GC19：topic 无注入值时必须启动失败，不得回退字面量。
+func TestLoadSvcConfig_TopicRequired(t *testing.T) {
+	resetViper(t)
+	viper.Set("kafka.topic_coupon", "")
+	_, err := loadSvcConfig(nil)
+	require.ErrorContains(t, err, "kafka topic")
 }
 
 // TestLoadSvcConfig_InvalidRegionFails 锁 LO1：DEFAULT_REGION_ID=264 → error（int 值域先校验）。
@@ -407,6 +417,8 @@ DB_NAME=product_db
 REDIS_ADDR=127.0.0.1:6379
 JWT_SECRET=s
 KAFKA_BROKERS=127.0.0.1:9092
+KAFKA_TOPIC_COUPON=coupon-events
+KAFKA_TOPIC_ORDER=order-events
 S3_ENDPOINT=rustfs:9000
 S3_REGION=us-east-1
 S3_ACCESS_KEY=ak

@@ -49,7 +49,7 @@ enum TransactionStatus {
 }
 
 // CreatePaymentRequest — 创建支付单（模拟支付宝 alipay.trade.page.pay，PAY2）
-// 非幂等写、永不盲重试；默认超时 3s，本条属客户操作路径，由 order-svc 以 TimeoutInterceptor(5s) 构造
+// 非幂等写、永不盲重试；默认超时 3s，本条属客户操作路径，由 order-svc 以 ClientChainOpt.MethodTimeouts 覆盖为 5s
 // （§一 弹性表 G1）——不得经 ctx 运行期覆盖（G2 的 min 语义会把更长的运行期 deadline 缩回 3s）
 // 权威幂等判据 = transactions.biz_no UNIQUE（PAY1 / PAY5 ②）；Redis 仅加速：
 // pay:idem:{biz_no}:CREATE 先 SETNX … PENDING EX 60 占位，仅终态 SUCCESS / CLOSED / REFUNDED 写缓存 TTL 24h，
@@ -74,7 +74,7 @@ message CreatePaymentRequest {
 }
 
 // CreatePaymentResponse — 创建支付单响应（PAY2 出参 {payment_no, pay_token, expire_at,
-// status=INIT, reopen_rejected}）；同步返回只表示「支付单已受理」，不代表已付款
+// status=INIT, reopen_rejected, biz_no, seq}）；同步返回只表示「支付单已受理」，不代表已付款
 message CreatePaymentResponse {
   // 原 `message` 字段已退役（§3.9 P3 双留）：错误与说明语义一律走 grpc/status（P3「不含
   // Error 消息」），对外文案的契约登记处是 E10（REST / apperr 层）；重开被拒改由下方
@@ -91,10 +91,15 @@ message CreatePaymentResponse {
   // 返回该原单（上方四字段为原单取值）并置本字段 true，order-svc 据此纠正本地台账
   // （O1 的 seq / payment_no），不得靠解析文本判定；false = 本次新建受理。
   bool reopen_rejected = 6;
+
+  // 本次返回支付单的真实业务键与序号（新建 / 同 biz_no 重放 / reopen_rejected 原单均一致回填）；
+  // O1 原 seq 行缺失时必须据这两字段补写台账，不得以请求入参推定原单身份。
+  string biz_no = 7;
+  uint32 seq = 8;
 }
 
 // ConfirmPayRequest — 支付确认（模拟用户在第三方收银台点击付款，PAY6）
-// 非幂等写、永不盲重试；默认超时 3s，属客户操作路径由 order-svc 以 TimeoutInterceptor(5s) 构造（§一 弹性表 G1）
+// 非幂等写、永不盲重试；默认超时 3s，属客户操作路径由 order-svc 以 ClientChainOpt.MethodTimeouts 覆盖为 5s（§一 弹性表 G1）
 message ConfirmPayRequest {
   string payment_no = 1 [(buf.validate.field).string = {min_len: 1, max_len: 32}];
   string pay_token = 2 [(buf.validate.field).string.min_len = 1];  // 必须校验：按 PAY2 的签名串与编码（64 字符小写 hex）重算 HMAC 并比对未过期（PAY6）；只下 min_len——格式不符也走服务层 HMAC 比对；HMAC 不匹配（含格式不符）→ InvalidArgument（PAY6），不由 protovalidate 抢判
@@ -247,7 +252,7 @@ message GetPaymentStatsResponse {
 
 // PaymentService — 模拟支付服务（被调方白名单 [order-svc, gateway]，§二 2.5 / PAY10）
 service PaymentService {
-  // 创建支付单（非幂等写，永不盲重试；默认超时 3s，客户操作路径由 order-svc 以 TimeoutInterceptor(5s) 构造，§一 弹性表 G1）
+  // 创建支付单（非幂等写，永不盲重试；默认超时 3s，客户操作路径由 order-svc 以 ClientChainOpt.MethodTimeouts 覆盖为 5s，§一 弹性表 G1）
   rpc CreatePayment(CreatePaymentRequest) returns (CreatePaymentResponse);
   // 退款（非幂等写，永不盲重试；超时 3s；同步返回结果，不设退款查单，PAY19 ①）
   rpc Refund(RefundRequest) returns (RefundResponse);

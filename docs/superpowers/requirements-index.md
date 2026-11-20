@@ -8,7 +8,7 @@
 |---|---|
 | §一 全局约束 | `requirements.md` §一（GC1–GC56；含附表：GC17 Redis key 全清单 / GC17 Redis 实例与 ACL / GC19 Kafka topic 与分区键 / 审计日志汇总 / gRPC 弹性策略 / 必测场景清单 / GC43 环境变量全表 + GC43-A（部署注入）/ GC43-B（启动必需键）） |
 | §二 模块依赖 | `requirements.md` §二（2.1 同步 gRPC / 2.2 异步 Kafka / 2.3 共享包 / 2.4 构建顺序 / 2.5 调用方标识） |
-| §三 共享包 pkg/ | `requirements.md` §三（3.1–3.15） |
+| §三 共享包 pkg/ | `requirements.md` §三（3.1–3.16；3.16 = `pkg/certreason`） |
 | §四 业务服务 | **已拆分** → `requirements/` 7 个文件（见下表） |
 | §五 Gateway 网关 | `requirements.md` §五（GW1–GW17） |
 | §六 前端 | `requirements.md` §六（指针节）→ 细节见 `requirements-frontend.md` |

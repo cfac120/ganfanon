@@ -102,33 +102,6 @@ func TestInsertRecord_Success(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestInsertRecordWithCreatedAt(t *testing.T) {
-	sqlDB, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = sqlDB.Close() }()
-
-	mock.ExpectBegin()
-	tx, err := sqlDB.Begin()
-	require.NoError(t, err)
-
-	createdAt := time.Date(2026, 11, 1, 2, 3, 4, 5_000_000, time.UTC)
-	mock.ExpectExec(`INSERT INTO outbox`).
-		WithArgs("event-1", "agg-1", "OrderCreated", json.RawMessage(`{"k":"v"}`), sqlmock.AnyArg(), createdAt).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	record := &outbox.OutboxRecord{
-		ID: "event-1", AggregateID: "agg-1", EventType: "OrderCreated",
-		Payload: json.RawMessage(`{"k":"v"}`), CreatedAt: createdAt,
-	}
-	require.NoError(t, outbox.InsertRecordWithCreatedAt(context.Background(), tx, "outbox", record))
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestInsertRecordWithCreatedAt_RequiresTimestamp(t *testing.T) {
-	record := &outbox.OutboxRecord{AggregateID: "agg-1", EventType: "OrderCreated", Payload: json.RawMessage(`{}`)}
-	err := outbox.InsertRecordWithCreatedAt(context.Background(), nil, "outbox", record)
-	require.ErrorContains(t, err, "created_at is zero")
-}
-
 func TestInsertRecord_CustomID(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)

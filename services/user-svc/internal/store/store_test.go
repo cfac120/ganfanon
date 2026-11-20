@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-sql-driver/mysql"
@@ -1067,4 +1068,21 @@ func TestStore_UpdateStatusTx_AlreadyChanged(t *testing.T) {
 	mock.ExpectCommit()
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestStore_ListDeadLetters_StableOrder(t *testing.T) {
+	st, _, mock := newTestStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM outbox_dead_letter")).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, original_id, aggregate_id, event_type, payload, delivery_attempts, trace_context, error_message, original_created_at, moved_at FROM outbox_dead_letter ORDER BY original_created_at DESC, id ASC LIMIT ? OFFSET ?")).
+		WithArgs(20, 0).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "original_id", "aggregate_id", "event_type", "payload", "delivery_attempts", "trace_context", "error_message", "original_created_at", "moved_at"}).
+			AddRow("d1", "evt1", "agg1", "UserNameChanged", []byte("{}"), 10, []byte("{}"), "boom", time.Now(), time.Now()))
+
+	items, total, err := st.ListDeadLetters(context.Background(), 1, 20)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, int64(1), total)
+	assert.Equal(t, "d1", items[0].ID)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }

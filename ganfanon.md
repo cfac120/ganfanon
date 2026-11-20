@@ -413,7 +413,7 @@ WebSocket 连接由 notify-svc 独立管理（经 Ingress `/ws/chat`，不经 ga
 
 **价格快照的信任边界（全程唯一一道实时价校验）：** 询价车为客户端存储，客户提交的 `snapshot_price` 只用于页面展示，**服务端不采信**；**确认订单时、落库之前**以服务端实时价比对（单价 = `skus.base_price × 区域系数 × 质量系数`，口径同 §12.2），不一致即**阻断创建**（尚未落库，无订单行）并返回最新价要求客户重新确认，通过则 `original_price` 与 `order_items` 直接以服务端实时价写入；**落库即价格冻结，合同渲染前不二次校验**。**质量等级的切换必然触发一次该比对失败**（客户端快照价是按旧质量取的）——这**不是异常**，而是"改质量 → 看新价 → 确认"的正常一步：失败响应不落库、不消耗幂等键，前端展示新旧价对比（并标注质量等级变化）后以同一 `Idempotency-Key` 重试即成功（需求 CL26）。
 
-**质量等级同时是价格因子与寻源准入门槛（但不进入竞价评分公式）：** 展示价 / 成交价的单价 = `skus.base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=create_order result=price_mismatch`。
+**质量等级同时是价格因子与寻源准入门槛（但不进入竞价评分公式）：** 展示价 / 成交价的单价 = `skus.base_price × 区域系数 × 质量系数`，质量系数与供应商质量枚举 6 值一一对应：0→0.95、1→**1.00**、2→1.05、3→1.10、4→1.15、5→1.20（即 `0.95 + 0.05 × 等级`，单调递增，**SGS 为基准 1.00**——故默认质量下展示价与"基础价 × 区域系数"完全一致）。系数由 product-svc 持有（需求 PR23），**前端不持有系数表、不自行计算**（同区域系数口径）；`original_price` 一旦落库即为含质量系数的锚点，后续链路（优惠券、合同、支付）一律基于它，不再回看质量等级。禁止静默沿用客户端价、禁止静默覆盖；校验失败记 WARN + 审计 `action=readonly_reject result=price_mismatch`（`action` 取值唯一登记处为需求 L18）。
 
 **销售让利（统一走优惠券）：** 销售经 product-svc 优惠券 REST 从模板选券、定向发给绑定客户，**无需审批、不能自定义折扣率与规则**；下单时只读核验，**定金支付成功后才核销**；`total_amount = Σ(original_price × qty) − coupon_amount`，`original_price` 全程不变，价格链只有"快照 + 减券"两个动作，无改价分支（币种与定金比例见 §5.4）；取消沿用 Saga 回滚（§11.2）。
 
@@ -659,7 +659,7 @@ SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
 
 | 状态区间 | 是否可取消 | 动作 |
 |---|---|---|
-| PENDING | 可 | `prepared_at IS NULL`（支付单尚未创建）→ 直接取消；否则对该订单 `DEPOSIT` 类型全部台账行逐行 `QueryPayment`（不只最大 seq）：任一 `SUCCESS` → `Refund` 全额退款；未终态最大 seq 行 `INIT` / `FAILED` → `ClosePayment`（**CAS**，见下）；`IN_PROGRESS`（`ConfirmPay` 处理中）→ **拒绝取消**（`FailedPrecondition` + “支付处理中，请稍后重试”，见下）；`CLOSED` / `REFUNDED` → 直接取消。**一律幂等 `RollbackCoupon`**（未核销即空操作——覆盖核销成功但推进未完成的窗口）；**合同已签（`contract_signed_at NOT NULL`）时追加幂等 `VoidContract`**（未签即空操作）。发布 `order.cancelled` + #30 |
+| PENDING | 可 | **不以 `prepared_at` 推断支付单不存在；凡有 `DEPOSIT` 台账即逐行 `QueryPayment`**（不只最大 seq）：任一 `SUCCESS` → `Refund` 全额退款；未终态最大 seq 行 `INIT` / `FAILED` → `ClosePayment`（**CAS**，见下）；`IN_PROGRESS`（`ConfirmPay` 处理中）→ **拒绝取消**（`FailedPrecondition` + “支付处理中，请稍后重试”，见下）；`CLOSED` / `REFUNDED` → 继续取消；完全无台账才跳过支付清理。**仅 `coupon_id` 非空时幂等 `RollbackCoupon`**（未核销即空操作——覆盖核销成功但推进未完成的窗口）；**合同存在（`generated` 或 `signed`）时追加幂等 `VoidContract`**（无合同记录即空操作）。发布 `order.cancelled` + #30 |
 | CONFIRMED ~ SUPPLIER_SELECTED | 可 | `Refund`（退定金）+ product-svc 券回滚 + ca-svc `VoidContract`；发布 `order.cancelled` → sourcing-svc 中止竞价（#30 + #33） |
 | IN_PRODUCTION ~ QC_PASSED | 可 | ca-svc `VoidContract`；**不退定金、不回滚券**；不发布 `order.cancelled`（sourcing 已结束、供应商已投产）；#30 仅通知客户 + 销售 + 供应商 |
 | SHIPPED 及之后 | 不可 | 无自动取消出口；`SHIPPED` 长期滞留（客户不验收 / 不付尾款）由卡单扫描 30d 阈值上报 `order_stuck_count{status="SHIPPED"}` + 告警，转管理后台"待人工处理"人工催收 / 标记完结（§11.2 / §13.18），系统不做自动状态推进 |
@@ -685,7 +685,7 @@ SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
 | IN_PRODUCTION → QC_PASSED | 内部 | 质检录入通过 |
 | QC_PASSED → SHIPPED | 内部 + 直传 | 出运登记落库 + 提单 PDF `object_key` 落库成功 |
 | SHIPPED → COMPLETED | 异步 | 消费 `payment.succeeded`（尾款）；受理动作为同步 `CreatePayment(BALANCE)` |
-| PENDING → CANCELLED | 同步 | 未就绪直接取消；已就绪则 `QueryPayment` → `Refund` / `ClosePayment`（CAS，冲突回读重决策）；幂等 `RollbackCoupon`；合同已签则幂等 `VoidContract`。**卡单扫描 48h 阈值走同一路径自动取消**（§11.2） |
+| PENDING → CANCELLED | 同步 | 凡有 DEPOSIT 台账即 `QueryPayment` → `Refund` / `ClosePayment`（CAS，冲突回读重决策），不得以未就绪为由跳过；仅 `coupon_id` 非空时幂等 `RollbackCoupon`；合同为 `generated` / `signed` 时幂等 `VoidContract`。**卡单扫描 48h 阈值走同一路径自动取消**（§11.2） |
 | CONFIRMED ~ SUPPLIER_SELECTED → CANCELLED | 同步 + 异步 | `Refund` + 券回滚 + `VoidContract`；发布 `order.cancelled` |
 | IN_PRODUCTION ~ QC_PASSED → CANCELLED | 同步 | `VoidContract`（不退款、不回滚券、不发 `order.cancelled`） |
 
@@ -693,12 +693,13 @@ SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
 
 | 订单状态 | 支付状态 |
 |----------|----------|
-| PENDING | 等待定金 |
+| PENDING（无 `DEPOSIT SUCCESS`） | 等待定金 |
+| PENDING（已有 `DEPOSIT SUCCESS`、合同未签） | **定金已付、待签章**（先付款后签章的倒序中间态） |
 | CONFIRMED ~ SHIPPED | 定金已付 |
 | COMPLETED | 全款已付（定金 + 尾款） |
 | CANCELLED | 按取消规则退款 |
 
-订单状态与支付状态为两个独立维度。仅 PENDING → CONFIRMED（定金）与 SHIPPED → COMPLETED（尾款）两处需等待支付结果，均为异步等待（消费 `payment.succeeded`）。
+订单状态与支付状态为两个独立维度，**支付展示不得只凭订单状态推导，须结合当前有效支付单的 `QueryPayment.status`**。仅 PENDING → CONFIRMED（定金）与 SHIPPED → COMPLETED（尾款）两处需等待支付结果，均为异步等待（消费 `payment.succeeded`）。
 
 **状态机实现：** 代码内 `map[Status][]Status` 表达转换规则（非数据库驱动）。`PENDING` 为入口状态，由创建请求直接写入，状态机 `map` 中无以它为目标的常规转换（定金已付但核销失败时订单先保持 `PENDING`，随即由补偿取消并退款，见 §11.2 补偿表）。`[同步]` 转换先调外部成功再推进（失败则状态不变）；`[异步]` 转换由 Kafka consumer 消费事件后调用推进；非法迁移统一返回 `FailedPrecondition`（HTTP 409，§13.2）。
 
@@ -971,7 +972,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 | `supplier_id` | 选定供应商 | 消费 `sourcing.supplier.selected` 正常推进至 SUPPLIER_SELECTED 时写入；订单已 CANCELLED 时仅补写选定历史、不改变取消状态 |
 | `inspector_id` | 驻场监造 | 供应商选定之后指派，可为空 |
 
-三字段为订单的"当前负责人"引用（人员更换时可更新），与 `customer_name` / `sales_name` 的下单一次性快照口径不同。`inspector_id` 未指派则不推送该类通知；`supplier_id` 同时是供应商 Portal 过滤订单数据的依据。
+`supplier_id` / `inspector_id` 为订单的"当前负责人"引用（人员更换时可更新）；`sales_id` 是下单时的销售路由快照，**不随客户换绑（U17）回写**，与 `customer_name` / `sales_name` 的一次性快照同口径。`inspector_id` 未指派则不推送该类通知；`supplier_id` 同时是供应商 Portal 过滤订单数据的依据。
 
 **`orders` 表三个专用列：** `idempotency_key`（VARCHAR(36) **UNIQUE**，客户端 `Idempotency-Key`，§11.3）、`prepared_at`（DATETIME **NULL**，合同与定金支付单就绪时间戳，§四）、`contract_signed_at`（DATETIME **NULL**，合同签章时间戳，§5.2）。三列共同承接下单前置准备的可重试职责，**不为此新增任何表**。
 
@@ -1147,12 +1148,12 @@ Portal 不含能力标签维护页面（标签由管理员在 §8.2 审核通过
 |----------|----------|----------|----------|
 | 优惠券核销（支付成功后） | 优惠券回滚（恢复未使用） | product-svc（优惠券模块） | 同步 gRPC（order-svc → product-svc） |
 | 支付扣款 | 退款（原路返回，全额） | payment-svc | 同步 gRPC（order-svc → payment-svc） |
-| 定金已付但核销失败（券被并发抢用） | 退定金 + ca-svc `VoidContract` + 取消订单（PENDING 取消路径）→ 发布 #30，提示客户凭询价车重新下单（新 `Idempotency-Key`；券未被核销，仍可再次使用） | payment-svc / ca-svc | order-svc 消费 `payment.succeeded` 核销失败时编排 |
+| 定金已付但核销失败（券被并发抢用） | 退定金 + ca-svc `VoidContract` + 取消订单（PENDING 取消路径）→ 发布 #30，提示客户凭询价车重新下单（新 `Idempotency-Key`；**本单未核销该券，能否复用由券实例状态决定——并发被他人核销的 `ALREADY_USED` 或已过期券不可复用**，OR4 / PR17） | payment-svc / ca-svc | order-svc 消费 `payment.succeeded` 核销失败时编排 |
 | 合同签章 | `VoidContract` 标记合同作废 | ca-svc（合同模块） | 同步 gRPC（order-svc → ca-svc） |
 | 供应商选定 | 释放供应商、通知中标方（#33） | sourcing-svc | Kafka（order-svc 发布 `order.cancelled`，sourcing-svc 消费） |
 | CA 证书签发 | 吊销证书 | ca-svc | 同步 gRPC（user-svc → ca-svc） |
 
-补偿持久化：补偿动作与状态变更**同事务**写入 order-svc 本地 `saga_compensations` 表，由 worker 指数退避重试（1s → 30s，最多 10 次）；耗尽置 `status=FAILED` + `order_saga_compensation_failure_total` 递增 + 管理后台"待人工处理"可见；每条补偿执行结果写审计。
+补偿持久化：补偿动作失败时写入 order-svc 本地 `saga_compensations` 表，由 worker 指数退避重试（1s → 30s，最多 10 次）。worker 按 action 分派：取消类每次重入 OR7／OR8 的幂等取消编排，已完成动作空操作跳过；全部下游步骤成功后仍须执行订单终态 CAS，并在同一 DB 事务写取消 Outbox，提交后才将补偿行置 `SUCCEEDED`。仅完成下游补偿而未提交订单终态不得视为成功。`refund_after_cancel` / `refund_after_completed` 只对对应 `payment_biz_no` 幂等退款并回写台账，成功后置 `SUCCEEDED`，不得改订单状态或重入取消编排。耗尽置 `status=FAILED` + `order_saga_compensation_failure_total` 递增 + 管理后台"待人工处理"可见；每条补偿执行结果写审计。
 
 ### 11.3 幂等性（订单创建与支付）
 
@@ -1160,7 +1161,7 @@ Portal 不含能力标签维护页面（标签由管理员在 §8.2 审核通过
 
 **支付幂等：** 权威判据同样是 MySQL（`transactions.biz_no` / `refunds.refund_no` UNIQUE），Redis `pay:idem:{biz_no}:{op}` 仅加速层。payment-svc 侧五段处理顺序（占位 → 查历史 → 执行落库 → 写缓存 → 返回）与各键作用域见需求文档 **PAY5 / PAY17**。
 
-**退款双路径防线：** 取消编排退款与 `auto_refund_after_cancel` 共用确定性 `refund_no = {biz_no}-REFUND-CANCEL` + "按 `biz_no` 查 `refunds` 存在即跳过"第二道防线（**PAY7**），两道缺一不可。product-svc 核销幂等同此规则（`coupon_usages.idempotency_key` UNIQUE 为权威，**PR18**）。
+**退款双路径防线：** 取消编排退款与 `auto_refund_after_cancel` 共用确定性 `refund_no = {biz_no}-REFUND-CANCEL` + "按 `biz_no` 查 `refunds` 存在即跳过"第二道防线（**PAY7**），两道缺一不可；**人工完结后的竞态新付款另用 `auto_refund_after_completed` + `{biz_no}-REFUND-COMPLETED`，与取消语义分域（FF9 / OR20）**。product-svc 核销幂等同此规则（`coupon_usages.idempotency_key` UNIQUE 为权威，**PR18**）。
 
 ### 11.4 gRPC 调用弹性
 

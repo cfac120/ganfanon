@@ -75,6 +75,7 @@ message CategoryStats {
   reserved 2;              // 原 int64 quantity_sold（销量口径需求未授权，按 P3 双留字段号与字段名）
   reserved "quantity_sold";
   common.v1.Money total_amount = 3;  // 行原价口径 Σ order_items.original_price × qty（不含券分摊，OR10）
+  int64 order_count = 4;             // COUNT(DISTINCT order_id)：同品类多明细不重复计单（OR10）
 }
 
 // GetOrderStatsRequest — Dashboard 统计请求
@@ -82,14 +83,18 @@ message CategoryStats {
 message GetOrderStatsRequest {
   common.v1.TimeRange time_range = 1;
   // 各维度返回条数上限（common.v1.StatsOptions.top_n，0 = 不限；OR10）
+  // 截断前四维度分别按 order_count DESC、各自身份键（region_id / sales_id /
+  // supplier_id / category）ASC 稳定排序。
   common.v1.StatsOptions options = 2;
 }
 
 // GetOrderStatsResponse — Dashboard 统计响应
 //
 // 5 维GROUP BY，全在本地库，零跨服务调用（订单数 + 状态分布 + 4 个维度）。
-// 各维度返回条数由请求侧 options.top_n 限制（0 = 不限，OR10）；各维度基数天然有界
+// 各维度返回条数由请求侧 options.top_n 限制（0 = 不限，OR10）；截断前分别按
+// order_count DESC、各自身份键 ASC 稳定排序。各维度基数天然有界
 // （区域 9 / 品类为 L1 材质 / 销售与供应商为账号数），不构成无界返回。
+// status_distribution 固定按枚举值号返回全部 6 行，缺失状态 count=0。
 //
 // **5 个 Money 字段（total_revenue 与各维度 total_amount）的零值口径（OR10 登记）：无数据时
 // 一律返回 amount="0" + currency_code="USD"，不得返回 nil**——空 Money 不满足 common.v1.Money
@@ -97,7 +102,7 @@ message GetOrderStatsRequest {
 // 与前端三端各写一遍 nil 兜底（与 PAY15 同款口径）。
 message GetOrderStatsResponse {
   int64 total_orders = 1;                          // 订单总数
-  repeated OrderExternalStatusCount status_distribution = 2;  // 按外部状态分布（OR1 十态 → 外部六态，内部细分态不外泄；OR10）
+  repeated OrderExternalStatusCount status_distribution = 2;  // 固定全部 6 行含零值（OR1 十态 → 外部六态，内部细分态不外泄；OR10）
   common.v1.Money total_revenue = 3;               // 总收入 = Σ orders.total_amount（已扣 coupon_amount，PR20；与各维度行原价口径不要求相等，OR10）
   repeated RegionStats by_region = 4;              // 按区域（GROUP BY orders.region_id）
   repeated SalesStats by_sales = 5;                // 按销售（GROUP BY orders.sales_id）
@@ -110,13 +115,13 @@ service OrderService {
   // Dashboard 聚合统计（只读）
   // 调用方 gateway：可重试 2 次 / 超时 3s / 各服务独立实例（§一 弹性表 `Get*Stats` 行、GW6 / GW8）
   // 鉴权（GW6 / GC50 透传口径）——**两道独立闸门，不得以②代替①**：
-  //   ① 角色门禁：gateway 经 metadata `authorization` 透传终端用户 JWT，服务端一律以 pkg/jwtx
-  //      验签并 RequireRole(sales, inspector, admin, senior_admin)——**验签失败或角色不符
-  //      （含 customer / supplier）→ PermissionDenied**（GW6 / GC54；§9.6 的 /api/v1/dashboard
-  //      亦限内部员工角色）；
+  //   ① 角色门禁：gateway 经 metadata `authorization` 透传终端用户 JWT，服务端在 handler
+  //      入口调用 grpcx.StatsAuthenticator.Authenticate(ctx) 完成验签与角色门禁
+  //      （sales / inspector / admin / senior_admin）——验签失败或角色不符
+  //      （含 customer / supplier）→ PermissionDenied（OR10 / G16 / GW6 / GC54）；
   //   ② 统计范围过滤（OR10）：role=sales → 仅本人 sales_id 的订单（AD9）；inspector / admin /
-  //      senior_admin → 全量；JWT 未透传（内部调用）→ 返回全量 + WARN；已透传但验签失败 →
-  //      PermissionDenied（不降级、不返回全量）。
+  //      senior_admin → 全量。JWT 未透传、验签失败或角色不符均 PermissionDenied；order-svc
+  //      白名单仅 gateway，不存在免 JWT 的内部统计调用，不得降级返回全量。
   // 身份只走 metadata 透传，不得入消息字段（GC50）。
   rpc GetOrderStats(GetOrderStatsRequest) returns (GetOrderStatsResponse);
 }

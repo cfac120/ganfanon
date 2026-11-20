@@ -440,7 +440,7 @@ func (s *mysqlStore) ListDeadLetters(ctx context.Context, page, pageSize int) ([
 		return nil, 0, fmt.Errorf("coupon store: count dead letters: %w", err)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT "+deadLetterCols+" FROM consumer_dead_letter ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", limit, offset)
+		"SELECT "+deadLetterCols+" FROM consumer_dead_letter ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?", limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("coupon store: list dead letters: %w", err)
 	}

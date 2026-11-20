@@ -535,8 +535,9 @@ func (s *Service) displayPrice(ctx context.Context, basePrice string, regionID i
 	return tables.price(basePrice, regionID, qualityStd)
 }
 
-// PriceCouponLines 逐行计价 + 反查（PR16 / PR20 数据源）：SKU 在售校验 + SPU 反查 + original_price。
-func (s *Service) PriceCouponLines(ctx context.Context, items []coupon.SkuQty, regionID int8, qualityStd uint32) ([]coupon.PricedCouponLine, error) {
+// PriceCouponLines 逐行反查 SKU/SPU 并复用调用方提交的下单复核价（PR16 / PR20）。
+// 品类、花色与在售状态仍由本服务权威校验，但不再读取当前系数表重算价格，避免与 CR2 ② 分叉。
+func (s *Service) PriceCouponLines(ctx context.Context, items []coupon.SkuQty) ([]coupon.PricedCouponLine, error) {
 	cats, err := s.store.ListCategories(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("product: list categories: %w", err)
@@ -573,10 +574,6 @@ func (s *Service) PriceCouponLines(ctx context.Context, items []coupon.SkuQty, r
 	if err != nil {
 		return nil, fmt.Errorf("product: batch get products: %w", err)
 	}
-	tables, err := s.loadPricingTables(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for _, item := range items {
 		sku := skus[item.SKUID]
 		p, ok := products[sku.ProductID]
@@ -586,13 +583,9 @@ func (s *Service) PriceCouponLines(ctx context.Context, items []coupon.SkuQty, r
 		if p.Status != model.StatusOnSale {
 			return nil, apperr.ErrFailedPrecondition.WithMessage("product is not on sale")
 		}
-		price, err := tables.price(sku.BasePrice, regionID, qualityStd)
-		if err != nil {
-			return nil, err
-		}
 		out = append(out, coupon.PricedCouponLine{
 			SKUID: sku.ID, ProductID: p.ID, Category: codeByID[p.CategoryID],
-			Pattern: p.Pattern, Qty: item.Qty, OriginalPrice: price,
+			Pattern: p.Pattern, Qty: item.Qty, OriginalPrice: item.OriginalPrice,
 		})
 	}
 	return out, nil
