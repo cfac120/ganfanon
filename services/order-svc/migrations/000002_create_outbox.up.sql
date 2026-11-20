@@ -1,9 +1,9 @@
 -- outbox / outbox_dead_letter
 -- 逐字复制 pkg/outbox/ddl.go 的 OutboxTableDDL / DeadLetterTableDDL 常量（OB2 / OB5 权威源）。
 -- 列与索引（next_retry_at、idx_poll_pending、idx_poll_retry）与 Worker poll 逻辑
--- 严格对齐，勿自行增删列。本服务 11 类事件（OrderCreated / OrderConfirmed / OrderCancelled /
--- OrderCancelledNotified / OrderCompleted / OrderSignatureSubmitted / OrderProductionStarted /
--- OrderProgressUpdated / OrderQcRecorded / OrderShipped / OrderBlUploaded，EventTypeMap 见 EV5）
+-- 严格对齐，勿自行增删列。本服务 11 类事件（OB4 权威映射：OrderConfirmed / OrderCompleted /
+-- OrderCancelled / OrderCancelledNotified / OrderQcRecorded / OrderDepositPaid / ContractSigned /
+-- OrderProductionStarted / OrderProgressUpdated / OrderBlGenerated / OrderShipped）
 -- 一律经本表发布 order-events（不直发）；聚合级前序认领护栏 AggregateID=order_id（OB3）。
 
 CREATE TABLE outbox (
