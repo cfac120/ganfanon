@@ -185,8 +185,8 @@ func nextDayStart(t time.Time) time.Time {
 // --- U5 IP 维度限流 ---
 
 // ipLocked IP 锁定期间直接拒绝（fail-open：Redis 故障按未锁处理）。
-// ip 为空 = U5 口径的「取不到 / 格式非法」，跳过 IP 维度（不得查
-// `user:login_lock_ip:` 这一退化键形态——GC17 附表 A 无该键）。
+// ip 为空仅用于不携带 IP 的内部调用，REST 层已按受信代理解析，不得查
+// `user:login_lock_ip:` 这一退化键形态——GC17 附表 A 无该键。
 func (s *AuthService) ipLocked(ctx context.Context, ip string) bool {
 	if ip == "" {
 		return false
@@ -238,17 +238,14 @@ type LoginTokens struct {
 }
 
 // Login 邮箱+密码登录（U5）：邮箱与 IP 双维度锁定检查 → 验证凭证 → 状态闸门 →
-// 签发双 token。clientIP 为 gateway 覆盖后的 X-Forwarded-For 首段（GW2），
-// 空串 = 取不到或格式非法（跳过 IP 维度计数，邮箱维度照常，U5）。
-// 邮箱不存在与密码错误返回同一 401 消息（防账号枚举）。
+// 签发双 token。clientIP 由 REST 层按受信代理解析；空串仅供不携带 IP 的内部调用，
+// 此时保留跳过 IP 维度的防御行为，邮箱维度照常。邮箱与密码错误返回同一 401 消息。
 func (s *AuthService) Login(ctx context.Context, email, password, clientIP string) (*LoginTokens, error) {
 	email = model.NormalizeEmail(email) // 与注册/存储同口径，否则大小写差异会绕过限频键与唯一匹配
 	if clientIP == "" {
-		// U5：gateway 覆盖后的 X-Forwarded-For 取不到或格式非法 → 跳过 IP 维度计数
-		//（邮箱维度照常）+ WARN 一次；禁止退化为取 TCP RemoteAddr（会把 gateway
-		// Pod IP 锁成全站共锁）。本实例内只 WARN 一次，防日志刷屏。
+		// REST 层对受信异常头 fail-closed、对非受信直连使用真实 peer，不会传空。
 		s.ipSkipWarn.Do(func() {
-			logger.LFromContext(ctx).Warn("auth: X-Forwarded-For missing or malformed, skipping IP-dimension login throttling (U5)")
+			logger.LFromContext(ctx).Warn("auth: client IP missing, skipping IP-dimension login throttling for internal caller (U5)")
 		})
 	}
 	if s.ipLocked(ctx, clientIP) {

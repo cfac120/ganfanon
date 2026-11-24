@@ -149,6 +149,9 @@ services:
     kafkaTopics: [user]
     grpc: true
     headless: true    # gRPC 被调方（notify-svc/gateway 拨号）：渲染 {name}-headless Service 供 dns:// 客户端负载均衡
+    # GW2 / U5：仅登录限流 IP 信任这些来源的单 IP XFF；dev 为 k3s 默认 PodCIDR。
+    # staging/prod 必须在环境 values 覆盖为 gateway 实际来源网段；空值渲染失败。
+    trustedProxyCIDRs: "10.42.0.0/16"
     replicaCount: 2
     # 审计 user_id 伪匿名 HMAC pepper（L26 / GC43 附表）：登录失败、注册前段等无内部
     # UUID 的审计以 HMAC(pepper, email) 承载身份。dev 留空走 MaskEmail 回退 + WARN；
@@ -179,6 +182,9 @@ services:
     kafkaTopics: [order, sourcing, payment]   # 发布 order-events；消费 sourcing-events 与 payment-events（GC19 附表消费组）
     grpc: true
     headless: true    # gRPC 被调方（gateway 拨号）
+    # GW2 / CT4：仅签章 client_ip 信任这些来源的单 IP XFF；dev 为 k3s 默认 PodCIDR。
+    # staging/prod 必须在环境 values 覆盖为 gateway 实际来源网段；空值渲染失败。
+    trustedProxyCIDRs: "10.42.0.0/16"
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 256Mi }
@@ -281,7 +287,7 @@ migration:
   expectedVersions:
     user-svc: 3      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox（未上线合并，历史序号 5-8 已回并 create）
     product-svc: 3   # 000001_create_product_tables / 000002_create_coupon_tables / 000003_create_consumer_tables
-    order-svc: 0
+    order-svc: 3     # 000001_create_order_tables / 000002_create_outbox / 000003_create_consumer_tables
     sourcing-svc: 3   # 000001_create_sourcing_tables / 000002_create_outbox / 000003_create_consumer_tables
     payment-svc: 1   # 000001_create_payment_tables
     ca-svc: 5        # 000001_create_certificates + 000002_create_ca_root + 000004_create_contracts + 000005_create_signatures（序号 3 空缺：原 000003_alter_certificates_as_of 在未建库窗口内已删除、列变更并入 000001 / 000002）

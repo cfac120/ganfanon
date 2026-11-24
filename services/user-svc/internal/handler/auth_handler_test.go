@@ -6,6 +6,7 @@ import (
 	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -71,8 +72,8 @@ func (m *mockChallengeSvc) Create(ctx context.Context) (string, string, error) {
 }
 
 // newAuthHandler 构造带 mock 依赖的 AuthHandler。
-func newAuthHandler(a *mockAuthSvc, r *mockRegisterSvc, ch *mockChallengeSvc) *handler.AuthHandler {
-	return handler.NewAuthHandler(a, r, ch)
+func newAuthHandler(a *mockAuthSvc, r *mockRegisterSvc, ch *mockChallengeSvc, trusted ...netip.Prefix) *handler.AuthHandler {
+	return handler.NewAuthHandler(a, r, ch, trusted)
 }
 
 // errBody 解码 FW10 错误响应体 {code, message, trace_id}。
@@ -363,7 +364,7 @@ func TestAuthHandler_Login_Success(t *testing.T) {
 		loginFn: func(ctx context.Context, email, password, clientIP string) (*service.LoginTokens, error) {
 			assert.Equal(t, "buyer@example.com", email)
 			assert.Equal(t, "Passw0rd123", password)
-			assert.Empty(t, clientIP, "无 X-Forwarded-For 头时传空（跳过 IP 维度）")
+			assert.Equal(t, "192.0.2.1", clientIP, "非受信直连无 XFF 时使用真实 TCP 对端")
 			return &service.LoginTokens{AccessToken: "at", RefreshToken: "rt", ExpiresIn: 900, MustChangePassword: true}, nil
 		},
 	}, &mockRegisterSvc{}, &mockChallengeSvc{})
@@ -380,41 +381,68 @@ func TestAuthHandler_Login_Success(t *testing.T) {
 	assert.Equal(t, true, resp["must_change_password"])
 }
 
-// TestAuthHandler_Login_ClientIPFromXFF U5：clientIP 取 X-Forwarded-For 首段
-// （多段取首、非法格式传空）；不得退化取 TCP RemoteAddr。
-func TestAuthHandler_Login_ClientIPFromXFF(t *testing.T) {
-	t.Run("多段取首段", func(t *testing.T) {
-		var gotIP string
-		h := newAuthHandler(&mockAuthSvc{
+func TestAuthHandler_Login_ClientIPTrustBoundary(t *testing.T) {
+	newLoginHandler := func(gotIP *string, calls *int, trusted ...netip.Prefix) *handler.AuthHandler {
+		return newAuthHandler(&mockAuthSvc{
 			loginFn: func(ctx context.Context, email, password, clientIP string) (*service.LoginTokens, error) {
-				gotIP = clientIP
+				*calls++
+				*gotIP = clientIP
 				return &service.LoginTokens{AccessToken: "at", RefreshToken: "rt", ExpiresIn: 900}, nil
 			},
-		}, &mockRegisterSvc{}, &mockChallengeSvc{})
-		c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"x"}`)
-		c.Request.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+		}, &mockRegisterSvc{}, &mockChallengeSvc{}, trusted...)
+	}
+	const body = `{"email":"buyer@example.com","password":"x"}`
 
+	t.Run("受信 gateway 使用单 IP XFF 并归一化", func(t *testing.T) {
+		var gotIP string
+		calls := 0
+		h := newLoginHandler(&gotIP, &calls, netip.MustParsePrefix("192.0.2.0/24"))
+		c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", body)
+		c.Request.Header.Set("X-Forwarded-For", "::ffff:203.0.113.7")
 		h.Login(c)
-
 		assert.Equal(t, http.StatusOK, w.Code)
 		assert.Equal(t, "203.0.113.7", gotIP)
+		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("非法格式传空", func(t *testing.T) {
-		var gotIP = "sentinel"
-		h := newAuthHandler(&mockAuthSvc{
-			loginFn: func(ctx context.Context, email, password, clientIP string) (*service.LoginTokens, error) {
-				gotIP = clientIP
-				return &service.LoginTokens{AccessToken: "at", RefreshToken: "rt", ExpiresIn: 900}, nil
-			},
-		}, &mockRegisterSvc{}, &mockChallengeSvc{})
-		c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", `{"email":"buyer@example.com","password":"x"}`)
-		c.Request.Header.Set("X-Forwarded-For", "not-an-ip")
-
+	t.Run("非受信直连忽略伪造 XFF", func(t *testing.T) {
+		var gotIP string
+		calls := 0
+		h := newLoginHandler(&gotIP, &calls)
+		c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", body)
+		c.Request.Header.Set("X-Forwarded-For", "203.0.113.7")
 		h.Login(c)
-
 		assert.Equal(t, http.StatusOK, w.Code)
-		assert.Empty(t, gotIP, "格式非法必须传空而非透传脏值")
+		assert.Equal(t, "192.0.2.1", gotIP)
+		assert.Equal(t, 1, calls)
+	})
+
+	for _, tc := range []struct{ name, xff string }{
+		{name: "缺失", xff: ""},
+		{name: "多段", xff: "203.0.113.7, 10.0.0.1"},
+		{name: "非法", xff: "not-an-ip"},
+	} {
+		t.Run("受信 gateway XFF "+tc.name+" fail-closed", func(t *testing.T) {
+			var gotIP string
+			calls := 0
+			h := newLoginHandler(&gotIP, &calls, netip.MustParsePrefix("192.0.2.0/24"))
+			c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", body)
+			c.Request.Header.Set("X-Forwarded-For", tc.xff)
+			h.Login(c)
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Zero(t, calls, "异常转发头不得进入登录及空 IP 降级")
+		})
+	}
+
+	t.Run("非法 RemoteAddr fail-closed", func(t *testing.T) {
+		var gotIP string
+		calls := 0
+		h := newLoginHandler(&gotIP, &calls)
+		c, w := testutil.JSONContext(t, http.MethodPost, "/api/v1/auth/login", body)
+		c.Request.RemoteAddr = "invalid"
+		h.Login(c)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Zero(t, calls)
 	})
 }
 

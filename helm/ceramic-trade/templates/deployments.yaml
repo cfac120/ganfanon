@@ -117,6 +117,13 @@ spec:
             # 代码侧缺省值与 values 对齐，防止 values 改端口而代码默认值未同步导致探针失效
             - name: HTTP_PORT
               value: "{{ $svc.port }}"
+            {{- if or (eq $name "order-svc") (eq $name "user-svc") }}
+            {{- if not $svc.trustedProxyCIDRs }}
+            {{- fail (printf "services.%s.trustedProxyCIDRs 必须显式配置 gateway 实际来源网段（GW2 / U5 / CT4）" $name) }}
+            {{- end }}
+            - name: TRUSTED_PROXY_CIDRS
+              value: {{ $svc.trustedProxyCIDRs | quote }}
+            {{- end }}
             {{- if $svc.metricsPort }}
             - name: METRICS_PORT
               value: "{{ $svc.metricsPort }}"

@@ -93,6 +93,7 @@ services:
       SERVICE_NAME: user-svc
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
+      TRUSTED_PROXY_CIDRS: ${USER_TRUSTED_PROXY_CIDRS:-172.16.0.0/12}   # 仅登录限流 IP；覆盖为 gateway 实际来源网段
       # 容器内地址覆盖（§13.9）
       MYSQL_HOST: mysql
       REDIS_ADDR: redis:6379
@@ -176,6 +177,7 @@ services:
       SERVICE_NAME: order-svc
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
+      TRUSTED_PROXY_CIDRS: ${ORDER_TRUSTED_PROXY_CIDRS:-172.16.0.0/12}   # 仅签章 client_ip；覆盖为 gateway 实际来源网段
       # 容器内地址覆盖（§13.9）；order-media（质检/提单）私有桶预签名走 S3（§13.13）
       MYSQL_HOST: mysql
       KAFKA_BROKERS: kafka:9092

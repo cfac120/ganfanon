@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/config"
@@ -20,7 +22,9 @@ type svcConfig struct {
 	SMTPPassword string
 	HTTPAddr     string
 	MetricsAddr  string
-	DBName       string
+	// TrustedProxyCIDRs 仅用于登录限流 IP：命中才信任 gateway 覆盖后的单 IP XFF。
+	TrustedProxyCIDRs []netip.Prefix
+	DBName            string
 	// KafkaTopicUser 出/入站 topic 名（GC19 / GC43：KAFKA_TOPIC_USER 注入，禁止字面量）
 	KafkaTopicUser string
 	// OutboxPollInterval / OutboxBatchSize：OB3 要求服务读取注入值传入 pkg/outbox，
@@ -59,8 +63,10 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	_ = config.BindEnv("smtp.from", "SMTP_FROM")
 	_ = config.BindEnv("http.port", "HTTP_PORT")
 	_ = config.BindEnv("metrics.port", "METRICS_PORT")
+	_ = config.BindEnv("trusted_proxy.cidrs", "TRUSTED_PROXY_CIDRS")
 	viper.SetDefault("http.port", 8081)
 	viper.SetDefault("metrics.port", 9081)
+	viper.SetDefault("trusted_proxy.cidrs", "127.0.0.1/32,::1/128")
 
 	// OB3 / GC19 / GC53：走 pkg/config.BindEnv（ST8）——同时支持 os env 与 .env 文件平键，
 	// 本地裸跑（仅文件）与 K8s（仅 env）两条路径都能取到值。
@@ -87,6 +93,11 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 	if shutdownGrace <= 0 {
 		shutdownGrace = 25 * time.Second
 	}
+	trustedRaw := viper.GetString("trusted_proxy.cidrs")
+	trustedCIDRs, err := parseTrustedProxyCIDRs(trustedRaw)
+	if err != nil {
+		return svcConfig{}, fmt.Errorf("user-svc: TRUSTED_PROXY_CIDRS=%q 非法: %w", trustedRaw, err)
+	}
 
 	return svcConfig{
 		CASvcAddr:          viper.GetString("ca.svc_addr"),
@@ -97,10 +108,27 @@ func loadSvcConfig(base *config.BaseConfig) (svcConfig, error) {
 		SMTPPassword:       viper.GetString("smtp.password"),
 		HTTPAddr:           fmt.Sprintf(":%d", viper.GetInt("http.port")),
 		MetricsAddr:        fmt.Sprintf(":%d", viper.GetInt("metrics.port")),
+		TrustedProxyCIDRs:  trustedCIDRs,
 		DBName:             dbName,
 		KafkaTopicUser:     viper.GetString("kafka.topic_user"),
 		OutboxPollInterval: pollInterval,
 		OutboxBatchSize:    batchSize,
 		ShutdownGrace:      shutdownGrace,
 	}, nil
+}
+
+func parseTrustedProxyCIDRs(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(part))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, prefix)
+	}
+	return out, nil
 }

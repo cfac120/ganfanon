@@ -815,10 +815,12 @@ func TestProcess_ExhaustedWritesDLQAndIncrementsMetric(t *testing.T) {
 
 	calls := 0
 	committed := 0
+	deadLetters := 0
 	err = pe.Process(context.Background(), outbox.ProcessParams{
 		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
 		Commit:       func() error { committed++; return nil },
 		OnCommitted:  func() { t.Fatal("死信路径不得触发业务成功回调") },
+		OnDeadLetter: func(error) { deadLetters++ },
 		Payload:      []byte(`{"k":1}`),
 		TraceContext: []byte(`{"traceparent":"00-aaa-bbb-01"}`),
 		RunTx: outbox.DirectTxRunner(func(context.Context) error {
@@ -829,9 +831,43 @@ func TestProcess_ExhaustedWritesDLQAndIncrementsMetric(t *testing.T) {
 	require.NoError(t, err, "耗尽→死信落库成功属终态，返回 nil 供调用方 commit")
 	assert.Equal(t, 2, calls)
 	assert.Equal(t, 1, committed, "死信落库后框架应提交 offset 续消费（OB7）")
+	assert.Equal(t, 1, deadLetters, "死信落库后须通知人工重放类调用方")
 	assert.Equal(t, float64(1), testutil.ToFloat64(
 		outbox.NewConsumerMetrics(reg).KafkaDLQTotal.WithLabelValues("cg", "order-events")),
 		"kafka_dlq_total 应在死信行落盘成功后递增（GC52）")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestProcess_ExhaustedDuplicateDLQReportsFailure(t *testing.T) {
+	initConsumerTestLogger(t)
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
+	pe := newFastRetryPe(t, sqlDB, 1)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM processed_events`).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO consumer_dead_letter").
+		WillReturnError(errors.New("Error 1062: Duplicate entry 'evt-1' for key 'consumer_dead_letter.idx_event_id'"))
+	mock.ExpectCommit()
+
+	boom := errors.New("boom")
+	var deadLetterErr error
+	committed := 0
+	err = pe.Process(context.Background(), outbox.ProcessParams{
+		EventID: "evt-1", EventType: "order.confirmed", Topic: "order-events", ConsumerGroup: "cg",
+		Commit:       func() error { committed++; return nil },
+		OnCommitted:  func() { t.Fatal("死信路径不得触发业务成功回调") },
+		OnDeadLetter: func(err error) { deadLetterErr = err },
+		RunTx:        outbox.DirectTxRunner(func(context.Context) error { return boom }),
+	})
+	require.NoError(t, err, "普通消费仍将既有死信视为可提交终态")
+	require.Error(t, deadLetterErr, "重复死信不得抹掉本次业务重试耗尽结果")
+	assert.ErrorIs(t, deadLetterErr, boom)
+	assert.Equal(t, 1, committed)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

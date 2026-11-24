@@ -226,6 +226,8 @@ func (pe *ProcessedEvents) CleanupProcessedEvents(ctx context.Context, retention
 //     DB 终态（已标记 / 已落死信）落盘**之后**调用它，返回其 error；nil 则由调用方自行 commit
 //   - OnCommitted：可选的业务成功提交后回调；仅在 handler 事务、processed 标记与
 //     offset Commit 均成功后调用。去重命中、失败重试与死信路径不调用。
+//   - OnDeadLetter：可选的死信终态回调；仅在重试耗尽且死信行落盘（含重复 event_id
+//     幂等命中）后、offset Commit 前调用。人工重放据此识别业务仍失败；普通消费可不设。
 type ProcessParams struct {
 	EventID       string
 	EventType     string
@@ -236,6 +238,7 @@ type ProcessParams struct {
 	TraceContext  json.RawMessage
 	Commit        func() error
 	OnCommitted   func()
+	OnDeadLetter  func(error)
 }
 
 // DirectTxRunner 把纯 handler（不接 tx）包装为 RunTx 形态，每次尝试收到 nil tx。
@@ -332,6 +335,9 @@ func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) error {
 	}
 	if pe.metrics != nil {
 		pe.metrics.KafkaDLQTotal.WithLabelValues(p.ConsumerGroup, p.Topic).Inc()
+	}
+	if p.OnDeadLetter != nil {
+		p.OnDeadLetter(ree)
 	}
 	// 死信已落库 → 手动 commit 续消费，不阻塞后续消息
 	return commitIfSet(p.Commit)

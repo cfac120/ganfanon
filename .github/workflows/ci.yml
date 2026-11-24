@@ -473,6 +473,7 @@ jobs:
           check payment_db 1
           check ca_db 5
           check sourcing_db 3
+          check order_db 3
 
       - name: Run integration tests (services)
         run: |

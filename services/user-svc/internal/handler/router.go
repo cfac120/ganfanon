@@ -3,6 +3,7 @@ package handler
 import (
 	"database/sql"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/cfac120/ganfanon/pkg/health"
@@ -29,6 +30,8 @@ type Deps struct {
 	ServiceName string
 	DB          *sql.DB
 	RDB         *redis.Client
+	// TrustedProxyCIDRs 只影响登录限流 IP 解析，不改变其他 REST / 限流口径。
+	TrustedProxyCIDRs []netip.Prefix
 
 	// JWTSecret 为 M4 身份中间件的验签密钥（J0：来自配置，禁止字面量）。
 	JWTSecret string
@@ -118,7 +121,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	// 不要"补全" Redis / Kafka checker——那会让任一依赖抖动直接摘流量，与上述容错模型相悖。
 	r.GET("/ready", health.ReadyHandler(health.NewMySQLChecker(deps.DB)))
 
-	authH := NewAuthHandler(deps.AuthSvc, deps.RegisterSvc, deps.ChallengeSvc)
+	authH := NewAuthHandler(deps.AuthSvc, deps.RegisterSvc, deps.ChallengeSvc, deps.TrustedProxyCIDRs)
 	public := r.Group("/api/v1/auth") // 公开路由，无门禁（U2/U4/U5/U6）
 	public.GET("/challenge", authH.Challenge)
 	public.POST("/otp/send", authH.OTPSend)

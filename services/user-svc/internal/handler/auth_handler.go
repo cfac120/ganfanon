@@ -3,13 +3,13 @@ package handler
 import (
 	"context"
 	"encoding/base64"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/middleware"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
@@ -42,14 +42,15 @@ type challengeSvc interface {
 // 密码重置 9 端点（U2/U4/U5/U6）。
 // 入站薄壳：binding → 调 service → 错误映射 → 响应，业务逻辑不落本层。
 type AuthHandler struct {
-	authSvc     authSvc
-	registerSvc registerSvc
-	challenge   challengeSvc
+	authSvc           authSvc
+	registerSvc       registerSvc
+	challenge         challengeSvc
+	trustedProxyCIDRs []netip.Prefix
 }
 
 // NewAuthHandler 构造 AuthHandler（依赖注入即构造函数参数）。
-func NewAuthHandler(authSvc authSvc, registerSvc registerSvc, challengeSvc challengeSvc) *AuthHandler {
-	return &AuthHandler{authSvc: authSvc, registerSvc: registerSvc, challenge: challengeSvc}
+func NewAuthHandler(authSvc authSvc, registerSvc registerSvc, challengeSvc challengeSvc, trustedProxyCIDRs []netip.Prefix) *AuthHandler {
+	return &AuthHandler{authSvc: authSvc, registerSvc: registerSvc, challenge: challengeSvc, trustedProxyCIDRs: trustedProxyCIDRs}
 }
 
 // Challenge GET /api/v1/auth/challenge（公开，U2）：取注册/补发 PoP nonce，
@@ -161,16 +162,20 @@ type loginReq struct {
 
 // Login POST /api/v1/auth/login（公开，U5）。成功 200
 // {access_token, refresh_token, expires_in, must_change_password}（U6 权威清单）。
-// clientIP 取 gateway 覆盖后的 X-Forwarded-For 首段（GW2）；取不到或格式非法时
-// 传空（service 跳过 IP 维度计数，邮箱维度照常）——不得退化为取 TCP RemoteAddr
-// （user-svc 直连对端是 gateway，取 RemoteAddr 会把 gateway Pod IP 锁成全站共锁）。
+// clientIP 仅信任受信 gateway 覆盖后的单 IP XFF；非受信直连取真实 TCP 对端，
+// 防止伪造头换桶或空 IP 跳过 IP 维度限流。
 func (h *AuthHandler) Login(c *gin.Context) {
 	var req loginReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, apperr.ErrInvalidParam.WithMessage("email or password is required"))
 		return
 	}
-	tokens, err := h.authSvc.Login(c.Request.Context(), req.Email, req.Password, forwardedForIP(c))
+	clientIP, err := resolveClientIP(c.Request, h.trustedProxyCIDRs)
+	if err != nil {
+		respondError(c, apperr.ErrInvalidParam.WithMessage("invalid client IP"))
+		return
+	}
+	tokens, err := h.authSvc.Login(c.Request.Context(), req.Email, req.Password, clientIP)
 	if err != nil {
 		respondError(c, err)
 		return
@@ -178,18 +183,33 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	c.JSON(http.StatusOK, tokens)
 }
 
-// forwardedForIP 提取 X-Forwarded-For 首段并校验格式（U5 {ip} 取值口径）；
-// 空串 = 跳过 IP 维度（含无头 / 格式非法两种情形）。
-func forwardedForIP(c *gin.Context) string {
-	xff := c.GetHeader("X-Forwarded-For")
-	if xff == "" {
-		return ""
+// resolveClientIP 只让受信 gateway 使用单 IP XFF；非受信直连忽略转发头。
+// 受信对端给出缺失、多段或非法 XFF 时 fail-closed，避免空 IP 跳过登录限流。
+func resolveClientIP(r *http.Request, trusted []netip.Prefix) (string, error) {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return "", apperr.ErrInvalidParam
 	}
-	first := strings.TrimSpace(strings.SplitN(xff, ",", 2)[0])
-	if ip := net.ParseIP(first); ip == nil {
-		return ""
+	peerIP := peer.Addr().Unmap()
+	trustedPeer := false
+	for _, prefix := range trusted {
+		if prefix.Contains(peerIP) {
+			trustedPeer = true
+			break
+		}
 	}
-	return first
+	if !trustedPeer {
+		return peerIP.String(), nil
+	}
+	raw := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	if raw == "" || strings.Contains(raw, ",") {
+		return "", apperr.ErrInvalidParam
+	}
+	clientIP, err := netip.ParseAddr(raw)
+	if err != nil {
+		return "", apperr.ErrInvalidParam
+	}
+	return clientIP.Unmap().String(), nil
 }
 
 type refreshReq struct {

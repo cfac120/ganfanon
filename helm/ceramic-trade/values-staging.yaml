@@ -82,7 +82,11 @@ services:
     ssrCookieKey: CHANGE_ME   # GC55 必填（≥32B base64）；部署前经 Secret Manager 覆盖
   order-svc:
     replicaCount: 2
+    # 示例与 CI 网段；真实预发部署必须覆盖为 gateway 实际来源网段（GW2 / CT4）。
+    trustedProxyCIDRs: "10.0.0.0/24"
   user-svc:
+    # 示例与 CI 网段；真实预发部署必须覆盖为 gateway 实际来源网段（GW2 / U5）。
+    trustedProxyCIDRs: "10.0.0.0/24"
     auditPseudoPepper: CHANGE_ME  # L26 审计伪匿名 pepper（≥32B 随机值）；空则回退 MaskEmail + WARN
   ca-svc:
     masterKey: CHANGE_ME      # GC43 必填（≥32B base64）；部署前经 Secret Manager 覆盖

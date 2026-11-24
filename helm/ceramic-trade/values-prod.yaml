@@ -103,11 +103,15 @@ services:
       limits: { cpu: 1000m, memory: 512Mi }
   user-svc:
     replicaCount: 3
+    # 示例值：生产部署必须覆盖为 gateway 实际来源网段，禁止直接沿用（GW2 / U5）。
+    trustedProxyCIDRs: "10.0.0.0/24"
     auditPseudoPepper: CHANGE_ME  # L26 审计伪匿名 pepper（≥32B 随机值）；空则回退 MaskEmail + WARN
   product-svc:
     replicaCount: 3
   order-svc:
     replicaCount: 3
+    # 示例值：生产部署必须覆盖为 gateway 实际来源网段，禁止直接沿用（GW2 / CT4）。
+    trustedProxyCIDRs: "10.0.0.0/24"
     resources:
       requests: { cpu: 200m, memory: 512Mi }
       limits: { cpu: 2000m, memory: 1Gi }
