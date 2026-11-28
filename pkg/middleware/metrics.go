@@ -7,7 +7,8 @@ import (
 )
 
 // AuthRevocationCheckUnavailableTotal 统计 access token 吊销检查因 store 不可用而降级的次数
-// （> 0 持续 5min → 告警）。唯一递增点即 [JWTAuthWithRevocation]。
+// （> 0 持续 5min → 告警）。唯一递增点即 [verifyAccessToken]（`JWTAuthWithRevocation` /
+// `OptionalJWTAuth` 中间件与 token 级入口 [TokenAuthenticator] 共用）。
 var (
 	AuthRevocationCheckUnavailableTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "auth_revocation_check_unavailable_total",

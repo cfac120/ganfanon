@@ -101,6 +101,7 @@ services:
       CA_SVC_GRPC_ADDR: ca-svc:8086   # GC43 附表规范名（禁 CA_ADDRESS 别名）
     volumes:
       - ./logs:/app/logs
+      - mailpit_ca_data:/etc/ssl/certs:ro   # 系统根证书 + mailpit-cert-init 生成的本地 CA，供 STARTTLS 校验
     # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8081/health || exit 1"]
@@ -116,6 +117,8 @@ services:
       kafka:
         condition: service_healthy
       ca-svc:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
 
   # ============================================================
@@ -341,12 +344,16 @@ services:
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；MONGO_URI 是应用侧唯一入口（GC43 主表 MONGO_URI 行），
       # 多副本 WebSocket 路由用 Redis Pub/Sub 消息底板（§6.3）
-      MONGO_URI: mongodb://notify:${MONGO_PASSWORD:-notify-dev}@mongodb:27017/notify_db   # 凭证随根 .env（MONGO_PASSWORD，与 init-mongo.js 同源）
+      MONGO_URI: mongodb://${MONGO_USER:-notify}:${MONGO_PASSWORD:-notify-dev}@mongodb:27017/notify_db   # 凭证随根 .env（MONGO_USER / MONGO_PASSWORD，与 init-mongo.js 同源）
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
       USER_SVC_GRPC_ADDR: user-svc:8081   # 下游 gRPC（§2.5 / N21）——R400-4
+      # N14 六类邮件（N19）：SMTP_HOST 同为容器名覆盖（DP8）——.env 的 localhost:1025 在容器内指向自身，
+      # 够不到独立容器 mailpit（GC43 SMTP 默认值的落点，INF1）
+      SMTP_HOST: mailpit
     volumes:
       - ./logs:/app/logs
+      - mailpit_ca_data:/etc/ssl/certs:ro   # 系统根证书 + mailpit-cert-init 生成的本地 CA，供 STARTTLS 校验
     # R500-2：compose 级健康探活（REST 用 /health；纯 gRPC 用 METRICS_PORT 的 /metrics，口径见 INF2）
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8089/health || exit 1"]
@@ -362,4 +369,6 @@ services:
       kafka:
         condition: service_healthy
       user-svc:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy

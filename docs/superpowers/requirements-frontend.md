@@ -69,7 +69,7 @@
 |---|------|------|---------------|
 | FW6 | JWT access token 存内存（JS 变量），refresh token 存 localStorage。access token 过期时前端自动续期，刷新失败清除存储并跳转登录页 | access token 不持久化，refresh token 需 rotation+复用检测；**登录 / 刷新时服务端另下发 HttpOnly SSR 会话 cookie 供 gateway 首屏取数（GC55）**；**SSR 首屏按未登录渲染后（GC55 cookie 过期场景，GW9），前端立即以 refresh token 调 `POST /api/v1/auth/refresh`，成功则对认证区块（Header 用户名 / 可用优惠券 / inbox 未读）做一次 HTMX 局部刷新重建、不整页 reload，失败才跳转登录页** | J1-J11, U5-U6, GC55, GW9 |
 | FW7 | 所有 HTMX 请求自动携带 JWT：通过 HTMX `hx-headers` 全局配置注入 `Authorization: Bearer <token>`。原生 JS 手动从内存取 token | — | GW1 |
-| FW8 | 401 响应全局拦截：HTMX 请求收到 401 → 尝试 refresh token 续期 → 续期失败跳转登录页。WebSocket 收到 401 → 断开连接 | — | GW1, J5-J6 |
+| FW8 | 401 响应全局拦截：HTMX 请求收到 401 → 尝试 refresh token 续期 → 续期失败跳转登录页。WebSocket 握手 401 → 断开连接；连接被服务端以关闭码 `4401` 关闭（握手 token 到期，notify-svc N2）→ 先续期 access token 再立即重连（不做退避），重连后按 FW18 补投 | — | GW1, J5-J6 |
 | FW9 | 前端不自行构造 `X-User-ID` / `X-User-Role` 头——这些 header 由 Gateway 鉴权后注入（GW1），**且仅供下游日志与链路标注，不参与鉴权**；业务服务端一律用 `Authorization: Bearer` 中的 JWT 自行验签（M4 / 方案 §13.17）。前端仅传 JWT | — | GW1, M4 |
 
 **错误处理与 UI 反馈**
@@ -94,14 +94,14 @@
 |---|------|------|---------------|
 | FW16 | WebSocket 连接 URL：`wss://<host>/ws/chat?token=<JWT>`。notify-svc 握手验签，失败返回 401 | — | N1-N2 |
 | FW17 | 心跳保活：客户端响应服务端 30s ping，发送 pong。**客户端侧 60s 未收到任何帧（含服务端 30s ping）即主动判死并重连**（服务端判据为 60s 无 pong，N8；两侧判据差异为有意设计） | — | N7-N8 |
-| FW18 | 断线重连：指数退避 1s/2s/4s/8s…上限 30s。UI 显示连接状态指示器。**两条补投路径都要实现（N24 / 方案 §6.4）：** ① **重连**时以 `catchup_request` 帧携带 `last_seq`（本地已收到的最大会话序号，N44）触发离线补投，单次上限 200 条，超出则分页续拉，**补投完成前不得渲染新实时消息**；② **活连接 `seq` 跳号自愈**——连接未断但收到的 `seq` ≠ 本地 `last_seq + 1`（Redis Pub/Sub 订阅闪断丢帧）时，立即按当前 `last_seq` 主动补拉，**补拉期间缓存实时消息、补完按 `seq` 序回放**。只做 ① 会让"WS 健康但订阅闪断"的消息静默丢失 | — | N9, N24 |
+| FW18 | 断线重连：指数退避 1s/2s/4s/8s…上限 30s。UI 显示连接状态指示器。**两条补投路径都要实现（N24 / 方案 §6.4）：** ① **重连**时以 `catchup_request` 帧携带 `last_seq`（本地已收到的最大会话序号，N44）触发离线补投，单次上限 200 条，超出则分页续拉，**补投完成前不得渲染新实时消息**；② **活连接 `seq` 跳号自愈**——连接未断但收到的 `seq` ≠ 本地 `last_seq + 1`（Redis Pub/Sub 订阅闪断丢帧）时，立即按当前 `last_seq` 主动补拉，**补拉期间缓存实时消息、补完按 `seq` 序回放**。**缺口等待上限：**缺口序号在补拉后仍未出现时最多等待 30s（期间到达即按序回放），超时判为永久空洞——跳过该序号、把 `last_seq` 推进到已收到的最大序号并回放缓存消息，不得无限补拉（`seq` 单调递增、允许空洞，notify-svc N24 / N27）。只做 ① 会让"WS 健康但订阅闪断"的消息静默丢失 | — | N9, N24 |
 | FW19 | 多 Tab 共享连接：MVP 阶段允许多连接（N11），**不做 SharedWorker** | — | N11 |
 
 **富文本与渲染安全**
 
 | # | 约束 | 说明 | 关联后端需求 |
 |---|------|------|---------------|
-| FW20 | **富文本仅限产品描述**（渲染前做 XSS 过滤：服务端 bluemonday 为主，客户端信任服务端输出）；**询盘会话消息为纯文本，客户端一律 `textContent` 渲染**（GC38）；**`kind=product_list` 卡片由客户端模板渲染，payload 不得经 `innerHTML`** | — | N29-N30, GC38 |
+| FW20 | **富文本仅限产品描述**（渲染前做 XSS 过滤：服务端 bluemonday 为主，客户端信任服务端输出）；**询盘会话消息为纯文本，客户端一律 `textContent` 渲染**（notify-svc 的输出不做服务端出库过滤、原样下发，渲染端转义是唯一防线，GC38 登记例外；同款约束覆盖 `notification` 帧的 Toast、`unread_count` 与 inbox 列表的手写 JS 渲染——一律 `textContent`）；**`kind=product_list` 卡片由客户端模板渲染，payload 不得经 `innerHTML`** | — | N29-N30, GC38 |
 
 **跨端一致性**
 
@@ -187,9 +187,9 @@
 | CL18 | 各页面底部/侧边栏嵌入 WebSocket 询盘组件。连接认证与 URL 格式见 FW16。**售前询盘与售后共用同一条会话**——无独立"新询盘"入口、无询盘单对象，客户与绑定销售一条会话走到底。**客户无绑定销售时：** `/api/v1/users/me` 的 `sales_id` 为空（U23）→ 禁用输入框并展示"暂无专属销售，请等待分配"提示（对应 U8 `sales_assign result=unassigned` 待分配清单）；服务端按 N5 拒绝建连（不创建会话、不接收消息），前端不得绕过 | N1-N3, N5, U8, U23, FW16 |
 | CL19 | 前端从**内存**取 access token 拼接 WebSocket URL；页面刷新后内存为空，须先以 refresh token 调 `POST /api/v1/auth/refresh` 续期（FW8）再建连，**不得退化为从 localStorage 读 access token**。连接建立后服务端根据 sales_id 路由到绑定销售 | N3, N5, FW6, FW8 |
 | CL20 | 聊天 UI：消息列表 + 输入框 + 发送按钮。历史消息从 MongoDB 加载（SSR 初始渲染 + HTMX「加载更多」**游标分页**，FW26），按 `seq` 升序渲染 | N26-N27, N36 |
-| CL21 | 断线自动重连与心跳保活见 FW17/FW18，UI 显示连接状态指示器；**重连携 `last_seq` 触发离线补投、活连接 `seq` 跳号主动补拉，两条路径补齐前均不渲染后续实时消息** | N9, N24, FW17-FW18 |
-| CL65 | 消息发送幂等：客户端为每条消息生成 `client_msg_id`，WS 重发不产生重复消息；发送失败本地标记"未送达"并支持手动重发。**消息先落库再推送**，对方离线时由其重连补投取得，前端无需做本地队列 | N28, N31 |
-| CL66 | 会话未读数与 inbox 未读数**分列**：询盘会话消息不进 inbox，两类红点各自独立计数、不得合并展示；分别取自 `GET /api/v1/conversations/unread-count`（N40）与 `GET /api/v1/notifications/unread-count`（N25），**两个独立端点各自轮询**。**会话未读数的清零**：打开会话 / 滚动到底时调 `POST /api/v1/conversations/{id}/read`（body `last_read_seq`，单调推进，N42 / FE13），成功后重新拉 `conversations/unread-count` 刷新红点——**没有该上报动作会话红点不会消失**；**发送方不回读自己的消息**（落库时服务端已将其 `last_read_seq` 推进，N42） | N25, N26, N33, N40, N42 |
+| CL21 | 断线自动重连与心跳保活见 FW17/FW18，UI 显示连接状态指示器；**重连携 `last_seq` 触发离线补投、活连接 `seq` 跳号主动补拉，两条路径补齐前均不渲染后续实时消息**（缺口 30s 内未补齐按永久空洞跳过，FW18） | N9, N24, FW17-FW18 |
+| CL65 | 消息发送幂等：客户端为每条消息生成 `client_msg_id`，WS 重发不产生重复消息；发送失败本地标记"未送达"并支持手动重发。**消息先落库再推送**，对方离线时由其重连补投取得，前端无需做本地队列。客户端以 `send_message` 帧发送，以 `send_ack`（携 `seq`）判定送达、以 `error` 帧判定失败（notify-svc N44）；手动重发复用同一 `client_msg_id`，服务端按幂等回执返回既有 `seq`（N28） | N28, N31 |
+| CL66 | 会话未读数与 inbox 未读数**分列**：询盘会话消息不进 inbox，两类红点各自独立计数、不得合并展示；分别取自 `GET /api/v1/conversations/unread-count`（N40）与 `GET /api/v1/notifications/unread-count`（N25），**两个独立端点各自轮询**。**会话未读数的清零**：打开会话 / 滚动到底时调 `POST /api/v1/conversations/{id}/read`（body `last_read_seq`（须为整数且 `0 ≤ 提交值 ≤ 当前 last_seq`，越界返回 400 且不写位点），单调推进，N42 / FE13），成功后重新拉 `conversations/unread-count` 刷新红点——**没有该上报动作会话红点不会消失**；**发送方不回读自己的消息**（落库时服务端已将其 `last_read_seq` 推进，N42） | N25, N26, N33, N40, N42 |
 
 ### 2.5 询价车
 
@@ -238,7 +238,7 @@
 | CL44 | 取消订单（按 OR8 四段规则控制按钮与警示文案）：**PENDING** 可取消（**券回滚为幂等动作**——OR7 仅对 `coupon_id` 非空的订单调 `RollbackCoupon`、无券跳过，覆盖"核销成功但推进未完成"的窗口；通常尚未核销，故对话框**不必**把"回滚优惠券"列为必然动作，但也不得声明"不会回滚券"）；**CONFIRMED ~ SUPPLIER_SELECTED** 可取消，确认对话框须列明将执行的动作（退定金 + 作废合同 + 中止竞价 + 回滚优惠券）；**IN_PRODUCTION ~ QC_PASSED** 可取消但**不退定金、已核销优惠券不予退回**（须明确警示）；**SHIPPED 及之后**按钮不可用 | OR7-OR8 |
 | CL45 | 生产进度查看：IN_PRODUCTION 及之后展示 fulfillment_progress 记录（工序完成情况、百分比、更新时间，按更新时间倒序） | FF2 |
 | CL46 | 质检结果查看：IN_PRODUCTION 及之后展示质检结果（**通过与不通过事件层共用 #13、此处展示最新一条记录（多次录入按时间倒序可折叠查看全部，数据源为 OR11 详情的 `qc_reports[]`，与 FF6「每次录入各一条 #13」对齐），携 `result=passed\|failed` 与 `rework_reason`**，**无独立「质检中」状态**（质检结果在 `IN_PRODUCTION` 内录入，FF3 / FF6）；质检通过后订单推进 `QC_PASSED` 并展示该节点（OR1 / FF5））+ 质检报告链接（**`order-media` 私有 bucket，下载需后端签发预签名 GET URL，1h 过期，FW14**；**逐份报告按 `?object_key=` 各自申请（object_key 取自订单详情响应 OR11 的 `report_object_keys`）**（§9.3），可见范围为驻场监造 / 绑定销售 / 管理 / 高级管理 / 客户本人，**供应商不可下载**（`purpose=qc_report`，AD30）） | FF4-FF6, FW14, GC29 |
-| CL47 | 物流信息查看：SHIPPED 及之后展示船名/航次/柜号/ETD + 电子提单下载链接（同 CL46 私有 bucket 口径，**逐对象按需重签 1h，object_key 取自订单详情响应 OR11 的 `bl_object_key`**，§9.3）。**inbox 通知与 #17 邮件不下发任何下载链接**，正文只附「到订单详情页重新获取」的引导文案；#16 邮件中的提单是**附件**而非链接（其内部 24h URL 仅经 Kafka 传给 notify-svc，不下发给前端，FF8 / GC29），因此不存在「邮件里的链接过期」这一场景 | FF7-FF8, N14, N19 |
+| CL47 | 物流信息查看：SHIPPED 及之后展示船名/航次/柜号/ETD + 电子提单下载链接（同 CL46 私有 bucket 口径，**逐对象按需重签 1h，object_key 取自订单详情响应 OR11 的 `bl_object_key`**，§9.3）。**inbox 通知与邮件一律不下发任何下载链接**，#16 的邮件与 inbox 正文只附「到订单详情页重新获取」的引导文案（适用范围以 notify-svc N43 为唯一口径）；#16 邮件中的提单是**附件**而非链接（其内部 24h URL 仅经 Kafka 传给 notify-svc，不下发给前端，FF8 / GC29），因此不存在「邮件里的链接过期」这一场景 | FF7-FF8, N14, N19 |
 | CL48 | 确认验收：SHIPPED 状态展示"确认验收"按钮 → 创建尾款支付单并跳转模拟收银台（CL34）→ 支付成功 SHIPPED → COMPLETED。**尾款支付成功与订单完成是同一时刻，合并为一条 #19**（FF9 / PAY13） | FF9 |
 
 ### 2.9 消息中心
@@ -247,7 +247,7 @@
 |---|------|-------------|
 | CL54 | 站内消息 inbox 列表：SSR 渲染（标题/内容摘要/时间/已读状态），**游标分页**（`created_at` + `_id`）+ HTMX「加载更多」（FW26，**不用页码、不用 `skip`**） | N32, N34, N36 |
 | CL55 | 消息详情：点击展开完整内容，单条置已读；另提供"全部已读"批量操作。**业务回链：`ref_type=coupon_instance` 时跳转 CL8 / CL24 可用券区域并定位该券；券已使用、已过期或已不在可用列表时留在消息详情并显示对应状态，不跳空白页；其他 `ref_type` 按既有业务详情路由处理，缺路由时仅展开详情、不伪造链接** | N33, N36 |
-| CL56 | 未读红点：**30–60s 轮询 `GET /api/v1/notifications/unread-count`**（FW25，不可移除）。**WS 在线时的 Toast / 角标适用于收到 WS 帧的角色：销售 #10、高级管理 #22、供应商 #8 / #10 / #33（N13 / SP12 / SP21）；客户侧 inbox 无 WS 通道（#1 经询盘组件呈现），一律靠 30–60s 轮询。**全矩阵仅 5 条走 WS（#1 在线询盘 / #8 报价即将截止 / #10 供应商已选定 / #22 待选定供应商 / #33 竞价中止；**客户端仅涉及 #1**），其余 14 条**不走 WS**（前端不得为其维护 WS 帧类型），其中 6 条另有邮件通道、8 条仅 inbox；均靠 30–60s 轮询兜底送达 | N13-N15, N22-N23, N25 |
+| CL56 | 未读红点：**30–60s 轮询 `GET /api/v1/notifications/unread-count`**（FW25，不可移除；WS 在线时可由服务端 `unread_count` 帧推送同值以降低轮询频率，notify-svc N25 / N44）。**WS 在线时的 Toast / 角标（文案一律 `textContent` 渲染，服务端不做出库过滤，FW20）适用于收到 WS 帧的角色：销售 #10、高级管理 #22、供应商 #8 / #10 / #33（N13 / SP12 / SP21）；客户侧 inbox 无 WS 通道（#1 经询盘组件呈现），一律靠 30–60s 轮询。**全矩阵仅 5 条走 WS（#1 在线询盘 / #8 报价即将截止 / #10 供应商已选定 / #22 待选定供应商 / #33 竞价中止；**客户端仅涉及 #1**），其余 14 条**不走 WS**（前端不得为其维护 WS 帧类型），其中 6 条另有邮件通道、8 条仅 inbox；均靠 30–60s 轮询兜底送达 | N13-N15, N22-N23, N25 |
 | CL57 | 消息类型区分：**inbox 通知**（全矩阵口径 18 条事件——除 #1 外全部写 inbox，N22；TTL 180 天；**各角色实际 inbox 子集见 AD72**）与**询盘会话消息**（独立集合、独立未读计数，见 2.4）分列展示，不混排；询盘入口在会话页，inbox 仅展示通知 | N16, N26, N35 |
 
 ---
@@ -416,7 +416,7 @@
 |---|------|-------------|
 | AD75 | **Saga 补偿失败列表**：`saga_compensations.status=FAILED`（指数退避 1s→30s、最多 10 次耗尽）的条目，展示订单号 / 补偿动作 / 失败原因 / 重试次数，支持人工重放；`refund_after_cancel` / `refund_after_completed` 行另展示 `payment_biz_no` 以便定位支付单。端点：`GET /api/v1/admin/ops/saga-compensations` + `POST /api/v1/admin/ops/saga-compensations/{id}/replay` | OR13, OR20 |
 | AD76 | **支付重开超限列表**：同一 `{order_id}-{payment_type}` 已受理（`payment_no` 非空）支付单累计达 **5** 张（`FailedPrecondition` + `payment_reopen_exhausted_total` 递增）的订单，须人工介入处理。端点：`GET /api/v1/admin/ops/payment-reopen-exhausted` | PAY17, OR20 |
-| AD77 | **死信重放（两类）**：发布侧 `outbox_dead_letter` 表条目（`delivery_attempts` 达 10，**库表死信、非 Kafka DLQ topic**）+ 发布侧指标 `outbox_dead_letter_total{topic,event_type}`；消费侧 `consumer_dead_letter`（GC16 / OB7；notify-svc 为 MongoDB 集合，N37）+ 消费侧指标 `kafka_dlq_total{consumer_group,topic}`（**该指标不表示 Kafka DLQ topic 投递**——本项目无 DLQ topic、死信一律落库表 OB5 / OB7；按 GC52 原义计「消费端重试耗尽、写入 `consumer_dead_letter`」的次数，由 `pkg/outbox` 的 `Process` 在 `consumer_dead_letter` 落盘成功后递增、**应设告警**）——展示事件类型 / payload / 失败原因，支持人工重放。端点：`GET /api/v1/admin/ops/{service}/dead-letters` + `POST /api/v1/admin/ops/{service}/dead-letters/{id}/replay`（**order-svc / user-svc / sourcing-svc / product-svc / notify-svc 五个服务各一份**，页面按服务维度分别拉取；**`{service}` 取所选服务名，白名单与非法值口径见 §九 通用约定 ⑥**）；**`replayable=true` 的 #16 过期附件重放按 N20 降级为无附件邮件，响应 `degraded=true` 时前端提示「已无附件重放」而非报错**；`SHIPPED` 滞留订单列表与"标记完结"另用 `GET /api/v1/admin/ops/stuck-orders` + `POST /api/v1/admin/ops/stuck-orders/{id}/finish`；**端点响应字段清单见 OR20 ①（saga）/ ②（支付重开超限）/ ③（卡单滞留）/ ④（死信列表与重放，MySQL 两类 + notify-svc MongoDB 集合的归一字段名）** | EV7, EV8, OR20 |
+| AD77 | **死信重放（两类）**：发布侧 `outbox_dead_letter` 表条目（`delivery_attempts` 达 10，**库表死信、非 Kafka DLQ topic**）+ 发布侧指标 `outbox_dead_letter_total{topic,event_type}`；消费侧 `consumer_dead_letter`（GC16 / OB7；notify-svc 为 MongoDB 集合，N37）+ 消费侧指标 `kafka_dlq_total{consumer_group,topic}`（**该指标不表示 Kafka DLQ topic 投递**——本项目无 DLQ topic、死信一律落库表 OB5 / OB7；按 GC52 原义计「消费端重试耗尽、写入 `consumer_dead_letter`」的次数，MySQL 侧由 `pkg/outbox` 的 `Process` 在 `consumer_dead_letter` 落盘成功后递增；notify-svc 的 MongoDB 等效实现复用 `pkg/outbox.NewConsumerMetrics`、在消费死信集合落盘成功后同款递增（GC52）、**应设告警**）——展示事件类型 / payload / 失败原因，支持人工重放。端点：`GET /api/v1/admin/ops/{service}/dead-letters` + `POST /api/v1/admin/ops/{service}/dead-letters/{id}/replay`（**order-svc / user-svc / sourcing-svc / product-svc / notify-svc 五个服务各一份**，页面按服务维度分别拉取；**`{service}` 取所选服务名，白名单与非法值口径见 §九 通用约定 ⑥**）；**`replayable=true` 的 #16 过期附件重放按 N20 降级为无附件邮件，响应 `degraded=true` 时前端提示「已无附件重放」而非报错**；`SHIPPED` 滞留订单列表与"标记完结"另用 `GET /api/v1/admin/ops/stuck-orders` + `POST /api/v1/admin/ops/stuck-orders/{id}/finish`；**端点响应字段清单见 OR20 ①（saga）/ ②（支付重开超限）/ ③（卡单滞留）/ ④（死信列表与重放，MySQL 两类 + notify-svc MongoDB 集合的归一字段名）** | EV7, EV8, OR20 |
 
 ### 3.16 通知中心（全部内部角色）
 

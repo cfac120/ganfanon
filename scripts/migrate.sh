@@ -13,7 +13,8 @@
 #   - batch2（引用 batch1，必须串行）：sourcing-svc（供应商副本 <- user-svc）-> order-svc
 #     （order_db 引用 user_id / product_id / sales_id / 证书）
 #   - notify-svc 使用 MongoDB，索引由 scripts/init-mongo.js 在容器首次启动时创建
-#     （docker-compose.infra.yml 与 helm infra-initdb-configmaps.yaml 挂载），不在本脚本内
+#     （docker-compose.infra.yml 与 helm infra-initdb-configmaps.yaml 挂载），不在本脚本内；
+#     对既有卷重放索引用 `make mongo-init`（K8s 侧由 helm 迁移 hook Job 每次升级重放）
 #   - 迁移 SQL 单一事实源 = services/<svc>/migrations/（chart 内副本由 `make helm-sync-migrations` 同步）
 #   - DSN 从仓库根 .env 读取：MIGRATE_DSN_<SERVICE>（服务名大写、连字符换下划线）
 #
@@ -153,7 +154,7 @@ cmd_up() {
     migrate_up_one "$svc" || return 1
   done
 
-  echo "== notify-svc：MongoDB 索引由 scripts/init-mongo.js 在容器首次启动时初始化，本脚本跳过"
+  echo "== notify-svc：MongoDB 索引由 scripts/init-mongo.js 在容器首次启动时初始化，本脚本跳过（既有卷重放：make mongo-init）"
   echo "migrate up 完成（本次实际执行的服务见上方前置检查的 plan 行）"
 }
 

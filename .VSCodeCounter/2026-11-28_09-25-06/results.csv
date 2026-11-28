@@ -1,0 +1,759 @@
+"filename", "language", "MS SQL", "Go Module File", "Go", "Go Checksum File", "Docker", "Go Work File", "YAML", "Markdown", "Makefile", "JSON", "Shell Script", "JavaScript", "Ignore", "Python", "Protocol Buffers", "comment", "blank", "total"
+"/home/cfac120/ganfanon/.claude/settings.local.json", "JSON", 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 1, 16
+"/home/cfac120/ganfanon/.dockerignore", "Ignore", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 2, 1, 14
+"/home/cfac120/ganfanon/.github/workflows/cd.yml", "YAML", 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 14, 8, 54
+"/home/cfac120/ganfanon/.github/workflows/ci.yml", "YAML", 0, 0, 0, 0, 0, 0, 383, 0, 0, 0, 0, 0, 0, 0, 0, 123, 62, 568
+"/home/cfac120/ganfanon/CLAUDE.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 24, 108
+"/home/cfac120/ganfanon/Makefile", "Makefile", 0, 0, 0, 0, 0, 0, 0, 0, 106, 0, 0, 0, 0, 0, 0, 37, 29, 172
+"/home/cfac120/ganfanon/README.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 0, 0, 0, 0, 0, 18, 72
+"/home/cfac120/ganfanon/configs/filebeat.yml", "YAML", 0, 0, 0, 0, 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 0, 19, 8, 83
+"/home/cfac120/ganfanon/configs/grafana/datasources/prometheus.yml", "YAML", 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 12
+"/home/cfac120/ganfanon/configs/prometheus.yml", "YAML", 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 10, 5, 36
+"/home/cfac120/ganfanon/docker-compose.infra.yml", "YAML", 0, 0, 0, 0, 0, 0, 277, 0, 0, 0, 0, 0, 0, 0, 0, 86, 17, 380
+"/home/cfac120/ganfanon/docker-compose.yml", "YAML", 0, 0, 0, 0, 0, 0, 308, 0, 0, 0, 0, 0, 0, 0, 0, 57, 10, 375
+"/home/cfac120/ganfanon/docs/research/flutter-web-feasibility.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 212, 0, 0, 0, 0, 0, 0, 0, 0, 76, 288
+"/home/cfac120/ganfanon/docs/superpowers/backup/2026-09-13-baseline/README.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 7, 22
+"/home/cfac120/ganfanon/docs/superpowers/backup/2026-09-13-baseline/ganfanon.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 1019, 0, 0, 0, 0, 0, 0, 0, 0, 334, 1353
+"/home/cfac120/ganfanon/docs/superpowers/backup/2026-09-13-baseline/requirements-frontend.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 398, 0, 0, 0, 0, 0, 0, 0, 0, 106, 504
+"/home/cfac120/ganfanon/docs/superpowers/backup/2026-09-13-baseline/requirements.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 1119, 0, 0, 0, 0, 0, 0, 0, 0, 201, 1320
+"/home/cfac120/ganfanon/docs/superpowers/requirements-frontend.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 398, 0, 0, 0, 0, 0, 0, 0, 0, 106, 504
+"/home/cfac120/ganfanon/docs/superpowers/requirements-governance.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 109, 0, 0, 0, 0, 0, 0, 0, 0, 36, 145
+"/home/cfac120/ganfanon/docs/superpowers/requirements-id-registry.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 14, 59
+"/home/cfac120/ganfanon/docs/superpowers/requirements-index.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 55, 0, 0, 0, 0, 0, 0, 0, 0, 11, 66
+"/home/cfac120/ganfanon/docs/superpowers/requirements.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 964, 0, 0, 0, 0, 0, 0, 0, 0, 169, 1133
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.1-user-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 0, 0, 0, 0, 0, 9, 63
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.2-product-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 7, 46
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.3-4.5-ca-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 16, 85
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.4-payment-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 8, 40
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.6-sourcing-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 6, 40
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.7-order-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 97, 0, 0, 0, 0, 0, 0, 0, 0, 21, 118
+"/home/cfac120/ganfanon/docs/superpowers/requirements/4.8-notify-svc.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 82, 0, 0, 0, 0, 0, 0, 0, 0, 20, 102
+"/home/cfac120/ganfanon/ganfanon.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 1021, 0, 0, 0, 0, 0, 0, 0, 0, 334, 1355
+"/home/cfac120/ganfanon/go.work", "Go Work File", 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 15
+"/home/cfac120/ganfanon/helm/ceramic-trade/Chart.yaml", "YAML", 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 7, 1, 14
+"/home/cfac120/ganfanon/helm/ceramic-trade/files/init-es.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 95, 0, 0, 0, 0, 33, 11, 139
+"/home/cfac120/ganfanon/helm/ceramic-trade/files/init-kafka-topics.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0, 0, 7, 8, 45
+"/home/cfac120/ganfanon/helm/ceramic-trade/files/init-rustfs.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66, 0, 0, 0, 0, 25, 13, 104
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000001_create_certificates.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000001_create_certificates.up.sql", "MS SQL", 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 2, 35
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000002_create_ca_root.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000002_create_ca_root.up.sql", "MS SQL", 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 1, 14
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000004_create_contracts.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000004_create_contracts.up.sql", "MS SQL", 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000005_create_signatures.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/ca-svc/000005_create_signatures.up.sql", "MS SQL", 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 2, 18
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/order-svc/000001_create_order_tables.down.sql", "MS SQL", 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 11
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/order-svc/000001_create_order_tables.up.sql", "MS SQL", 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 10, 164
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/order-svc/000002_create_outbox.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/order-svc/000002_create_outbox.up.sql", "MS SQL", 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 3, 39
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/order-svc/000003_create_consumer_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/order-svc/000003_create_consumer_tables.up.sql", "MS SQL", 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 30
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/payment-svc/000001_create_payment_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 6
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/payment-svc/000001_create_payment_tables.up.sql", "MS SQL", 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 2, 42
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/product-svc/000001_create_product_tables.down.sql", "MS SQL", 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 8
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/product-svc/000001_create_product_tables.up.sql", "MS SQL", 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 11, 105
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/product-svc/000002_create_coupon_tables.down.sql", "MS SQL", 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/product-svc/000002_create_coupon_tables.up.sql", "MS SQL", 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 5, 85
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/product-svc/000003_create_consumer_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/product-svc/000003_create_consumer_tables.up.sql", "MS SQL", 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 29
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/sourcing-svc/000001_create_sourcing_tables.down.sql", "MS SQL", 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 8
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/sourcing-svc/000001_create_sourcing_tables.up.sql", "MS SQL", 57, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 7, 87
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/sourcing-svc/000002_create_outbox.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/sourcing-svc/000002_create_outbox.up.sql", "MS SQL", 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 3, 37
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/sourcing-svc/000003_create_consumer_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/sourcing-svc/000003_create_consumer_tables.up.sql", "MS SQL", 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 30
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/user-svc/000001_create_users.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/user-svc/000001_create_users.up.sql", "MS SQL", 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 3, 55
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/user-svc/000002_create_supplier_tags.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/user-svc/000002_create_supplier_tags.up.sql", "MS SQL", 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 2, 18
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/user-svc/000003_create_outbox.down.sql", "MS SQL", 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4
+"/home/cfac120/ganfanon/helm/ceramic-trade/migrations/user-svc/000003_create_outbox.up.sql", "MS SQL", 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 4, 45
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/backup-cronjobs.yaml", "YAML", 0, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0, 0, 0, 0, 15, 1, 92
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/configmap.yaml", "YAML", 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 37, 3, 85
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/deployments.yaml", "YAML", 0, 0, 0, 0, 0, 0, 142, 0, 0, 0, 0, 0, 0, 0, 0, 41, 1, 184
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/gateway-ingress.yaml", "YAML", 0, 0, 0, 0, 0, 0, 49, 0, 0, 0, 0, 0, 0, 0, 0, 17, 1, 67
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/infra-elasticsearch-netpol.yaml", "YAML", 0, 0, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 0, 9, 1, 38
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/infra-init-jobs.yaml", "YAML", 0, 0, 0, 0, 0, 0, 166, 0, 0, 0, 0, 0, 0, 0, 0, 9, 1, 176
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/infra-initdb-configmaps.yaml", "YAML", 0, 0, 0, 0, 0, 0, 97, 0, 0, 0, 0, 0, 0, 0, 0, 8, 14, 119
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/infra-networkpolicies.yaml", "YAML", 0, 0, 0, 0, 0, 0, 179, 0, 0, 0, 0, 0, 0, 0, 0, 30, 1, 210
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/infra-observability.yaml", "YAML", 0, 0, 0, 0, 0, 0, 445, 0, 0, 0, 0, 0, 0, 0, 0, 43, 12, 500
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/infra-statefulsets.yaml", "YAML", 0, 0, 0, 0, 0, 0, 459, 0, 0, 0, 0, 0, 0, 0, 0, 30, 7, 496
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/ingress-controller-configmap.yaml", "YAML", 0, 0, 0, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 21
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/migration-hook.yaml", "YAML", 0, 0, 0, 0, 0, 0, 201, 0, 0, 0, 0, 0, 0, 0, 0, 46, 3, 250
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/migrations-configmaps.yaml", "YAML", 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 20
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/networkpolicy.yaml", "YAML", 0, 0, 0, 0, 0, 0, 71, 0, 0, 0, 0, 0, 0, 0, 0, 32, 1, 104
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/secrets.yaml", "YAML", 0, 0, 0, 0, 0, 0, 121, 0, 0, 0, 0, 0, 0, 0, 0, 34, 1, 156
+"/home/cfac120/ganfanon/helm/ceramic-trade/templates/services.yaml", "YAML", 0, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0, 0, 10, 2, 56
+"/home/cfac120/ganfanon/helm/ceramic-trade/values-dev.yaml", "YAML", 0, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0, 0, 0, 0, 10, 5, 91
+"/home/cfac120/ganfanon/helm/ceramic-trade/values-prod.yaml", "YAML", 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 21, 7, 128
+"/home/cfac120/ganfanon/helm/ceramic-trade/values-staging.yaml", "YAML", 0, 0, 0, 0, 0, 0, 78, 0, 0, 0, 0, 0, 0, 0, 0, 12, 5, 95
+"/home/cfac120/ganfanon/helm/ceramic-trade/values.yaml", "YAML", 0, 0, 0, 0, 0, 0, 279, 0, 0, 0, 0, 0, 0, 0, 0, 87, 30, 396
+"/home/cfac120/ganfanon/pkg/apperr/errors.go", "Go", 0, 0, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 78, 17, 211
+"/home/cfac120/ganfanon/pkg/apperr/errors_internal_test.go", "Go", 0, 0, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 12, 137
+"/home/cfac120/ganfanon/pkg/apperr/errors_test.go", "Go", 0, 0, 258, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 29, 317
+"/home/cfac120/ganfanon/pkg/apperr/grpc.go", "Go", 0, 0, 57, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 9, 91
+"/home/cfac120/ganfanon/pkg/apperr/grpc_test.go", "Go", 0, 0, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 12, 179
+"/home/cfac120/ganfanon/pkg/certreason/reason.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 48
+"/home/cfac120/ganfanon/pkg/certreason/reason_test.go", "Go", 0, 0, 37, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 42
+"/home/cfac120/ganfanon/pkg/config/config.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 98, 25, 290
+"/home/cfac120/ganfanon/pkg/config/config_test.go", "Go", 0, 0, 382, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 70, 104, 556
+"/home/cfac120/ganfanon/pkg/db/dbtest/verify.go", "Go", 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 12, 87
+"/home/cfac120/ganfanon/pkg/db/dbtest/verify_test.go", "Go", 0, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 21, 114
+"/home/cfac120/ganfanon/pkg/db/helper.go", "Go", 0, 0, 240, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 105, 24, 369
+"/home/cfac120/ganfanon/pkg/db/helper_test.go", "Go", 0, 0, 385, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 62, 479
+"/home/cfac120/ganfanon/pkg/db/insert.go", "Go", 0, 0, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 17, 136
+"/home/cfac120/ganfanon/pkg/db/insert_test.go", "Go", 0, 0, 210, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 48, 284
+"/home/cfac120/ganfanon/pkg/db/mysql.go", "Go", 0, 0, 55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 11, 93
+"/home/cfac120/ganfanon/pkg/db/mysql_internal_test.go", "Go", 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8, 42
+"/home/cfac120/ganfanon/pkg/db/mysql_test.go", "Go", 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 21, 163
+"/home/cfac120/ganfanon/pkg/db/scan.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 74, 28, 269
+"/home/cfac120/ganfanon/pkg/db/scan_internal_test.go", "Go", 0, 0, 93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 8, 120
+"/home/cfac120/ganfanon/pkg/db/scan_test.go", "Go", 0, 0, 442, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 95, 557
+"/home/cfac120/ganfanon/pkg/db/tag_internal_test.go", "Go", 0, 0, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 4, 32
+"/home/cfac120/ganfanon/pkg/go.mod", "Go Module File", 0, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 118
+"/home/cfac120/ganfanon/pkg/go.sum", "Go Checksum File", 0, 0, 0, 297, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 298
+"/home/cfac120/ganfanon/pkg/grpcx/auth.go", "Go", 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 12, 146
+"/home/cfac120/ganfanon/pkg/grpcx/auth_test.go", "Go", 0, 0, 107, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 15, 139
+"/home/cfac120/ganfanon/pkg/grpcx/chain.go", "Go", 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 36, 10, 110
+"/home/cfac120/ganfanon/pkg/grpcx/chain_test.go", "Go", 0, 0, 304, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 44, 373
+"/home/cfac120/ganfanon/pkg/grpcx/circuitbreaker.go", "Go", 0, 0, 204, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 59, 23, 286
+"/home/cfac120/ganfanon/pkg/grpcx/circuitbreaker_internal_test.go", "Go", 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 6, 52
+"/home/cfac120/ganfanon/pkg/grpcx/circuitbreaker_test.go", "Go", 0, 0, 363, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 56, 486
+"/home/cfac120/ganfanon/pkg/grpcx/metrics.go", "Go", 0, 0, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 12, 118
+"/home/cfac120/ganfanon/pkg/grpcx/metrics_test.go", "Go", 0, 0, 153, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 24, 195
+"/home/cfac120/ganfanon/pkg/grpcx/retry.go", "Go", 0, 0, 92, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 36, 20, 148
+"/home/cfac120/ganfanon/pkg/grpcx/retry_internal_test.go", "Go", 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 30
+"/home/cfac120/ganfanon/pkg/grpcx/retry_test.go", "Go", 0, 0, 237, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 48, 334
+"/home/cfac120/ganfanon/pkg/grpcx/server.go", "Go", 0, 0, 41, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 7, 90
+"/home/cfac120/ganfanon/pkg/grpcx/server_test.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 26, 214
+"/home/cfac120/ganfanon/pkg/grpcx/statsauth.go", "Go", 0, 0, 79, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 36, 10, 125
+"/home/cfac120/ganfanon/pkg/grpcx/statsauth_test.go", "Go", 0, 0, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 28, 151
+"/home/cfac120/ganfanon/pkg/grpcx/testhelpers_test.go", "Go", 0, 0, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 7, 46
+"/home/cfac120/ganfanon/pkg/grpcx/timeout.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 6, 51
+"/home/cfac120/ganfanon/pkg/grpcx/timeout_test.go", "Go", 0, 0, 94, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 16, 115
+"/home/cfac120/ganfanon/pkg/health/checkers.go", "Go", 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 13, 49
+"/home/cfac120/ganfanon/pkg/health/checkers_test.go", "Go", 0, 0, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 85
+"/home/cfac120/ganfanon/pkg/health/grpc_health.go", "Go", 0, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61, 16, 164
+"/home/cfac120/ganfanon/pkg/health/grpc_health_test.go", "Go", 0, 0, 272, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 62, 64, 398
+"/home/cfac120/ganfanon/pkg/health/health.go", "Go", 0, 0, 78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 38, 12, 128
+"/home/cfac120/ganfanon/pkg/health/health_internal_test.go", "Go", 0, 0, 47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 10, 65
+"/home/cfac120/ganfanon/pkg/health/health_test.go", "Go", 0, 0, 168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 44, 240
+"/home/cfac120/ganfanon/pkg/health/kafkacheck/checker.go", "Go", 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 8, 59
+"/home/cfac120/ganfanon/pkg/health/kafkacheck/checker_test.go", "Go", 0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 13, 82
+"/home/cfac120/ganfanon/pkg/jwtx/jwt.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 93, 18, 278
+"/home/cfac120/ganfanon/pkg/jwtx/jwt_test.go", "Go", 0, 0, 363, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 59, 43, 465
+"/home/cfac120/ganfanon/pkg/jwtx/metrics.go", "Go", 0, 0, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 4, 33
+"/home/cfac120/ganfanon/pkg/jwtx/refresh.go", "Go", 0, 0, 93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 41, 13, 147
+"/home/cfac120/ganfanon/pkg/jwtx/refresh_test.go", "Go", 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 15, 78
+"/home/cfac120/ganfanon/pkg/jwtx/roles.go", "Go", 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 4, 36
+"/home/cfac120/ganfanon/pkg/jwtx/roles_test.go", "Go", 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 8, 55
+"/home/cfac120/ganfanon/pkg/locale/country.go", "Go", 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 41
+"/home/cfac120/ganfanon/pkg/locale/language.go", "Go", 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 5, 54
+"/home/cfac120/ganfanon/pkg/locale/locale_internal_test.go", "Go", 0, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 12, 85
+"/home/cfac120/ganfanon/pkg/locale/locale_test.go", "Go", 0, 0, 109, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 13, 142
+"/home/cfac120/ganfanon/pkg/locale/region.go", "Go", 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 9, 71
+"/home/cfac120/ganfanon/pkg/logger/audit.go", "Go", 0, 0, 316, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 119, 39, 474
+"/home/cfac120/ganfanon/pkg/logger/audit_internal_test.go", "Go", 0, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 17, 91
+"/home/cfac120/ganfanon/pkg/logger/audit_test.go", "Go", 0, 0, 483, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 76, 84, 643
+"/home/cfac120/ganfanon/pkg/logger/logger.go", "Go", 0, 0, 457, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 153, 68, 678
+"/home/cfac120/ganfanon/pkg/logger/logger_test.go", "Go", 0, 0, 892, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 94, 134, 1120
+"/home/cfac120/ganfanon/pkg/middleware/httpmetrics.go", "Go", 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 7, 62
+"/home/cfac120/ganfanon/pkg/middleware/httpmetrics_internal_test.go", "Go", 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 12, 68
+"/home/cfac120/ganfanon/pkg/middleware/jwt.go", "Go", 0, 0, 183, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 30, 315
+"/home/cfac120/ganfanon/pkg/middleware/jwt_internal_test.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 9, 35
+"/home/cfac120/ganfanon/pkg/middleware/jwt_optional_test.go", "Go", 0, 0, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 25, 146
+"/home/cfac120/ganfanon/pkg/middleware/jwt_test.go", "Go", 0, 0, 275, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 37, 63, 375
+"/home/cfac120/ganfanon/pkg/middleware/jwt_token_test.go", "Go", 0, 0, 164, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 32, 219
+"/home/cfac120/ganfanon/pkg/middleware/metrics.go", "Go", 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 5, 37
+"/home/cfac120/ganfanon/pkg/middleware/metrics_internal_test.go", "Go", 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 5, 48
+"/home/cfac120/ganfanon/pkg/middleware/paging.go", "Go", 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 2, 17
+"/home/cfac120/ganfanon/pkg/middleware/paging_test.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 67
+"/home/cfac120/ganfanon/pkg/middleware/ratelimit.go", "Go", 0, 0, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 112, 38, 404
+"/home/cfac120/ganfanon/pkg/middleware/ratelimit_internal_test.go", "Go", 0, 0, 189, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 41, 39, 269
+"/home/cfac120/ganfanon/pkg/middleware/ratelimit_test.go", "Go", 0, 0, 605, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 114, 101, 820
+"/home/cfac120/ganfanon/pkg/middleware/rbac.go", "Go", 0, 0, 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 6, 50
+"/home/cfac120/ganfanon/pkg/middleware/rbac_test.go", "Go", 0, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 16, 120
+"/home/cfac120/ganfanon/pkg/otelx/export_test.go", "Go", 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 9, 63
+"/home/cfac120/ganfanon/pkg/otelx/otelx.go", "Go", 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 86, 21, 267
+"/home/cfac120/ganfanon/pkg/otelx/otelx_test.go", "Go", 0, 0, 328, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58, 44, 430
+"/home/cfac120/ganfanon/pkg/outbox/config.go", "Go", 0, 0, 193, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 46, 36, 275
+"/home/cfac120/ganfanon/pkg/outbox/config_internal_test.go", "Go", 0, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 16, 118
+"/home/cfac120/ganfanon/pkg/outbox/config_test.go", "Go", 0, 0, 183, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 206
+"/home/cfac120/ganfanon/pkg/outbox/consumer.go", "Go", 0, 0, 304, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 112, 32, 448
+"/home/cfac120/ganfanon/pkg/outbox/consumer_test.go", "Go", 0, 0, 795, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66, 178, 1039
+"/home/cfac120/ganfanon/pkg/outbox/ddl.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 5, 62
+"/home/cfac120/ganfanon/pkg/outbox/doc.go", "Go", 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 1, 25
+"/home/cfac120/ganfanon/pkg/outbox/metrics.go", "Go", 0, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 17, 132
+"/home/cfac120/ganfanon/pkg/outbox/metrics_test.go", "Go", 0, 0, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 105
+"/home/cfac120/ganfanon/pkg/outbox/retry.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 5, 30
+"/home/cfac120/ganfanon/pkg/outbox/tracing.go", "Go", 0, 0, 79, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 12, 109
+"/home/cfac120/ganfanon/pkg/outbox/tracing_test.go", "Go", 0, 0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 16, 107
+"/home/cfac120/ganfanon/pkg/outbox/types.go", "Go", 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 20, 182
+"/home/cfac120/ganfanon/pkg/outbox/types_test.go", "Go", 0, 0, 236, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 52, 301
+"/home/cfac120/ganfanon/pkg/outbox/worker.go", "Go", 0, 0, 436, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 146, 42, 624
+"/home/cfac120/ganfanon/pkg/outbox/worker_contract_test.go", "Go", 0, 0, 392, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 76, 89, 557
+"/home/cfac120/ganfanon/pkg/outbox/worker_internal_test.go", "Go", 0, 0, 434, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 75, 89, 598
+"/home/cfac120/ganfanon/pkg/testutil/testutil.go", "Go", 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 37, 10, 103
+"/home/cfac120/ganfanon/pkg/testutil/testutil_internal_test.go", "Go", 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 44
+"/home/cfac120/ganfanon/pkg/testutil/testutil_test.go", "Go", 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 26, 152
+"/home/cfac120/ganfanon/proto/buf.gen.docs.yaml", "YAML", 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 3, 2, 11
+"/home/cfac120/ganfanon/proto/buf.gen.yaml", "YAML", 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 15
+"/home/cfac120/ganfanon/proto/buf.yaml", "YAML", 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 19
+"/home/cfac120/ganfanon/proto/ca/v1/ca.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 123, 34, 285
+"/home/cfac120/ganfanon/proto/common/v1/common.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 117, 15, 162
+"/home/cfac120/ganfanon/proto/go.mod", "Go Module File", 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 19
+"/home/cfac120/ganfanon/proto/go.sum", "Go Checksum File", 0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 37
+"/home/cfac120/ganfanon/proto/order/v1/order.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 59, 55, 14, 128
+"/home/cfac120/ganfanon/proto/payment/v1/payment.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 122, 113, 35, 270
+"/home/cfac120/ganfanon/proto/product/v1/product.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 165, 118, 36, 319
+"/home/cfac120/ganfanon/proto/sourcing/v1/sourcing.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 42, 12, 86
+"/home/cfac120/ganfanon/proto/user/v1/user.proto", "Protocol Buffers", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 70, 76, 17, 163
+"/home/cfac120/ganfanon/scripts/fix-wsl-network.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 11, 7, 36
+"/home/cfac120/ganfanon/scripts/init-databases.sql", "MS SQL", 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 5, 33
+"/home/cfac120/ganfanon/scripts/init-es.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 95, 0, 0, 0, 0, 33, 11, 139
+"/home/cfac120/ganfanon/scripts/init-kafka-topics.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0, 0, 7, 8, 45
+"/home/cfac120/ganfanon/scripts/init-mongo.js", "JavaScript", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 0, 0, 0, 26, 9, 64
+"/home/cfac120/ganfanon/scripts/init-rustfs.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66, 0, 0, 0, 0, 25, 13, 104
+"/home/cfac120/ganfanon/scripts/migrate.sh", "Shell Script", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 137, 0, 0, 0, 0, 32, 20, 189
+"/home/cfac120/ganfanon/scripts/review/doclint.py", "Python", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 388, 0, 48, 35, 471
+"/home/cfac120/ganfanon/services/ca-svc/Dockerfile", "Docker", 0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/ca-svc/cmd/config.go", "Go", 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 13, 121
+"/home/cfac120/ganfanon/services/ca-svc/cmd/config_test.go", "Go", 0, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 16, 133
+"/home/cfac120/ganfanon/services/ca-svc/cmd/main.go", "Go", 0, 0, 175, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 31, 270
+"/home/cfac120/ganfanon/services/ca-svc/cmd/main_test.go", "Go", 0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 139
+"/home/cfac120/ganfanon/services/ca-svc/go.mod", "Go Module File", 0, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 147
+"/home/cfac120/ganfanon/services/ca-svc/go.sum", "Go Checksum File", 0, 0, 0, 326, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 327
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/ca.go", "Go", 0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 20, 146
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/ca_test.go", "Go", 0, 0, 291, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 56, 46, 393
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/cache.go", "Go", 0, 0, 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 10, 52
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/cache_test.go", "Go", 0, 0, 47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 15, 70
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/crypto.go", "Go", 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 14, 70
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/crypto_test.go", "Go", 0, 0, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 34, 121
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/helpers_test.go", "Go", 0, 0, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 20, 140
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/integration_test.go", "Go", 0, 0, 378, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 82, 72, 532
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/metrics.go", "Go", 0, 0, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 7, 55
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/metrics_internal_test.go", "Go", 0, 0, 224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 49, 305
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/service.go", "Go", 0, 0, 412, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 99, 55, 566
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/service_asof_test.go", "Go", 0, 0, 235, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 33, 287
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/service_audit_test.go", "Go", 0, 0, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 34, 197
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/service_test.go", "Go", 0, 0, 276, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 64, 372
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/service_verify_test.go", "Go", 0, 0, 337, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 47, 73, 457
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/status_constants_test.go", "Go", 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 16
+"/home/cfac120/ganfanon/services/ca-svc/internal/certificate/store.go", "Go", 0, 0, 136, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 25, 193
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/errors.go", "Go", 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 12, 45
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/grpc.go", "Go", 0, 0, 121, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 38, 15, 174
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/grpc_test.go", "Go", 0, 0, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 19, 187
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/hash.go", "Go", 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 8, 58
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/hash_test.go", "Go", 0, 0, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 12, 78
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/integration_test.go", "Go", 0, 0, 271, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 58, 378
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/interceptor_test.go", "Go", 0, 0, 146, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 24, 183
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/model.go", "Go", 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 6, 58
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/money.go", "Go", 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 12, 106
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/money_test.go", "Go", 0, 0, 143, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 19, 172
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/service.go", "Go", 0, 0, 497, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 50, 667
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/service_test.go", "Go", 0, 0, 968, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92, 165, 1225
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/store.go", "Go", 0, 0, 174, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 30, 246
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/store_mysql_test.go", "Go", 0, 0, 260, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 50, 324
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/store_test.go", "Go", 0, 0, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 59
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/template.go", "Go", 0, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 12, 108
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/template_test.go", "Go", 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 78
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/tx.go", "Go", 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 15
+"/home/cfac120/ganfanon/services/ca-svc/internal/contract/verifier.go", "Go", 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 6, 24
+"/home/cfac120/ganfanon/services/ca-svc/internal/itest/itest.go", "Go", 0, 0, 153, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 20, 201
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000001_create_certificates.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000001_create_certificates.up.sql", "MS SQL", 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 2, 35
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000002_create_ca_root.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000002_create_ca_root.up.sql", "MS SQL", 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 1, 14
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000004_create_contracts.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000004_create_contracts.up.sql", "MS SQL", 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000005_create_signatures.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/services/ca-svc/migrations/000005_create_signatures.up.sql", "MS SQL", 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 2, 18
+"/home/cfac120/ganfanon/services/gateway/Dockerfile", "Docker", 0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/gateway/go.mod", "Go Module File", 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 6
+"/home/cfac120/ganfanon/services/notify-svc/Dockerfile", "Docker", 0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/notify-svc/cmd/config.go", "Go", 0, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 11, 98
+"/home/cfac120/ganfanon/services/notify-svc/cmd/config_test.go", "Go", 0, 0, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 15, 142
+"/home/cfac120/ganfanon/services/notify-svc/cmd/main.go", "Go", 0, 0, 237, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 28, 308
+"/home/cfac120/ganfanon/services/notify-svc/cmd/main_test.go", "Go", 0, 0, 239, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 33, 293
+"/home/cfac120/ganfanon/services/notify-svc/go.mod", "Go Module File", 0, 154, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 160
+"/home/cfac120/ganfanon/services/notify-svc/go.sum", "Go Checksum File", 0, 0, 0, 403, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 404
+"/home/cfac120/ganfanon/services/notify-svc/internal/client/errors.go", "Go", 0, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 12, 80
+"/home/cfac120/ganfanon/services/notify-svc/internal/client/smtpMailer.go", "Go", 0, 0, 243, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 23, 296
+"/home/cfac120/ganfanon/services/notify-svc/internal/client/smtpMailer_test.go", "Go", 0, 0, 393, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 35, 471
+"/home/cfac120/ganfanon/services/notify-svc/internal/client/user.go", "Go", 0, 0, 129, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 16, 166
+"/home/cfac120/ganfanon/services/notify-svc/internal/client/user_test.go", "Go", 0, 0, 351, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 27, 401
+"/home/cfac120/ganfanon/services/notify-svc/internal/consumer/groups.go", "Go", 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 6, 78
+"/home/cfac120/ganfanon/services/notify-svc/internal/consumer/groups_test.go", "Go", 0, 0, 82, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 11, 100
+"/home/cfac120/ganfanon/services/notify-svc/internal/consumer/processor.go", "Go", 0, 0, 189, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 27, 246
+"/home/cfac120/ganfanon/services/notify-svc/internal/consumer/processor_test.go", "Go", 0, 0, 333, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 32, 394
+"/home/cfac120/ganfanon/services/notify-svc/internal/consumer/runner.go", "Go", 0, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 16, 151
+"/home/cfac120/ganfanon/services/notify-svc/internal/consumer/runner_test.go", "Go", 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 17
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/handlers.go", "Go", 0, 0, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 93, 15, 248
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/requests.go", "Go", 0, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 17, 117
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/response.go", "Go", 0, 0, 54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 12, 74
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/response_test.go", "Go", 0, 0, 68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 78
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/router.go", "Go", 0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 13, 89
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/router_test.go", "Go", 0, 0, 426, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 47, 481
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/ws.go", "Go", 0, 0, 106, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 13, 135
+"/home/cfac120/ganfanon/services/notify-svc/internal/handler/ws_test.go", "Go", 0, 0, 182, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 25, 215
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/app_test.go", "Go", 0, 0, 215, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 32, 271
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/catchup_test.go", "Go", 0, 0, 302, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 37, 366
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/consumer_scenarios_test.go", "Go", 0, 0, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 18, 131
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/containers_test.go", "Go", 0, 0, 236, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 21, 279
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/helpers_test.go", "Go", 0, 0, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 20, 180
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/kafka_runner_test.go", "Go", 0, 0, 203, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 29, 254
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/rest_scenarios_test.go", "Go", 0, 0, 266, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 29, 325
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/store_test.go", "Go", 0, 0, 544, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58, 69, 671
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/unread_index_test.go", "Go", 0, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 110
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/usersvc_test.go", "Go", 0, 0, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 17, 144
+"/home/cfac120/ganfanon/services/notify-svc/internal/integration/ws_scenarios_test.go", "Go", 0, 0, 248, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 38, 309
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/consumption.go", "Go", 0, 0, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 5, 40
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/conversation.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 4, 32
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/indexes.go", "Go", 0, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 10, 79
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/indexes_test.go", "Go", 0, 0, 113, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 7, 132
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/limits.go", "Go", 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 2, 34
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/message.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 5, 37
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/model_test.go", "Go", 0, 0, 313, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 20, 356
+"/home/cfac120/ganfanon/services/notify-svc/internal/model/notification.go", "Go", 0, 0, 52, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 8, 72
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/audit.go", "Go", 0, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 13, 107
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/audit_test.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 20, 193
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/auth.go", "Go", 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 6, 56
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/auth_test.go", "Go", 0, 0, 123, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 11, 136
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/chat.go", "Go", 0, 0, 264, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 21, 316
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/chat_test.go", "Go", 0, 0, 347, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 39, 407
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/conn.go", "Go", 0, 0, 232, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34, 29, 295
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/conn_test.go", "Go", 0, 0, 294, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 32, 346
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/conversation.go", "Go", 0, 0, 168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 16, 199
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/conversation_test.go", "Go", 0, 0, 293, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 19, 318
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/email.go", "Go", 0, 0, 118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 13, 158
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/email_test.go", "Go", 0, 0, 244, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 21, 278
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/event.go", "Go", 0, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 12, 119
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/fakes_test.go", "Go", 0, 0, 360, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 52, 426
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/frames.go", "Go", 0, 0, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 13, 97
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/hub.go", "Go", 0, 0, 213, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 22, 258
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/hub_test.go", "Go", 0, 0, 408, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 52, 488
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/inbox.go", "Go", 0, 0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 103
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/metrics.go", "Go", 0, 0, 54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 8, 72
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/metrics_test.go", "Go", 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 10, 74
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/notify.go", "Go", 0, 0, 240, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 20, 283
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/notify_test.go", "Go", 0, 0, 349, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 27, 409
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/ports.go", "Go", 0, 0, 141, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34, 22, 197
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/replay.go", "Go", 0, 0, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 11, 95
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/replay_test.go", "Go", 0, 0, 243, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 22, 278
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/roles.go", "Go", 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 10, 101
+"/home/cfac120/ganfanon/services/notify-svc/internal/service/roles_test.go", "Go", 0, 0, 187, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 19, 216
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/cursor.go", "Go", 0, 0, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 7, 69
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/cursor_test.go", "Go", 0, 0, 113, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 129
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/indexes.go", "Go", 0, 0, 139, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 17, 170
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/indexes_test.go", "Go", 0, 0, 193, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 223
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/mongo.go", "Go", 0, 0, 524, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, 45, 608
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/redis.go", "Go", 0, 0, 92, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 13, 138
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/redis_test.go", "Go", 0, 0, 207, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 21, 252
+"/home/cfac120/ganfanon/services/notify-svc/internal/store/store.go", "Go", 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 13, 79
+"/home/cfac120/ganfanon/services/notify-svc/migrations/init-mongo.js", "JavaScript", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 0, 0, 0, 26, 9, 64
+"/home/cfac120/ganfanon/services/order-svc/Dockerfile", "Docker", 0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/order-svc/cmd/config.go", "Go", 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 11, 148
+"/home/cfac120/ganfanon/services/order-svc/cmd/config_test.go", "Go", 0, 0, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8, 137
+"/home/cfac120/ganfanon/services/order-svc/cmd/main.go", "Go", 0, 0, 368, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 35, 429
+"/home/cfac120/ganfanon/services/order-svc/cmd/main_test.go", "Go", 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 22, 285
+"/home/cfac120/ganfanon/services/order-svc/go.mod", "Go Module File", 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 173
+"/home/cfac120/ganfanon/services/order-svc/go.sum", "Go Checksum File", 0, 0, 0, 429, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 430
+"/home/cfac120/ganfanon/services/order-svc/internal/client/call_test.go", "Go", 0, 0, 213, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 20, 243
+"/home/cfac120/ganfanon/services/order-svc/internal/client/chain_test.go", "Go", 0, 0, 57, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 64
+"/home/cfac120/ganfanon/services/order-svc/internal/client/contract.go", "Go", 0, 0, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 12, 83
+"/home/cfac120/ganfanon/services/order-svc/internal/client/errors.go", "Go", 0, 0, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 10, 78
+"/home/cfac120/ganfanon/services/order-svc/internal/client/media.go", "Go", 0, 0, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 12, 143
+"/home/cfac120/ganfanon/services/order-svc/internal/client/media_test.go", "Go", 0, 0, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 71
+"/home/cfac120/ganfanon/services/order-svc/internal/client/payment.go", "Go", 0, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 13, 95
+"/home/cfac120/ganfanon/services/order-svc/internal/client/product.go", "Go", 0, 0, 79, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 17, 110
+"/home/cfac120/ganfanon/services/order-svc/internal/client/user.go", "Go", 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 9, 61
+"/home/cfac120/ganfanon/services/order-svc/internal/consumer/consumer_test.go", "Go", 0, 0, 176, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 12, 193
+"/home/cfac120/ganfanon/services/order-svc/internal/consumer/payment_consumer.go", "Go", 0, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 10, 88
+"/home/cfac120/ganfanon/services/order-svc/internal/consumer/replay.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 61
+"/home/cfac120/ganfanon/services/order-svc/internal/consumer/run_test.go", "Go", 0, 0, 206, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 18, 238
+"/home/cfac120/ganfanon/services/order-svc/internal/consumer/shared.go", "Go", 0, 0, 208, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 25, 259
+"/home/cfac120/ganfanon/services/order-svc/internal/consumer/sourcing_consumer.go", "Go", 0, 0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 11, 103
+"/home/cfac120/ganfanon/services/order-svc/internal/event/event.go", "Go", 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 6, 76
+"/home/cfac120/ganfanon/services/order-svc/internal/event/event_test.go", "Go", 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 17, 151
+"/home/cfac120/ganfanon/services/order-svc/internal/event/outbox.go", "Go", 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 45
+"/home/cfac120/ganfanon/services/order-svc/internal/fulfillment/audit_test.go", "Go", 0, 0, 73, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 5, 80
+"/home/cfac120/ganfanon/services/order-svc/internal/fulfillment/service.go", "Go", 0, 0, 656, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 37, 34, 727
+"/home/cfac120/ganfanon/services/order-svc/internal/fulfillment/service_test.go", "Go", 0, 0, 731, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 28, 777
+"/home/cfac120/ganfanon/services/order-svc/internal/grpc/server.go", "Go", 0, 0, 165, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 16, 204
+"/home/cfac120/ganfanon/services/order-svc/internal/grpc/server_test.go", "Go", 0, 0, 333, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 30, 394
+"/home/cfac120/ganfanon/services/order-svc/internal/handler/handler_test.go", "Go", 0, 0, 640, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 34, 682
+"/home/cfac120/ganfanon/services/order-svc/internal/handler/handlers.go", "Go", 0, 0, 569, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 238, 41, 848
+"/home/cfac120/ganfanon/services/order-svc/internal/handler/ports.go", "Go", 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 61
+"/home/cfac120/ganfanon/services/order-svc/internal/handler/router.go", "Go", 0, 0, 93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 14, 116
+"/home/cfac120/ganfanon/services/order-svc/internal/handler/views.go", "Go", 0, 0, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 21, 243
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/app.go", "Go", 0, 0, 262, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 25, 293
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/containers.go", "Go", 0, 0, 88, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 10, 102
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/itest.go", "Go", 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 8, 58
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/kafka.go", "Go", 0, 0, 136, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 14, 159
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/kafka_rest_test.go", "Go", 0, 0, 285, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 21, 326
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/media_stuck_test.go", "Go", 0, 0, 191, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 16, 223
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/migrate.go", "Go", 0, 0, 67, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 14, 87
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/migration_test.go", "Go", 0, 0, 185, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 22, 217
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/rustfs.go", "Go", 0, 0, 54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8, 66
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/saga_integration_test.go", "Go", 0, 0, 296, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 25, 332
+"/home/cfac120/ganfanon/services/order-svc/internal/integration/scenarios_test.go", "Go", 0, 0, 347, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 22, 394
+"/home/cfac120/ganfanon/services/order-svc/internal/model/event.go", "Go", 0, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 45, 22, 171
+"/home/cfac120/ganfanon/services/order-svc/internal/model/order.go", "Go", 0, 0, 236, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 28, 314
+"/home/cfac120/ganfanon/services/order-svc/internal/model/status.go", "Go", 0, 0, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 22, 154
+"/home/cfac120/ganfanon/services/order-svc/internal/model/status_test.go", "Go", 0, 0, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 7, 107
+"/home/cfac120/ganfanon/services/order-svc/internal/order/advance.go", "Go", 0, 0, 346, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 22, 399
+"/home/cfac120/ganfanon/services/order-svc/internal/order/advance_test.go", "Go", 0, 0, 487, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 14, 524
+"/home/cfac120/ganfanon/services/order-svc/internal/order/audit.go", "Go", 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 6, 59
+"/home/cfac120/ganfanon/services/order-svc/internal/order/audit_test.go", "Go", 0, 0, 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 135
+"/home/cfac120/ganfanon/services/order-svc/internal/order/cancel.go", "Go", 0, 0, 306, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34, 23, 363
+"/home/cfac120/ganfanon/services/order-svc/internal/order/cancel_ledger_test.go", "Go", 0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 9, 134
+"/home/cfac120/ganfanon/services/order-svc/internal/order/contract.go", "Go", 0, 0, 203, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 14, 244
+"/home/cfac120/ganfanon/services/order-svc/internal/order/create.go", "Go", 0, 0, 729, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 82, 45, 856
+"/home/cfac120/ganfanon/services/order-svc/internal/order/create_test.go", "Go", 0, 0, 640, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 25, 695
+"/home/cfac120/ganfanon/services/order-svc/internal/order/helpers_test.go", "Go", 0, 0, 860, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 37, 910
+"/home/cfac120/ganfanon/services/order-svc/internal/order/leader.go", "Go", 0, 0, 239, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 25, 282
+"/home/cfac120/ganfanon/services/order-svc/internal/order/leader_test.go", "Go", 0, 0, 213, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 235
+"/home/cfac120/ganfanon/services/order-svc/internal/order/media.go", "Go", 0, 0, 281, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 23, 336
+"/home/cfac120/ganfanon/services/order-svc/internal/order/media_test.go", "Go", 0, 0, 263, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 285
+"/home/cfac120/ganfanon/services/order-svc/internal/order/metrics.go", "Go", 0, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 98
+"/home/cfac120/ganfanon/services/order-svc/internal/order/metrics_test.go", "Go", 0, 0, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 8, 86
+"/home/cfac120/ganfanon/services/order-svc/internal/order/money.go", "Go", 0, 0, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 12, 101
+"/home/cfac120/ganfanon/services/order-svc/internal/order/money_test.go", "Go", 0, 0, 68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 79
+"/home/cfac120/ganfanon/services/order-svc/internal/order/ops.go", "Go", 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 12, 155
+"/home/cfac120/ganfanon/services/order-svc/internal/order/ops_test.go", "Go", 0, 0, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 156
+"/home/cfac120/ganfanon/services/order-svc/internal/order/payment.go", "Go", 0, 0, 301, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 20, 339
+"/home/cfac120/ganfanon/services/order-svc/internal/order/payment_finish.go", "Go", 0, 0, 138, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 151
+"/home/cfac120/ganfanon/services/order-svc/internal/order/payment_query.go", "Go", 0, 0, 229, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 14, 260
+"/home/cfac120/ganfanon/services/order-svc/internal/order/payment_reconcile.go", "Go", 0, 0, 239, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 13, 269
+"/home/cfac120/ganfanon/services/order-svc/internal/order/payment_test.go", "Go", 0, 0, 555, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 25, 590
+"/home/cfac120/ganfanon/services/order-svc/internal/order/ports.go", "Go", 0, 0, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 16, 105
+"/home/cfac120/ganfanon/services/order-svc/internal/order/query.go", "Go", 0, 0, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 8, 95
+"/home/cfac120/ganfanon/services/order-svc/internal/order/query_test.go", "Go", 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 11, 150
+"/home/cfac120/ganfanon/services/order-svc/internal/order/saga.go", "Go", 0, 0, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 13, 213
+"/home/cfac120/ganfanon/services/order-svc/internal/order/saga_test.go", "Go", 0, 0, 524, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 15, 552
+"/home/cfac120/ganfanon/services/order-svc/internal/order/sequence.go", "Go", 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 9, 57
+"/home/cfac120/ganfanon/services/order-svc/internal/order/sequence_test.go", "Go", 0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 6, 71
+"/home/cfac120/ganfanon/services/order-svc/internal/order/service.go", "Go", 0, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 12, 92
+"/home/cfac120/ganfanon/services/order-svc/internal/order/sourcing_events.go", "Go", 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 5, 63
+"/home/cfac120/ganfanon/services/order-svc/internal/order/sourcing_events_test.go", "Go", 0, 0, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 134
+"/home/cfac120/ganfanon/services/order-svc/internal/order/state.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 52
+"/home/cfac120/ganfanon/services/order-svc/internal/order/state_test.go", "Go", 0, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 78
+"/home/cfac120/ganfanon/services/order-svc/internal/store/fulfillment_store.go", "Go", 0, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 10, 108
+"/home/cfac120/ganfanon/services/order-svc/internal/store/media_store.go", "Go", 0, 0, 73, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 11, 98
+"/home/cfac120/ganfanon/services/order-svc/internal/store/ops_store.go", "Go", 0, 0, 168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 14, 199
+"/home/cfac120/ganfanon/services/order-svc/internal/store/order_store.go", "Go", 0, 0, 229, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 45, 28, 302
+"/home/cfac120/ganfanon/services/order-svc/internal/store/payment_store.go", "Go", 0, 0, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 10, 105
+"/home/cfac120/ganfanon/services/order-svc/internal/store/payment_store_test.go", "Go", 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 67
+"/home/cfac120/ganfanon/services/order-svc/internal/store/query_store.go", "Go", 0, 0, 226, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 16, 262
+"/home/cfac120/ganfanon/services/order-svc/internal/store/revocation.go", "Go", 0, 0, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 6, 46
+"/home/cfac120/ganfanon/services/order-svc/internal/store/revocation_test.go", "Go", 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 14, 69
+"/home/cfac120/ganfanon/services/order-svc/internal/store/rows.go", "Go", 0, 0, 278, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 33, 332
+"/home/cfac120/ganfanon/services/order-svc/internal/store/saga_store.go", "Go", 0, 0, 102, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 11, 131
+"/home/cfac120/ganfanon/services/order-svc/internal/store/sequence_store.go", "Go", 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 42
+"/home/cfac120/ganfanon/services/order-svc/internal/store/store.go", "Go", 0, 0, 107, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 38, 17, 162
+"/home/cfac120/ganfanon/services/order-svc/internal/store/store_cas_test.go", "Go", 0, 0, 303, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 12, 338
+"/home/cfac120/ganfanon/services/order-svc/internal/store/store_duplicate_test.go", "Go", 0, 0, 171, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 11, 192
+"/home/cfac120/ganfanon/services/order-svc/internal/store/store_ops_test.go", "Go", 0, 0, 154, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 15, 187
+"/home/cfac120/ganfanon/services/order-svc/internal/store/store_query_test.go", "Go", 0, 0, 219, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 14, 247
+"/home/cfac120/ganfanon/services/order-svc/internal/store/store_sequence_test.go", "Go", 0, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 87
+"/home/cfac120/ganfanon/services/order-svc/migrations/000001_create_order_tables.down.sql", "MS SQL", 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 11
+"/home/cfac120/ganfanon/services/order-svc/migrations/000001_create_order_tables.up.sql", "MS SQL", 126, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 10, 164
+"/home/cfac120/ganfanon/services/order-svc/migrations/000002_create_outbox.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/services/order-svc/migrations/000002_create_outbox.up.sql", "MS SQL", 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 3, 39
+"/home/cfac120/ganfanon/services/order-svc/migrations/000003_create_consumer_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/services/order-svc/migrations/000003_create_consumer_tables.up.sql", "MS SQL", 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 30
+"/home/cfac120/ganfanon/services/payment-svc/Dockerfile", "Docker", 0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/payment-svc/cmd/config.go", "Go", 0, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 12, 109
+"/home/cfac120/ganfanon/services/payment-svc/cmd/config_test.go", "Go", 0, 0, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 17, 117
+"/home/cfac120/ganfanon/services/payment-svc/cmd/main.go", "Go", 0, 0, 222, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, 30, 291
+"/home/cfac120/ganfanon/services/payment-svc/cmd/main_test.go", "Go", 0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 20, 142
+"/home/cfac120/ganfanon/services/payment-svc/go.mod", "Go Module File", 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 133
+"/home/cfac120/ganfanon/services/payment-svc/go.sum", "Go Checksum File", 0, 0, 0, 348, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 349
+"/home/cfac120/ganfanon/services/payment-svc/internal/grpc/fakes_test.go", "Go", 0, 0, 137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 34, 175
+"/home/cfac120/ganfanon/services/payment-svc/internal/grpc/rpc.go", "Go", 0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 17, 159
+"/home/cfac120/ganfanon/services/payment-svc/internal/grpc/rpc_helpers_test.go", "Go", 0, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 9, 73
+"/home/cfac120/ganfanon/services/payment-svc/internal/grpc/rpc_statsauth_test.go", "Go", 0, 0, 52, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 9, 65
+"/home/cfac120/ganfanon/services/payment-svc/internal/grpc/rpc_validation_test.go", "Go", 0, 0, 189, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 9, 201
+"/home/cfac120/ganfanon/services/payment-svc/internal/grpc/rpc_whitelist_test.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8, 50
+"/home/cfac120/ganfanon/services/payment-svc/internal/integration/integration_test.go", "Go", 0, 0, 843, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92, 117, 1052
+"/home/cfac120/ganfanon/services/payment-svc/internal/integration/itest.go", "Go", 0, 0, 197, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 20, 242
+"/home/cfac120/ganfanon/services/payment-svc/internal/model/model.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 9, 76
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/audit_leak_test.go", "Go", 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 43
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/close.go", "Go", 0, 0, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 9, 98
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/close_test.go", "Go", 0, 0, 124, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 23, 161
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/confirm.go", "Go", 0, 0, 138, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 16, 181
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/confirm_test.go", "Go", 0, 0, 230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 36, 287
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/create.go", "Go", 0, 0, 291, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 55, 24, 370
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/create_test.go", "Go", 0, 0, 382, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 64, 490
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/decide_test.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 26
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/event.go", "Go", 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 5, 43
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/fakes_test.go", "Go", 0, 0, 317, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 48, 377
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/idempotency.go", "Go", 0, 0, 107, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 19, 148
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/idempotency_test.go", "Go", 0, 0, 214, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 36, 267
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/metrics.go", "Go", 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 7, 42
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/money.go", "Go", 0, 0, 47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 7, 62
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/money_test.go", "Go", 0, 0, 55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 8, 69
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/publisher.go", "Go", 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 54
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/publisher_test.go", "Go", 0, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 15, 131
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/query.go", "Go", 0, 0, 95, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 13, 128
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/query_test.go", "Go", 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 28, 203
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/refund.go", "Go", 0, 0, 174, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 13, 227
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/refund_test.go", "Go", 0, 0, 237, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 35, 297
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/service.go", "Go", 0, 0, 164, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 18, 207
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/stats.go", "Go", 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 7, 65
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/stats_test.go", "Go", 0, 0, 93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 117
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/token.go", "Go", 0, 0, 73, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 12, 100
+"/home/cfac120/ganfanon/services/payment-svc/internal/service/token_test.go", "Go", 0, 0, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 16, 91
+"/home/cfac120/ganfanon/services/payment-svc/internal/store/store.go", "Go", 0, 0, 196, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 32, 253
+"/home/cfac120/ganfanon/services/payment-svc/internal/store/store_cas_test.go", "Go", 0, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 6, 113
+"/home/cfac120/ganfanon/services/payment-svc/internal/store/store_duplicate_test.go", "Go", 0, 0, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 9, 114
+"/home/cfac120/ganfanon/services/payment-svc/internal/store/store_stats.go", "Go", 0, 0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 10, 73
+"/home/cfac120/ganfanon/services/payment-svc/internal/store/store_stats_test.go", "Go", 0, 0, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8, 88
+"/home/cfac120/ganfanon/services/payment-svc/migrations/000001_create_payment_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 6
+"/home/cfac120/ganfanon/services/payment-svc/migrations/000001_create_payment_tables.up.sql", "MS SQL", 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 2, 42
+"/home/cfac120/ganfanon/services/product-svc/Dockerfile", "Docker", 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 2, 24
+"/home/cfac120/ganfanon/services/product-svc/cmd/config.go", "Go", 0, 0, 54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 8, 74
+"/home/cfac120/ganfanon/services/product-svc/cmd/main.go", "Go", 0, 0, 282, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 32, 340
+"/home/cfac120/ganfanon/services/product-svc/cmd/main_test.go", "Go", 0, 0, 395, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 47, 458
+"/home/cfac120/ganfanon/services/product-svc/go.mod", "Go Module File", 0, 94, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 98
+"/home/cfac120/ganfanon/services/product-svc/go.sum", "Go Checksum File", 0, 0, 0, 194, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 195
+"/home/cfac120/ganfanon/services/product-svc/internal/client/user.go", "Go", 0, 0, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 14, 137
+"/home/cfac120/ganfanon/services/product-svc/internal/client/user_test.go", "Go", 0, 0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 15, 110
+"/home/cfac120/ganfanon/services/product-svc/internal/consumer/order_consumer.go", "Go", 0, 0, 202, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 26, 254
+"/home/cfac120/ganfanon/services/product-svc/internal/consumer/order_consumer_test.go", "Go", 0, 0, 285, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 50, 361
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/audit_test.go", "Go", 0, 0, 131, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 16, 151
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/cron.go", "Go", 0, 0, 338, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 23, 394
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/cron_direct_test.go", "Go", 0, 0, 272, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 21, 294
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/cron_test.go", "Go", 0, 0, 398, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 43, 463
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/dto.go", "Go", 0, 0, 175, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 28, 233
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/event.go", "Go", 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 11, 61
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/model/model.go", "Go", 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 89
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/service.go", "Go", 0, 0, 1290, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 138, 103, 1531
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/service_more_test.go", "Go", 0, 0, 664, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 53, 102, 819
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/service_test.go", "Go", 0, 0, 580, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 78, 675
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/store/hit_test.go", "Go", 0, 0, 136, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 16, 156
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/store/mysql.go", "Go", 0, 0, 434, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 42, 492
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/store/mysql_test.go", "Go", 0, 0, 166, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 37, 218
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/store/store.go", "Go", 0, 0, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 8, 81
+"/home/cfac120/ganfanon/services/product-svc/internal/coupon/store/store_test.go", "Go", 0, 0, 194, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 42, 250
+"/home/cfac120/ganfanon/services/product-svc/internal/event/publisher.go", "Go", 0, 0, 67, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 86
+"/home/cfac120/ganfanon/services/product-svc/internal/event/publisher_test.go", "Go", 0, 0, 146, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 22, 178
+"/home/cfac120/ganfanon/services/product-svc/internal/grpc/adapter_test.go", "Go", 0, 0, 123, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 20, 151
+"/home/cfac120/ganfanon/services/product-svc/internal/grpc/more_test.go", "Go", 0, 0, 241, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 35, 297
+"/home/cfac120/ganfanon/services/product-svc/internal/grpc/ports.go", "Go", 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 29
+"/home/cfac120/ganfanon/services/product-svc/internal/grpc/server.go", "Go", 0, 0, 296, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 31, 350
+"/home/cfac120/ganfanon/services/product-svc/internal/grpc/stats_auth_test.go", "Go", 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 13, 75
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/coupon_handler.go", "Go", 0, 0, 162, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 16, 193
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/ops_handler.go", "Go", 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 38
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/ports.go", "Go", 0, 0, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 41
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/product_handler.go", "Go", 0, 0, 260, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 23, 303
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/response.go", "Go", 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 6, 37
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/router.go", "Go", 0, 0, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 21, 142
+"/home/cfac120/ganfanon/services/product-svc/internal/handler/router_test.go", "Go", 0, 0, 455, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 55, 539
+"/home/cfac120/ganfanon/services/product-svc/internal/integration/bufconn_test.go", "Go", 0, 0, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 17, 137
+"/home/cfac120/ganfanon/services/product-svc/internal/integration/kafka_test.go", "Go", 0, 0, 129, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 22, 161
+"/home/cfac120/ganfanon/services/product-svc/internal/integration/main_test.go", "Go", 0, 0, 221, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 16, 254
+"/home/cfac120/ganfanon/services/product-svc/internal/integration/media_test.go", "Go", 0, 0, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 31, 230
+"/home/cfac120/ganfanon/services/product-svc/internal/integration/outbound_test.go", "Go", 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 10, 73
+"/home/cfac120/ganfanon/services/product-svc/internal/integration/scenarios_test.go", "Go", 0, 0, 376, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 43, 443
+"/home/cfac120/ganfanon/services/product-svc/internal/product/audit_test.go", "Go", 0, 0, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 9, 75
+"/home/cfac120/ganfanon/services/product-svc/internal/product/dto.go", "Go", 0, 0, 138, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 22, 184
+"/home/cfac120/ganfanon/services/product-svc/internal/product/media.go", "Go", 0, 0, 256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 36, 25, 317
+"/home/cfac120/ganfanon/services/product-svc/internal/product/media_test.go", "Go", 0, 0, 142, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 20, 175
+"/home/cfac120/ganfanon/services/product-svc/internal/product/metrics.go", "Go", 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 10, 67
+"/home/cfac120/ganfanon/services/product-svc/internal/product/metrics_test.go", "Go", 0, 0, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 85
+"/home/cfac120/ganfanon/services/product-svc/internal/product/model/model.go", "Go", 0, 0, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 14, 105
+"/home/cfac120/ganfanon/services/product-svc/internal/product/model/model_test.go", "Go", 0, 0, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 28
+"/home/cfac120/ganfanon/services/product-svc/internal/product/query.go", "Go", 0, 0, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 12, 139
+"/home/cfac120/ganfanon/services/product-svc/internal/product/query_batch_test.go", "Go", 0, 0, 136, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 146
+"/home/cfac120/ganfanon/services/product-svc/internal/product/service.go", "Go", 0, 0, 1090, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 134, 87, 1311
+"/home/cfac120/ganfanon/services/product-svc/internal/product/service_more_test.go", "Go", 0, 0, 664, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 104, 818
+"/home/cfac120/ganfanon/services/product-svc/internal/product/service_test.go", "Go", 0, 0, 630, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 75, 732
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/batch.go", "Go", 0, 0, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 120
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/batch_test.go", "Go", 0, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 95
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/hit_test.go", "Go", 0, 0, 153, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 22, 178
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/mysql.go", "Go", 0, 0, 399, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 44, 463
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/mysql_test.go", "Go", 0, 0, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 30, 153
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/store.go", "Go", 0, 0, 55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 8, 73
+"/home/cfac120/ganfanon/services/product-svc/internal/product/store/store_test.go", "Go", 0, 0, 168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 34, 213
+"/home/cfac120/ganfanon/services/product-svc/internal/service/metrics.go", "Go", 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 6, 30
+"/home/cfac120/ganfanon/services/product-svc/internal/service/paging.go", "Go", 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 4, 32
+"/home/cfac120/ganfanon/services/product-svc/internal/service/paging_metrics_test.go", "Go", 0, 0, 57, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 63
+"/home/cfac120/ganfanon/services/product-svc/internal/service/quality.go", "Go", 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 6
+"/home/cfac120/ganfanon/services/product-svc/internal/service/shanghai.go", "Go", 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 18
+"/home/cfac120/ganfanon/services/product-svc/internal/service/shanghai_test.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 6, 26
+"/home/cfac120/ganfanon/services/product-svc/internal/service/tx.go", "Go", 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 11
+"/home/cfac120/ganfanon/services/product-svc/internal/store/revocation.go", "Go", 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 42
+"/home/cfac120/ganfanon/services/product-svc/internal/store/revocation_test.go", "Go", 0, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 9, 47
+"/home/cfac120/ganfanon/services/product-svc/migrations/000001_create_product_tables.down.sql", "MS SQL", 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 8
+"/home/cfac120/ganfanon/services/product-svc/migrations/000001_create_product_tables.up.sql", "MS SQL", 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 11, 105
+"/home/cfac120/ganfanon/services/product-svc/migrations/000002_create_coupon_tables.down.sql", "MS SQL", 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4
+"/home/cfac120/ganfanon/services/product-svc/migrations/000002_create_coupon_tables.up.sql", "MS SQL", 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 5, 85
+"/home/cfac120/ganfanon/services/product-svc/migrations/000003_create_consumer_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/services/product-svc/migrations/000003_create_consumer_tables.up.sql", "MS SQL", 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 29
+"/home/cfac120/ganfanon/services/sourcing-svc/Dockerfile", "Docker", 0, 0, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 21
+"/home/cfac120/ganfanon/services/sourcing-svc/cmd/config.go", "Go", 0, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 9, 102
+"/home/cfac120/ganfanon/services/sourcing-svc/cmd/config_test.go", "Go", 0, 0, 124, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 20, 157
+"/home/cfac120/ganfanon/services/sourcing-svc/cmd/main.go", "Go", 0, 0, 312, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 37, 34, 383
+"/home/cfac120/ganfanon/services/sourcing-svc/cmd/main_test.go", "Go", 0, 0, 405, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 42, 458
+"/home/cfac120/ganfanon/services/sourcing-svc/go.mod", "Go Module File", 0, 134, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 139
+"/home/cfac120/ganfanon/services/sourcing-svc/go.sum", "Go Checksum File", 0, 0, 0, 348, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 349
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/consumer/consumer_test.go", "Go", 0, 0, 313, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 42, 365
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/consumer/order_consumer.go", "Go", 0, 0, 159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 21, 205
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/consumer/shared.go", "Go", 0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 9, 80
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/consumer/user_consumer.go", "Go", 0, 0, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 15, 141
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/grpc/server.go", "Go", 0, 0, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 12, 132
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/grpc/server_test.go", "Go", 0, 0, 197, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 28, 242
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/handler/handler_test.go", "Go", 0, 0, 392, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 55, 459
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/handler/handlers.go", "Go", 0, 0, 428, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 35, 37, 500
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/handler/ports.go", "Go", 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 6, 32
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/handler/router.go", "Go", 0, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 14, 97
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/integration/integration_kafka_test.go", "Go", 0, 0, 304, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 40, 372
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/integration/integration_test.go", "Go", 0, 0, 993, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 51, 112, 1156
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/integration/itest.go", "Go", 0, 0, 323, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 33, 381
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/model/ops.go", "Go", 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 5, 47
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/model/sourcing.go", "Go", 0, 0, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, 27, 224
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/model/stats.go", "Go", 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 8, 67
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/model/supplier.go", "Go", 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 8, 55
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/amount.go", "Go", 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 29
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/amount_test.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 4, 44
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/audit.go", "Go", 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 15, 85
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/audit_test.go", "Go", 0, 0, 336, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 42, 389
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/bid_service.go", "Go", 0, 0, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 9, 87
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/cancel_service.go", "Go", 0, 0, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 8, 89
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/cron.go", "Go", 0, 0, 172, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 17, 213
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/cron_synctest_test.go", "Go", 0, 0, 106, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 18, 137
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/cron_test.go", "Go", 0, 0, 117, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 24, 152
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/deadline_service.go", "Go", 0, 0, 168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 10, 193
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/event.go", "Go", 0, 0, 123, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 18, 162
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/match.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 4, 50
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/match_test.go", "Go", 0, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 95
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/metrics.go", "Go", 0, 0, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 8, 63
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/metrics_test.go", "Go", 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 6, 38
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/outbox.go", "Go", 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 29
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/outbox_test.go", "Go", 0, 0, 91, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 7, 102
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/query_service.go", "Go", 0, 0, 118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 137
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/rank.go", "Go", 0, 0, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 9, 95
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/rank_test.go", "Go", 0, 0, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 12, 107
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/replay_service.go", "Go", 0, 0, 98, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 8, 120
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/replica_service.go", "Go", 0, 0, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 7, 98
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/select_service.go", "Go", 0, 0, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 12, 188
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service.go", "Go", 0, 0, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 93
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service_bid_test.go", "Go", 0, 0, 107, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 16, 126
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service_deadline_test.go", "Go", 0, 0, 217, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 29, 254
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service_gen_test.go", "Go", 0, 0, 166, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 23, 197
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service_replay_test.go", "Go", 0, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 22, 132
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service_replica_stats_test.go", "Go", 0, 0, 269, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 39, 318
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/service_select_cancel_test.go", "Go", 0, 0, 267, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 43, 319
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/sourcing_service.go", "Go", 0, 0, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 13, 187
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/stats_service.go", "Go", 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 6, 60
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/service/testutil_test.go", "Go", 0, 0, 321, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 55, 391
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/cas_store.go", "Go", 0, 0, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 10, 77
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/deadletter_store.go", "Go", 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 75
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/query_store.go", "Go", 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 22, 298
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/revocation.go", "Go", 0, 0, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 6, 47
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/revocation_test.go", "Go", 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 14, 69
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/rows.go", "Go", 0, 0, 315, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 29, 367
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/sourcing_store.go", "Go", 0, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 10, 130
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/stats_store.go", "Go", 0, 0, 152, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 15, 188
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/store.go", "Go", 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 14, 115
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/store_cas_test.go", "Go", 0, 0, 137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 9, 154
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/store_duplicate_test.go", "Go", 0, 0, 123, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 15, 141
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/store_query_test.go", "Go", 0, 0, 404, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 74, 504
+"/home/cfac120/ganfanon/services/sourcing-svc/internal/store/supplier_store.go", "Go", 0, 0, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 14, 175
+"/home/cfac120/ganfanon/services/sourcing-svc/migrations/000001_create_sourcing_tables.down.sql", "MS SQL", 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 8
+"/home/cfac120/ganfanon/services/sourcing-svc/migrations/000001_create_sourcing_tables.up.sql", "MS SQL", 57, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 7, 87
+"/home/cfac120/ganfanon/services/sourcing-svc/migrations/000002_create_outbox.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/services/sourcing-svc/migrations/000002_create_outbox.up.sql", "MS SQL", 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 3, 37
+"/home/cfac120/ganfanon/services/sourcing-svc/migrations/000003_create_consumer_tables.down.sql", "MS SQL", 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3
+"/home/cfac120/ganfanon/services/sourcing-svc/migrations/000003_create_consumer_tables.up.sql", "MS SQL", 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 30
+"/home/cfac120/ganfanon/services/user-svc/Dockerfile", "Docker", 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 2, 23
+"/home/cfac120/ganfanon/services/user-svc/REVIEW-2026-09-17-pkg-logger.md", "Markdown", 0, 0, 0, 0, 0, 0, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 14, 41
+"/home/cfac120/ganfanon/services/user-svc/cmd/config.go", "Go", 0, 0, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 12, 135
+"/home/cfac120/ganfanon/services/user-svc/cmd/main.go", "Go", 0, 0, 233, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58, 23, 314
+"/home/cfac120/ganfanon/services/user-svc/cmd/main_test.go", "Go", 0, 0, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 136
+"/home/cfac120/ganfanon/services/user-svc/cmd/seedadmin/main.go", "Go", 0, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 12, 115
+"/home/cfac120/ganfanon/services/user-svc/go.mod", "Go Module File", 0, 153, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 160
+"/home/cfac120/ganfanon/services/user-svc/go.sum", "Go Checksum File", 0, 0, 0, 393, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 394
+"/home/cfac120/ganfanon/services/user-svc/internal/client/caClient.go", "Go", 0, 0, 98, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 12, 150
+"/home/cfac120/ganfanon/services/user-svc/internal/client/caClient_test.go", "Go", 0, 0, 94, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 20, 138
+"/home/cfac120/ganfanon/services/user-svc/internal/client/smtpMailer.go", "Go", 0, 0, 118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 16, 159
+"/home/cfac120/ganfanon/services/user-svc/internal/client/smtpMailer_test.go", "Go", 0, 0, 377, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 55, 44, 476
+"/home/cfac120/ganfanon/services/user-svc/internal/grpc/server.go", "Go", 0, 0, 201, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 46, 23, 270
+"/home/cfac120/ganfanon/services/user-svc/internal/grpc/server_test.go", "Go", 0, 0, 393, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 51, 71, 515
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/auth_handler.go", "Go", 0, 0, 252, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 25, 320
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/auth_handler_test.go", "Go", 0, 0, 534, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 124, 673
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/cert_handler.go", "Go", 0, 0, 103, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 12, 135
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/cert_handler_test.go", "Go", 0, 0, 219, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 51, 283
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/customer_handler.go", "Go", 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 10, 91
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/customer_handler_test.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 34, 207
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/ops_handler.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 70
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/ops_handler_test.go", "Go", 0, 0, 121, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 24, 152
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/response.go", "Go", 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 5, 27
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/router.go", "Go", 0, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 41, 21, 212
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/router_test.go", "Go", 0, 0, 564, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 58, 662
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/staff_handler.go", "Go", 0, 0, 167, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 18, 227
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/staff_handler_test.go", "Go", 0, 0, 391, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 77, 481
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/supplier_handler.go", "Go", 0, 0, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 19, 199
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/supplier_handler_test.go", "Go", 0, 0, 329, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 69, 411
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/user_handler.go", "Go", 0, 0, 98, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 12, 127
+"/home/cfac120/ganfanon/services/user-svc/internal/handler/user_handler_test.go", "Go", 0, 0, 212, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 56, 274
+"/home/cfac120/ganfanon/services/user-svc/internal/integration/main_test.go", "Go", 0, 0, 326, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58, 51, 435
+"/home/cfac120/ganfanon/services/user-svc/internal/integration/outbox_test.go", "Go", 0, 0, 174, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 25, 227
+"/home/cfac120/ganfanon/services/user-svc/internal/integration/service_test.go", "Go", 0, 0, 329, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 75, 454
+"/home/cfac120/ganfanon/services/user-svc/internal/integration/store_test.go", "Go", 0, 0, 371, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 41, 62, 474
+"/home/cfac120/ganfanon/services/user-svc/internal/model/errors.go", "Go", 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 3, 14
+"/home/cfac120/ganfanon/services/user-svc/internal/model/model_test.go", "Go", 0, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 108
+"/home/cfac120/ganfanon/services/user-svc/internal/model/password.go", "Go", 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 7, 85
+"/home/cfac120/ganfanon/services/user-svc/internal/model/supplier.go", "Go", 0, 0, 55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 9, 76
+"/home/cfac120/ganfanon/services/user-svc/internal/model/user.go", "Go", 0, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 9, 86
+"/home/cfac120/ganfanon/services/user-svc/internal/model/vocab.go", "Go", 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 8, 29
+"/home/cfac120/ganfanon/services/user-svc/internal/service/assign.go", "Go", 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 20, 187
+"/home/cfac120/ganfanon/services/user-svc/internal/service/assign_test.go", "Go", 0, 0, 329, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 41, 51, 421
+"/home/cfac120/ganfanon/services/user-svc/internal/service/auth.go", "Go", 0, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 144, 55, 739
+"/home/cfac120/ganfanon/services/user-svc/internal/service/auth_race_internal_test.go", "Go", 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 8, 52
+"/home/cfac120/ganfanon/services/user-svc/internal/service/auth_test.go", "Go", 0, 0, 687, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 87, 132, 906
+"/home/cfac120/ganfanon/services/user-svc/internal/service/certadmin.go", "Go", 0, 0, 245, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 77, 37, 359
+"/home/cfac120/ganfanon/services/user-svc/internal/service/certadmin_test.go", "Go", 0, 0, 466, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 55, 85, 606
+"/home/cfac120/ganfanon/services/user-svc/internal/service/challenge.go", "Go", 0, 0, 41, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 9, 58
+"/home/cfac120/ganfanon/services/user-svc/internal/service/challenge_test.go", "Go", 0, 0, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 72
+"/home/cfac120/ganfanon/services/user-svc/internal/service/clock.go", "Go", 0, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 4, 30
+"/home/cfac120/ganfanon/services/user-svc/internal/service/cron.go", "Go", 0, 0, 171, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 17, 215
+"/home/cfac120/ganfanon/services/user-svc/internal/service/cron_test.go", "Go", 0, 0, 215, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 30, 270
+"/home/cfac120/ganfanon/services/user-svc/internal/service/customer.go", "Go", 0, 0, 229, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 47, 31, 307
+"/home/cfac120/ganfanon/services/user-svc/internal/service/customer_test.go", "Go", 0, 0, 406, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 72, 520
+"/home/cfac120/ganfanon/services/user-svc/internal/service/deadletter.go", "Go", 0, 0, 109, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 14, 138
+"/home/cfac120/ganfanon/services/user-svc/internal/service/deadletter_test.go", "Go", 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 7, 47
+"/home/cfac120/ganfanon/services/user-svc/internal/service/event.go", "Go", 0, 0, 159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 17, 225
+"/home/cfac120/ganfanon/services/user-svc/internal/service/main_test.go", "Go", 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 23
+"/home/cfac120/ganfanon/services/user-svc/internal/service/metrics.go", "Go", 0, 0, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 34
+"/home/cfac120/ganfanon/services/user-svc/internal/service/otp.go", "Go", 0, 0, 259, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 57, 27, 343
+"/home/cfac120/ganfanon/services/user-svc/internal/service/otp_test.go", "Go", 0, 0, 413, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 56, 74, 543
+"/home/cfac120/ganfanon/services/user-svc/internal/service/pop.go", "Go", 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 4, 45
+"/home/cfac120/ganfanon/services/user-svc/internal/service/pop_test.go", "Go", 0, 0, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 20, 112
+"/home/cfac120/ganfanon/services/user-svc/internal/service/ratelimit.go", "Go", 0, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 40
+"/home/cfac120/ganfanon/services/user-svc/internal/service/register.go", "Go", 0, 0, 320, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 82, 37, 439
+"/home/cfac120/ganfanon/services/user-svc/internal/service/register_test.go", "Go", 0, 0, 578, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 75, 97, 750
+"/home/cfac120/ganfanon/services/user-svc/internal/service/staff.go", "Go", 0, 0, 560, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 106, 59, 725
+"/home/cfac120/ganfanon/services/user-svc/internal/service/staff_test.go", "Go", 0, 0, 801, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 69, 123, 993
+"/home/cfac120/ganfanon/services/user-svc/internal/service/supplier.go", "Go", 0, 0, 460, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 48, 588
+"/home/cfac120/ganfanon/services/user-svc/internal/service/supplier_test.go", "Go", 0, 0, 815, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 132, 1027
+"/home/cfac120/ganfanon/services/user-svc/internal/service/tx.go", "Go", 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 3, 16
+"/home/cfac120/ganfanon/services/user-svc/internal/store/deadletter_store.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 10, 65
+"/home/cfac120/ganfanon/services/user-svc/internal/store/list_store.go", "Go", 0, 0, 271, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 33, 326
+"/home/cfac120/ganfanon/services/user-svc/internal/store/role_store.go", "Go", 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 56
+"/home/cfac120/ganfanon/services/user-svc/internal/store/snapshot_store.go", "Go", 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 11, 65
+"/home/cfac120/ganfanon/services/user-svc/internal/store/stats_store.go", "Go", 0, 0, 159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 21, 205
+"/home/cfac120/ganfanon/services/user-svc/internal/store/store.go", "Go", 0, 0, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 54, 28, 233
+"/home/cfac120/ganfanon/services/user-svc/internal/store/store_test.go", "Go", 0, 0, 826, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 214, 1089
+"/home/cfac120/ganfanon/services/user-svc/internal/store/tag_store.go", "Go", 0, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 13, 111
+"/home/cfac120/ganfanon/services/user-svc/internal/store/token_store.go", "Go", 0, 0, 267, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 57, 27, 351
+"/home/cfac120/ganfanon/services/user-svc/internal/store/token_store_test.go", "Go", 0, 0, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 11, 100
+"/home/cfac120/ganfanon/services/user-svc/internal/store/user_store.go", "Go", 0, 0, 219, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 22, 268
+"/home/cfac120/ganfanon/services/user-svc/migrations/000001_create_users.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/services/user-svc/migrations/000001_create_users.up.sql", "MS SQL", 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21, 3, 55
+"/home/cfac120/ganfanon/services/user-svc/migrations/000002_create_supplier_tags.down.sql", "MS SQL", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2
+"/home/cfac120/ganfanon/services/user-svc/migrations/000002_create_supplier_tags.up.sql", "MS SQL", 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 2, 18
+"/home/cfac120/ganfanon/services/user-svc/migrations/000003_create_outbox.down.sql", "MS SQL", 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4
+"/home/cfac120/ganfanon/services/user-svc/migrations/000003_create_outbox.up.sql", "MS SQL", 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 4, 45
+"Total", "-", 1265, 1099, 103582, 2774, 115, 13, 3809, 5927, 106, 15, 537, 58, 11, 388, 606, 15647, 16128, 152080

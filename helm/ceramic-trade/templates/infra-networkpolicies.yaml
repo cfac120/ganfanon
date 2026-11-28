@@ -111,7 +111,7 @@ spec:
 {{- end }}
 {{- if and .Values.networkPolicy.enabled .Values.infra.mongodb.enabled }}
 ---
-# DP1a ⑨：MongoDB :27017 ← 仅 notify-svc
+# DP1a ⑨：MongoDB :27017 ← notify-svc + migration（索引初始化 Job）
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -129,13 +129,20 @@ spec:
         - port: 27017
           protocol: TCP
       from:
+        # notify-svc（业务 Pod）+ migration（MongoDB 索引初始化 Job，DP1a ⑨）。2026-11-24：
+        # 索引 Job 不再借用 notify-svc 标签——那会让 Job Pod 被 notify-svc Service 选为 :8089 endpoint
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: notify-svc
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: migration
 {{- end }}
 {{- if and .Values.networkPolicy.enabled .Values.infra.rustfs.enabled }}
 ---
 # DP1a ⑪：RustFS :9000 ← Ingress Controller（s3.<domain> 直链 / 预签名）+ product-svc + order-svc
+# + notify-svc（#16 邮件附件经 bl_download_url 预签名 URL 下载，需求 notify-svc N19）
+# + bucket 初始化 Job（9001 控制台不经 Ingress 暴露，GC41）
 # + bucket 初始化 Job（9001 控制台不经 Ingress 暴露，GC41）
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -164,6 +171,11 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: order-svc
+        # notify-svc：#16 邮件附件经 bl_download_url 下载；publicEndpoint 为空时该 URL 指向集群内 RustFS，
+        # 须经本策略放行，否则强制执行 NetworkPolicy 的 CNI 上附件下载必然失败
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: notify-svc
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: init-rustfs

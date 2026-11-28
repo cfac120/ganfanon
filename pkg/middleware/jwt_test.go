@@ -280,6 +280,16 @@ func TestJWTAuthWithRevocation(t *testing.T) {
 		assert.Equal(t, before+1, promtest.ToFloat64(middleware.AuthRevocationCheckUnavailableTotal))
 	})
 
+	t.Run("吊销时间解析失败 → 401 且不降级", func(t *testing.T) {
+		_, parseErr := time.Parse(time.RFC3339Nano, "not-a-time")
+		require.Error(t, parseErr)
+		before := promtest.ToFloat64(middleware.AuthRevocationCheckUnavailableTotal)
+		w := do(t, newRouter(&fakeRevocationChecker{err: parseErr}), tok)
+		require.Equal(t, http.StatusUnauthorized, w.Code)
+		assert.Contains(t, w.Body.String(), "token has been revoked")
+		assert.Equal(t, before, promtest.ToFloat64(middleware.AuthRevocationCheckUnavailableTotal))
+	})
+
 	t.Run("token 与吊销同一秒 → 401（含同一秒 fail-closed）", func(t *testing.T) {
 		claims, err := jwtx.ValidateAccessToken(tok, testSecret)
 		require.NoError(t, err)

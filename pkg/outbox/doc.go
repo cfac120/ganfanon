@@ -9,7 +9,9 @@
 //     sourcing-svc、product-svc 共用。消费端工具独立于 Worker，仅需消费幂等而不发布
 //     Outbox 的服务（如 product-svc）可单独引入。
 //
-// notify-svc 使用 MongoDB，在自身 internal/ 中实现等效消费端幂等，不使用本包。
+// notify-svc 使用 MongoDB，在自身 internal/ 中实现等效消费端幂等，不使用本包的
+// Process / MySQL 消费框架；仅复用 NewConsumerMetrics 注册并递增 kafka_dlq_total
+// 消费端指标（消费死信集合落盘成功后递增，GC52 / OB7）。
 //
 // 关键设计规则：
 //

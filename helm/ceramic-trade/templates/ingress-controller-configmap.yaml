@@ -1,0 +1,20 @@
+# ingress-nginx controller 访问日志格式（N2③ / DP1b）：以 $uri 替代 $request，
+# 不写 $request_uri / $args，确保 /ws/chat?token=<JWT> 的查询串不进入控制器访问日志。
+# 默认资源名与官方控制器 --configmap 默认值一致；自定义控制器必须将启动参数指向本资源。
+{{- if .Values.ingress.enabled }}
+{{- if not .Values.ingress.controllerConfigMapName }}
+{{- fail "ingress.controllerConfigMapName 不能为空：须与 ingress-nginx controller --configmap 指向的资源名一致" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.ingress.controllerConfigMapName }}
+  namespace: {{ .Values.networkPolicy.ingressNamespace }}
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+data:
+  log-format-upstream: >-
+    $remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol"
+    $status $body_bytes_sent "$http_referer" "$http_user_agent"
+    $request_length $request_time $upstream_response_time
+{{- end }}

@@ -1,4 +1,5 @@
-// jwt.go 是 REST 服务的身份中间件（`JWTAuth` / `JWTAuthWithRevocation` + 身份取用）。
+// jwt.go 是身份认证的入口（`JWTAuth` / `JWTAuthWithRevocation` / `OptionalJWTAuth` 中间件、
+// token 级入口 `TokenAuthenticator` + 身份取用）。
 //
 // 身份来源：从 `Authorization: Bearer <access token>` 取 token，用 pkg/jwtx 的验签面
 // （[jwtx.NewTokenValidator]，构造期预建 keyfunc）**自行验签**后写入 gin.Context；
@@ -13,6 +14,8 @@ package middleware
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -51,14 +54,56 @@ var devModeHintOnce sync.Once
 
 // RevocationChecker 提供用户的“吊销全部”时刻（零值 = 从未吊销）。
 // 实现见各服务 token store（Redis key `user:revoked_at:{user_id}`）。
-// 实现方必须尊重 ctx 的 deadline（本包按 storeCallTimeout 下传）。
+// 实现方必须尊重 ctx 的 deadline（本包按 storeCallTimeout 下传）；时间解析失败
+// 必须返回可由 errors.As 识别的 *time.ParseError（允许 %w 包装），供本包 fail-closed。
 type RevocationChecker interface {
 	RevokedAt(ctx context.Context, userID string) (time.Time, error)
 }
 
+// 认证失败原因（哨兵）：REST 中间件与 token 级入口 [TokenAuthenticator] 共用，
+// 各自对应 E10 ⑦ 的 M4 契约 message——文案的唯一出处即 [unauthorizedMessage]。
+var (
+	// ErrAuthHeaderMissing 缺 Authorization 头（仅中间件产生）。
+	ErrAuthHeaderMissing = errors.New("middleware: authorization header missing")
+	// ErrAuthHeaderMalformed Authorization 头不是 Bearer 形态（仅中间件产生）。
+	ErrAuthHeaderMalformed = errors.New("middleware: authorization header is not a Bearer token")
+	// ErrTokenMissing token 串为空。
+	ErrTokenMissing = errors.New("middleware: access token is empty")
+	// ErrTokenInvalid 验签失败：签名无效 / 已过期 / 格式错误 / 非 access token。
+	ErrTokenInvalid = errors.New("middleware: access token invalid or expired")
+	// ErrTokenRevoked 命中吊销（token.iat 不晚于 user:revoked_at）。
+	ErrTokenRevoked = errors.New("middleware: access token has been revoked")
+)
+
+// unauthorizedMessage 认证失败原因 → E10 ⑦ 的 M4 契约文案；
+// 未分类错误一律按验签失败处理（不得因未知错误放宽或泄露细节）。
+func unauthorizedMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrAuthHeaderMissing), errors.Is(err, ErrTokenMissing):
+		return "authorization token required"
+	case errors.Is(err, ErrAuthHeaderMalformed):
+		return "invalid authorization header format"
+	case errors.Is(err, ErrTokenRevoked):
+		return "token has been revoked"
+	default:
+		return "invalid or expired token"
+	}
+}
+
+// UnauthorizedAppError 把认证失败原因映射为 401 的 AppError（ErrUnauthorized=40100 +
+// E10 ⑦ 的 M4 契约文案），供不走 Gin 中间件的调用方（notify-svc WebSocket 握手，token 在
+// 查询参数）经 apperr.NewErrorResponse 构造与 REST 中间件逐字段一致的错误响应；
+// err 为 nil 返回 nil。
+func UnauthorizedAppError(err error) *apperr.AppError {
+	if err == nil {
+		return nil
+	}
+	return apperr.ErrUnauthorized.WithMessage(unauthorizedMessage(err))
+}
+
 // abortUnauthorized 按唯一出口构造 401（code=40100 / 覆写 message / trace_id）。
-func abortUnauthorized(ctx *gin.Context, msg string) {
-	abortWithAppErr(ctx, apperr.ErrUnauthorized.WithMessage(msg))
+func abortUnauthorized(ctx *gin.Context, err error) {
+	abortWithAppErr(ctx, UnauthorizedAppError(err))
 }
 
 // JWTAuth 从 Authorization: Bearer <token> 提取并验证 access token（精简入口）。
@@ -75,7 +120,7 @@ func JWTAuth(secret string, prevSecret ...string) gin.HandlerFunc {
 
 // JWTAuthWithRevocation 为吊销校验侧的完整口径：验签后顺带查询
 // store.RevokedAt——token.iat 不晚于该时刻（含同一秒，fail-closed 从严）→ 401；
-// store 不可用时降级为仅校验 `exp` + WARN +
+// 吊销时刻解析失败同样 401，不进入降级；store 不可用时降级为仅校验 `exp` + WARN +
 // auth_revocation_check_unavailable_total 递增（不阻断请求）。
 // store 为 nil 直接 panic（装配错误 fail-fast）：nil store 会把完整口径静默降级为
 // 无吊销检查的精简入口，吊销校验被绕过且无任何告警。
@@ -112,43 +157,19 @@ func jwtAuth(secret string, prevSecret []string, store RevocationChecker) gin.Ha
 func authenticate(ctx *gin.Context, validate jwtx.TokenValidator, store RevocationChecker) bool {
 	authHeader := ctx.GetHeader("Authorization")
 	if authHeader == "" {
-		abortUnauthorized(ctx, "authorization token required")
+		abortUnauthorized(ctx, ErrAuthHeaderMissing)
 		return false
 	}
 
 	if !strings.HasPrefix(authHeader, bearerPrefix) {
-		abortUnauthorized(ctx, "invalid authorization header format")
+		abortUnauthorized(ctx, ErrAuthHeaderMalformed)
 		return false
 	}
 
-	tokenString := strings.TrimPrefix(authHeader, bearerPrefix)
-	if tokenString == "" {
-		abortUnauthorized(ctx, "authorization token required")
-		return false
-	}
-
-	claims, err := validate(tokenString)
+	claims, err := verifyAccessToken(ctx.Request.Context(), validate, store, strings.TrimPrefix(authHeader, bearerPrefix))
 	if err != nil {
-		abortUnauthorized(ctx, "invalid or expired token")
+		abortUnauthorized(ctx, err)
 		return false
-	}
-
-	// 吊销检查：access token 签发于"吊销全部"时刻
-	// 之前（含同一秒）即失效；store 不可用（含超时）时降级（仅 exp）并计数告警。
-	if store != nil {
-		callCtx, cancel := context.WithTimeout(ctx.Request.Context(), storeCallTimeout)
-		revokedAt, err := store.RevokedAt(callCtx, claims.Subject)
-		cancel()
-		if err != nil {
-			AuthRevocationCheckUnavailableTotal.Inc()
-			logger.LFromContext(ctx.Request.Context()).Warn("revocation check unavailable, falling back to exp-only",
-				zap.String("user_id", claims.Subject), zap.Error(err))
-		} else if !revokedAt.IsZero() && (claims.IssuedAt == nil || !claims.IssuedAt.After(revokedAt)) {
-			// IssuedAt 缺失同样拒绝（fail-closed）：验签侧已保证 iat 非 nil，
-			// 此处判空为纵深防御，避免任何放宽让吊销检查静默 fail-open。
-			abortUnauthorized(ctx, "token has been revoked")
-			return false
-		}
 	}
 
 	ctx.Set(CtxKeyUserID, claims.Subject)
@@ -156,6 +177,50 @@ func authenticate(ctx *gin.Context, validate jwtx.TokenValidator, store Revocati
 	ctx.Set(ctxKeyRegionID, claims.RegionID)
 
 	return true
+}
+
+// verifyAccessToken 对单个 access token 串执行「验签 → 吊销检查」（M4 的 token 级口径），
+// 是 REST 中间件与 [TokenAuthenticator] 的唯一实现——两者不得各写一套（J11）。
+//
+// 空串 → [ErrTokenMissing]；验签失败（签名无效 / 过期 / 格式错误）一律 [ErrTokenInvalid]
+// （jwtx 的细分错误不外泄）；吊销命中或吊销时刻解析失败 → [ErrTokenRevoked]。store 为 nil 时跳过吊销检查
+// （精简入口语义）；store 不可用（含超时）时降级为仅校验 exp：WARN + 计数后放行。
+func verifyAccessToken(ctx context.Context, validate jwtx.TokenValidator, store RevocationChecker, tokenString string) (*jwtx.CustomClaims, error) {
+	if tokenString == "" {
+		return nil, ErrTokenMissing
+	}
+	claims, err := validate(tokenString)
+	if err != nil {
+		return nil, ErrTokenInvalid
+	}
+
+	// 吊销检查：access token 签发于"吊销全部"时刻之前（含同一秒）即失效。
+	if store == nil {
+		return claims, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, storeCallTimeout)
+	revokedAt, err := store.RevokedAt(callCtx, claims.Subject)
+	cancel()
+	if err != nil {
+		var parseErr *time.ParseError
+		if errors.As(err, &parseErr) {
+			// 值损坏不是可用性故障：不得借降级绕过吊销检查，也不计不可用指标。
+			logger.LFromContext(ctx).Warn("revocation timestamp malformed, rejecting token",
+				zap.String("user_id", claims.Subject), zap.Error(err))
+			return nil, ErrTokenRevoked
+		}
+		// store 不可用（含超时）：降级（仅 exp）并计数告警，不阻断请求。
+		AuthRevocationCheckUnavailableTotal.Inc()
+		logger.LFromContext(ctx).Warn("revocation check unavailable, falling back to exp-only",
+			zap.String("user_id", claims.Subject), zap.Error(err))
+		return claims, nil
+	}
+	// IssuedAt 缺失同样拒绝（fail-closed）：验签侧已保证 iat 非 nil，
+	// 此处判空为纵深防御，避免任何放宽让吊销检查静默 fail-open。
+	if !revokedAt.IsZero() && (claims.IssuedAt == nil || !claims.IssuedAt.After(revokedAt)) {
+		return nil, ErrTokenRevoked
+	}
+	return claims, nil
 }
 
 // OptionalJWTAuth 为 M7 登记的可选身份入口：无 Authorization 头 → 匿名放行
@@ -181,6 +246,38 @@ func OptionalJWTAuth(secret string, store RevocationChecker, prevSecret ...strin
 			ctx.Next()
 		}
 	}
+}
+
+// TokenAuthenticator 是 M4 完整口径的 token 级入口（验签 → 吊销检查 → store 不可用降级），
+// 与 REST 中间件共用同一实现 [verifyAccessToken]。供 token 无法放在 Authorization 头的入站
+// 使用——浏览器 WebSocket 不能自定义请求头，notify-svc 的 /ws/chat 只能从查询参数取 token。
+// 零值不可用，一律经 [NewTokenAuthenticator] 构造。
+type TokenAuthenticator struct {
+	validate jwtx.TokenValidator
+	store    RevocationChecker
+}
+
+// NewTokenAuthenticator 由 secret / prevSecret 与吊销来源预构建 token 级认证器。
+// 空 secret 或 nil store 返回 error，由调用方 fail-fast（启动失败）——与中间件入口的
+// 装配期 panic 同义：nil store 会把完整口径静默降级为无吊销检查（GC37 校验侧被绕过）。
+// prevSecret 为 J12 轮换期前驱密钥（可省略）：验签先当前后 prev。
+func NewTokenAuthenticator(secret string, store RevocationChecker, prevSecret ...string) (*TokenAuthenticator, error) {
+	if store == nil {
+		return nil, errors.New("middleware: NewTokenAuthenticator requires a non-nil RevocationChecker (nil silently disables GC37 revocation checks)")
+	}
+	validate, err := jwtx.NewTokenValidator(secret, prevSecret...)
+	if err != nil {
+		return nil, fmt.Errorf("middleware: NewTokenAuthenticator: %w", err)
+	}
+	return &TokenAuthenticator{validate: validate, store: store}, nil
+}
+
+// AuthenticateToken 对单个 access token 串执行认证，成功返回 claims。
+// 失败返回哨兵错误（[ErrTokenMissing] / [ErrTokenInvalid] / [ErrTokenRevoked]），
+// 调用方经 [UnauthorizedAppError] 映射为 401 响应。吊销检查尊重 ctx 的 deadline，
+// 并受 2s 预算约束。不写 Gin context、不做开发模式提示——身份落地由调用方自行处理。
+func (a *TokenAuthenticator) AuthenticateToken(ctx context.Context, tokenString string) (*jwtx.CustomClaims, error) {
+	return verifyAccessToken(ctx, a.validate, a.store, tokenString)
 }
 
 // warnSharedSecretModelOnce 在开发模式下首个请求提示一次共享对称密钥模型——

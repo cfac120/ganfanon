@@ -167,11 +167,15 @@ services:
     volumes:
       - rustfs_data:/data
     healthcheck:
-      # RustFS 未公开稳定的 HTTP 健康端点，改用 TCP 连通性检查（官方镜像基于 Ubuntu，bash 可用）。
+      # RustFS 未公开稳定的 HTTP 健康端点（根路径返回 403，wget/curl 探针会误判失败），
+      # 故用 TCP 连通性检查。**镜像是 Alpine/busybox（/bin/sh -> busybox），无 bash**，
+      # 且 /dev/tcp 是 bash 专有特性——原 `timeout 2 bash -c '</dev/tcp/...'` 探针
+      # 恒失败（failed to run command 'bash'），使 rustfs 恒 unhealthy 并阻塞 dev-up 依赖链。
+      # 镜像内可用：nc / curl / wget（/usr/bin）；nc -z 实测 exit=0。
       # S3 API 的真正就绪由 rustfs-init 内的 `aws s3api list-buckets` 重试循环兜底。
       # ⚠️ 若 RustFS 默认启用 TLS（自签证书），S3_ENDPOINT 需改为 https 并关闭证书校验，
       #    首次起栈时请确认 `docker logs ceramic-rustfs` 中的监听协议。
-      test: ["CMD-SHELL", "timeout 2 bash -c '</dev/tcp/127.0.0.1/9000' || exit 1"]
+      test: ["CMD-SHELL", "nc -z -w 2 127.0.0.1 9000 || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -319,12 +323,40 @@ services:
   # GC43 SMTP 默认 localhost:1025 的落点，INF1 本地栈组件——仅 compose，生产用真实 SMTP）
   # tag 待联网锁定（上游 tag 未能本机验证，同 C8 rustfs 口径暂用 latest）
   # ============================================================
+  mailpit-cert-init:
+    image: alpine:3.21
+    restart: "no"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        apk add --no-cache ca-certificates openssl
+        if [ ! -s /tls/mailpit.crt ] || [ ! -s /tls/mailpit.key ]; then
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+            -keyout /tls/mailpit.key -out /tls/mailpit.crt \
+            -subj "/CN=mailpit" \
+            -addext "subjectAltName=DNS:mailpit,DNS:localhost,IP:127.0.0.1"
+        fi
+        chmod 644 /tls/mailpit.crt /tls/mailpit.key
+        cp /etc/ssl/certs/ca-certificates.crt /ca/ca-certificates.crt
+        cat /tls/mailpit.crt >> /ca/ca-certificates.crt
+        chmod 644 /ca/ca-certificates.crt
+    volumes:
+      - mailpit_tls_data:/tls
+      - mailpit_ca_data:/ca
+
   mailpit:
     image: axllent/mailpit:latest
     container_name: ceramic-mailpit
     restart: unless-stopped
+    command: ["--smtp-tls-cert", "/tls/mailpit.crt", "--smtp-tls-key", "/tls/mailpit.key"]
+    depends_on:
+      mailpit-cert-init:
+        condition: service_completed_successfully
+    volumes:
+      - mailpit_tls_data:/tls:ro
     ports:
-      - "1025:1025"   # SMTP（GC43 默认值）
+      - "1025:1025"   # SMTP（GC43 默认值，强制 STARTTLS）
       - "8025:8025"   # Web UI（本地查看邮件；INF9：控制台类端口仅本地，不进 Ingress）
     healthcheck:
       # axllent/mailpit 基于 alpine（busybox wget）；Web UI 根路径探活
@@ -343,3 +375,5 @@ volumes:
   prometheus_data:
   grafana_data:
   filebeat_data:
+  mailpit_tls_data:
+  mailpit_ca_data:

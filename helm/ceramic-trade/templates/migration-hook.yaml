@@ -105,9 +105,10 @@ spec:
   template:
     metadata:
       labels:
-        # MongoDB NetworkPolicy 仅放行 notify-svc（DP1a ⑨），故 batch 3 使用 notify 身份；
-        # 其余迁移 Job 使用 migration 标签，由 MySQL NetworkPolicy 放行。
-        app.kubernetes.io/component: {{ if eq $svc "notify-svc" }}notify-svc{{ else }}migration{{ end }}
+        # 全部迁移 Job 统一打 migration 标签（DP1a）：MySQL 与 MongoDB 的入站策略均显式放行该标签。
+        # 2026-11-24 之前 notify-svc 的索引 Job 借用 notify-svc 标签过 MongoDB NetworkPolicy，
+        # 会被 notify-svc Service 的 selector 选为 :8089 endpoint（Job 不监听该端口），已改为策略放行。
+        app.kubernetes.io/component: migration
     spec:
       restartPolicy: Never
       {{- if eq $svc "notify-svc" }}

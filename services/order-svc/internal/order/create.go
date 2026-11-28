@@ -623,7 +623,9 @@ func (s *OrderService) createDepositPaymentStep(ctx context.Context, orderID, ac
 // 任一失败非 200、不返回部分订单或空凭据，同键续跑）。
 func (s *OrderService) runPrepareOrchestration(ctx context.Context, orderID, actorID string) (*CreateOrderResult, error) {
 	// ④ 合同渲染；已取消或已有声明即幂等 Void 新合同并停止。
-	o, detail, err := s.renderContractStep(ctx, orderID)
+	// detail 在此刻意丢弃：⑥ 的 CAS 之后必须重取权威快照（见下方两处 GetOrderDetail），
+	// 渲染时的快照可能已过期，绑定它只会形成死赋值。
+	o, _, err := s.renderContractStep(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -662,7 +664,7 @@ func (s *OrderService) runPrepareOrchestration(ctx context.Context, orderID, act
 		}
 		if cur.Status == model.StatusPending && cur.PreparedAt != nil {
 			// 并发编排已提交 prepared_at：本次是幂等续跑胜者之一，返回同一权威凭据。
-			detail, err = s.deps.Store.GetOrderDetail(ctx, orderID)
+			detail, err := s.deps.Store.GetOrderDetail(ctx, orderID)
 			if err != nil {
 				return nil, err
 			}
@@ -673,7 +675,7 @@ func (s *OrderService) runPrepareOrchestration(ctx context.Context, orderID, act
 		}
 		return nil, apperr.ErrFailedPrecondition
 	}
-	detail, err = s.deps.Store.GetOrderDetail(ctx, orderID)
+	detail, err := s.deps.Store.GetOrderDetail(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}

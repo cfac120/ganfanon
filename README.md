@@ -50,6 +50,7 @@ make lint
 | `make lint` | golangci-lint 代码检查 |
 | `make proto` | buf generate 生成 gRPC 代码 |
 | `make migrate-up` | 执行数据库迁移 |
+| `make mongo-init` | 幂等重放 MongoDB 索引初始化脚本（notify-svc；需先 `make dev-up`） |
 
 ## 微服务
 

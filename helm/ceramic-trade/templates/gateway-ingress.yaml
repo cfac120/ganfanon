@@ -13,9 +13,9 @@ metadata:
     # WebSocket 长连接（/ws/chat）：延长空闲超时，避免 nginx 默认 60s 断开在线聊天（N1）
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    # N2 ③：Ingress 访问日志不得记录 query string（/ws/chat?token=<JWT>）——需在
-    # ingress-nginx controller 级 log-format-upstream 配置中剔除 $args（控制器配置，
-    # 不在本 chart 范围）；即使遗漏，Filebeat 采集层对 /ws/chat 的剥离规则（N2 ②）兜底。
+    # N2 ③：Ingress 访问日志不得记录 query string（/ws/chat?token=<JWT>）。
+    # 本 chart 由 ingress-controller-configmap.yaml 渲染控制器 log-format-upstream，
+    # 以 $uri 替代 $request 且不写 $request_uri / $args；控制器 --configmap 必须指向该资源。
 spec:
   # 关联到集群中名为 <className> 的 IngressClass（部署 nginx-ingress-controller 时指定）
   ingressClassName: {{ .Values.ingress.className }}

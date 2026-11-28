@@ -203,7 +203,7 @@ var serviceRequiredKeys = map[string][]string{
 	"sourcing-svc": {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers"},
 	"payment-svc":  {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers"},
 	"ca-svc":       {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr"},
-	"notify-svc":   {"mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.name", "redis.addr", "jwt.secret", "kafka.brokers", "mongodb.uri"},
+	"notify-svc":   {"redis.addr", "jwt.secret", "kafka.brokers", "mongodb.uri"},
 }
 
 // RequiredKeys 返回某服务在 GC43-B 登记的必需键副本；未知服务返回错误。

@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down docker-build docker-push helm-sync-migrations ensure-golangci-lint
+.PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -120,6 +120,21 @@ migrate-up: ## 本地分批执行数据库迁移（batch1 并行 -> batch2 串�
 
 migrate-down: ## 回滚最后一次迁移（batch2 逆序 -> batch1，每服务回滚一步）
 	@scripts/migrate.sh down
+
+# === MongoDB 索引初始化（notify-svc；需求 CI1 / INF4 / notify-svc N17） ===
+
+# 幂等重放 scripts/init-mongo.js 到本地 mongodb 容器，与 K8s 侧的迁移 hook Job 同款口径
+# （应用账号 + MONGO_SKIP_USER_INIT=1，只建索引不建号）。compose 只在空卷首次启动时执行 initdb，
+# 改脚本后对既有卷必须经本目标重放，否则本地库缺索引、与 K8s 不一致；migrate.sh 不含本步。
+# 脚本内容经 --eval 从宿主机当前文件传入：compose 的单文件 bind mount（/docker-entrypoint-initdb.d/01-users.js）
+# 绑定的是 inode，宿主机以「写临时文件 + rename」替换脚本后，长期运行的容器里仍是旧文件（2026-11-24 实测），
+# 不可让本目标执行容器内挂载路径。MONGO_URI 取自仓库根 .env（容器内 localhost 即 mongod 本机）。
+MONGO_URI ?= $(shell sed -n 's/^MONGO_URI=//p' .env 2>/dev/null)
+
+mongo-init: ## 幂等重放 MongoDB 索引初始化脚本（notify-svc；等价 K8s 的迁移 hook Job）
+	@if [ -z "$(MONGO_URI)" ]; then echo "MONGO_URI 未设置（仓库根 .env）" >&2; exit 1; fi
+	@docker compose -f docker-compose.infra.yml exec -T -e MONGO_SKIP_USER_INIT=1 mongodb \
+		mongosh "$(MONGO_URI)" --quiet --eval "$$(cat scripts/init-mongo.js)"
 
 # === 镜像构建与推送（CI1：GHCR） ===
 # registry 与 values.yaml global.image.registry / CI push 保持一致（ghcr.io/cfac120）

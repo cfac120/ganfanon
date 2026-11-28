@@ -63,8 +63,12 @@ global:
     brokers: "{{ .Release.Name }}-kafka:9092"
 
   mongodb:
-    user: notify
+    user: notify          # 应用账号（MONGO_URI 与基础设施 Secret 的 MONGO_USER / MONGO_PASSWORD 取值源）
     password: notify-dev
+    # 集群内 MongoDB 的初始化 root 账号——独立于应用账号（GC41：应用账号、禁 root 远程），
+    # 与 compose 的 root / root-dev 对齐；仅 infra.mongodb.enabled（dev）时被 initdb 使用
+    rootUser: root
+    rootPassword: root-dev
     database: notify_db
     host: "{{ .Release.Name }}-mongodb"
     port: 27017
@@ -238,10 +242,10 @@ services:
   notify-svc:
     port: 8089
     db: false         # 不使用 MySQL；消息存储使用 MongoDB
-    redis: true       # WebSocket 会话追踪与频道订阅
+    redis: true       # Redis Pub/Sub 多副本路由底板（notify:ws:broadcast，N4）+ 角色解析缓存（notify:role_members，N21）+ 只读 user:revoked_at（握手吊销检查，GC37）
     kafka: true
     kafkaTopics: [order, sourcing, user, coupon]   # 消费四个 topic 的 18 条通知事件（§2.2）；**payment-events 不消费（PAY13 / GC19 附表消费组无 notify 组），故不注入该键**
-    grpc: true
+    grpc: false      # 无 gRPC server、仅 gRPC 调用方（§2.5 / 4.8）：Service 端口名走 http 而非 grpc
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -298,8 +302,9 @@ migration:
     - product-svc
     - payment-svc
     - ca-svc
-  # batch 2: 依赖 batch1 的迁移已完成（DP3：sourcing_db -> order_db 串行；
-  # notify-svc 为 MongoDB 索引初始化占位），通过递增 hook-weight 由 Helm 串行执行
+  # batch 2: 依赖 batch1 的迁移已完成（DP3：sourcing_db -> order_db 串行），通过递增 hook-weight 由 Helm 串行执行；
+  # 末位的 notify-svc 即需求 DP3 所称的「batch 3」MongoDB 索引初始化 Job——与 batch 2 同属
+  # 一个递增 hook-weight 串行序列、位于 order-svc 之后（权重 30），故放在本列表末位而非另起列表
   batch2:
     - sourcing-svc
     - order-svc
@@ -322,6 +327,9 @@ bootstrapAdmin:
 ingress:
   enabled: false
   className: nginx
+  # N2③：控制器访问日志 ConfigMap 名称；默认与官方 --configmap=$(POD_NAMESPACE)/ingress-nginx-controller 一致。
+  # namespace 复用 networkPolicy.ingressNamespace；自定义控制器必须令其 --configmap 指向该 namespace/name。
+  controllerConfigMapName: ingress-nginx-controller
   host: ceramic-trade.local
   # DP1b：第三条路由的 Host —— s3.<domain>/ → RustFS :9000（对象直链与预签名对外入口）
   s3Host: s3.ceramic-trade.local

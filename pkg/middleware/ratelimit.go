@@ -2,6 +2,7 @@
 //
 // 包含：
 // - JWTAuth / JWTAuthWithRevocation: REST 身份中间件（自行验签 + 吊销检查）
+// - NewTokenAuthenticator / AuthenticateToken: token 级认证入口（M4 完整口径，供 WS 握手等无法携带 Authorization 头的入站）
 // - CtxUserID / CtxUserRole / CtxRegionID: 认证身份取用
 // - RequireRole: 角色门禁
 // - RateLimitMiddleware: IP + 角色双层令牌桶限流

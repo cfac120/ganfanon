@@ -859,7 +859,7 @@ GET /ws/chat?token=eyJhbG... HTTP/1.1
 Upgrade: websocket
 ```
 
-notify-svc 在握手阶段用与 gateway 相同的 `pkg/jwtx` 验签，提取 `user_id` 与 `role`，拒绝无效 token 的连接；同时校验 `user:revoked_at:{user_id}`（`token.iat < revoked_at` → 拒绝，§13.5）。客户端 JS 从**内存**取 access token 拼接 URL（页面刷新后内存为空，须先以 refresh token 续期再建连，见**前端需求文档** FW6 / FW8）。
+notify-svc 在握手阶段用与 gateway 相同的 `pkg/jwtx` 验签，提取 `user_id` 与 `role`，拒绝无效 token 的连接；同时校验 `user:revoked_at:{user_id}`（`token.iat <= revoked_at`，含同一秒、fail-closed 从严，与 M4 / GC37 同口径 → 拒绝，§13.5）。客户端 JS 从**内存**取 access token 拼接 URL（页面刷新后内存为空，须先以 refresh token 续期再建连，见**前端需求文档** FW6 / FW8）。
 
 **URL scheme：** 生产（Ingress 终止 TLS）`wss://<host>/ws/chat?token=...`；本地开发 `ws://localhost:8089/ws/chat?token=...`（notify-svc 直连 8089，不经 gateway）。Ingress 必须单列 `/ws/chat` 路由指向 `notify-svc:8089`。
 
@@ -936,7 +936,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 
 选品清单卡片**不经 Kafka、不经 order-svc**：它就是一条普通 IM 消息，走与客户手打消息完全相同的落库 + Pub/Sub 广播路径（§6.2）。它是销售端「客户想买什么、多少钱」的唯一询盘锚点，但**不建任何服务端对象**。
 
-**IM 输出的 XSS 硬约束（与 §13.6 同一实现，WS 推送路径视同出库）：** ① notify-svc 对 **Pub/Sub 广播帧**与**历史消息接口（`GET /conversations/{id}/messages`）输出**统一做出库 XSS 过滤——聊天记录入库保留原文，出库（广播 / 接口响应）时过滤，与 SSR 复用 §13.6 同一过滤器；② `kind=product_list` 卡片字段（`name` / `spec` 等由客户端组包）服务端做**长度上限 + 字符白名单校验**（此为安全校验，与"不采信价格、不校验 `product_id` 存在性"的业务口径不冲突）；③ 客户端渲染聊天内容一律用 `textContent`，**禁止 `innerHTML` 拼接**（手写原生 JS，不在 HTMX / Alpine.js 自动转义范围内，具体实现约束下沉前端需求文档）。
+**IM 输出的 XSS 硬约束（入库保留原文 + 渲染端转义；notify-svc 的例外登记见需求 GC38）：** ① notify-svc 的输出（**Pub/Sub 广播帧**、**历史消息接口（`GET /conversations/{id}/messages`）**与 inbox 接口）**不做服务端出库过滤**——聊天记录入库保留原文、出库原样下发（与既有口径不同：这些输出是 JSON 而非 HTML，不存在可复用的「SSR 过滤器」，对纯文本做 HTML 转义或标签剥离反而会改写用户原文；2026-11-24 裁决，需求 GC38 登记例外），防线落在渲染端——SSR 页面经 `html/template` 自动转义，手写 JS 一律 `textContent`（见 ③）；② `kind=product_list` 卡片字段（`name` / `spec` 等由客户端组包）服务端做**长度上限 + 字符白名单校验**（此为安全校验，与"不采信价格、不校验 `product_id` 存在性"的业务口径不冲突）；③ 客户端渲染聊天内容一律用 `textContent`，**禁止 `innerHTML` 拼接**（手写原生 JS，不在 HTMX / Alpine.js 自动转义范围内，具体实现约束下沉前端需求文档）。
 
 **站内消息 inbox（与聊天记录、会话元数据为三套独立集合）：**
 
@@ -1247,7 +1247,7 @@ argon2id 参数、JWT claims、双密钥轮换、refresh 存储与复用判定�
 
 ### 13.6 输入校验与上传安全
 
-校验规则、XSS 过滤与上传口径见需求文档 **GC38 / GC39 / GC6 / GC29**。一条理由保留在此：**XSS 过滤放在出库而非入库**——入库前过滤不可逆，规则升级后无法对历史数据回溯重放；WS 推送路径视同出库。
+校验规则、XSS 过滤与上传口径见需求文档 **GC38 / GC39 / GC6 / GC29**。一条理由保留在此：**XSS 过滤放在出库而非入库**——入库前过滤不可逆，规则升级后无法对历史数据回溯重放（notify-svc 的 JSON 输出例外——不做服务端出库过滤，见 §6.4 与需求 GC38）。
 
 ### 13.7 Go Workspace
 
