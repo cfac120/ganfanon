@@ -19,7 +19,7 @@
 | 基础设施与本地栈 | `requirements.md` **§3.12**（**未拆件**，编号段 INF1–INF10）：组件与版本基线 / 健康门 / 端口映射 / 初始化脚本 / 认证基线 / 持久化 / 日志采集 / 观测配置 / 本地豁免 / 全栈联调（**DP8 的落地口径在本段**，DP8 本体在 §七）|
 | 编号台账 | `requirements-id-registry.md`（36 个封存缺号 + 校验规则） |
 | 治理规则 | `requirements-governance.md`（唯一事实源 / 编号治理 / 验收门槛 / 流程纪律） |
-| 机械检查 | `scripts/review/doclint.py`（报告按需重生成、不留存）（默认自动纳入 `requirements/` 拆分件） |
+| 机械检查 | `scripts/review/doclint.py`（报告按需重生成、不留存）（默认自动纳入 `requirements/` 拆分件）；**`scripts/review/openapi_diff.py`**（P8：§九 端点总表 ↔ 聚合 OpenAPI 3.1 **双向差集**，须先 `make swag` 产出 `docs/api/openapi.json`；只读、不改文件，排除项与 `{service}` 展开规则以脚本为准） |
 | 交叉不变量 | 已并入 `scripts/review/doclint.py` **H 段**（通知集合↔N12 / 事件名登记 / topic 规范集 / 端点表结构 / 通道合计 / 状态机与错误码 / 口径基线） |
 | 审查结论登记 | `requirements-governance.md` §十（覆盖矩阵 / 判定统计 / 未执行项 / 机械回执） |
 
@@ -66,4 +66,8 @@ grep -rn "OR16\|GC17" docs/superpowers/requirements.md docs/superpowers/requirem
 
 # 机械检查（定义 / 撞号 / 悬空 / 表格 / 裸竖线 / 缺号 / SE# 前缀；默认自动纳入 requirements/ 目录）
 python3 scripts/review/doclint.py --out /tmp/doclint.md   # 可再生物，默认不落仓库
+
+# 端点 ↔ OpenAPI 双向校验（P8；改完 §九 端点或 OpenAPI 注解后跑，差集为空才 exit 0）
+make swag                                                  # 产出 docs/api/openapi.json（生成物不入库）
+python3 scripts/review/openapi_diff.py docs/api/openapi.json
 ```

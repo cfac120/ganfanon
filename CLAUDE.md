@@ -19,10 +19,10 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 | 服务细节（4.1 user … 4.8 notify） | `requirements/4.x-*.md` |
 | gateway、后端必须满足的前端契约 | 主文件 §五 / §六 |
 | 部署与目录布局 | 主文件 §七 / §八 |
-| REST 端点（**111** 行，唯一定义处；2026-10-01 SPU-SSKU 重构后由 112 校正） | 主文件 §九 |
+| REST 端点（**120** 行，唯一定义处；计数以 `doclint` H4 实测为准，勿在本文件维护第二份） | 主文件 §九 |
 
 **编号纪律：** 缺号**封存不复用、不重编号**；删除条目一律"留号 + 标注原因"；引用方案事件编号须带「方案」前缀（如 方案 SE9）。
-**机械门禁：** 每次改完需求文档跑 `python3 scripts/review/doclint.py`——退出码 0（定义 / 撞号 / 悬空引用 / 表格列数 / 裸竖线 / 缺号台账 / SE# 前缀 + H 段交叉不变量）才算通过。
+**机械门禁：** 每次改完需求文档跑 `python3 scripts/review/doclint.py`——退出码 0（定义 / 撞号 / 悬空引用 / 表格列数 / 裸竖线 / 缺号台账 / SE# 前缀 + H 段交叉不变量）才算通过。改完端点或 OpenAPI 注解另跑 `make swag && python3 scripts/review/openapi_diff.py docs/api/openapi.json`——§九 端点总表 ↔ 聚合 OpenAPI **双向差集为空**才算通过（P8；排除项与 `{service}` 展开规则以脚本为准）。
 
 ## 工作原则（全过程）
 
@@ -40,9 +40,9 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 - 鉴权唯一依据 = 各业务服务端用 `JWT_SECRET` **自行验签**的 JWT（M4 `JWTAuth`）；gateway 注入的 `X-User-*` 仅供日志与链路标注、不参与鉴权，客户端自带的先剥离；gRPC `x-caller-service` 只是**声明、非认证**。—— M4 / GW1 / GC50 / CA8
 - `admin` 隐含放行 `senior_admin`（`RequireRole` 统一处理，路由不必逐个补写）；其余 5 角色两两互不包含。—— GC54
 - 敏感操作须校验**角色 + 资源归属**：支付 / 签章 / 取消订单 / 选定供应商 / 审计查询 / 媒体与预签名 / 进度质检 / 出运提单 / 证书吊销补发 / 员工与供应商账号管理 / 供应商审核 / 券模板与区域定价——该清单为最小集，凡端点声明 `RequireRole` 且涉跨用户资源者一律另做归属校验。—— GC8
-- 前端三件套：HTMX（服务器交互）/ Alpine.js **CSP 构建**（客户端 UI 状态）/ 手写 JS 仅 WS 与 Web Crypto。**零构建、无 npm，vendor 四件套**（HTMX / Alpine / Tailwind 3.4.16 预编译 CSS / jsPDF）自托管 `web/vendor/` → gateway embed → `/static/vendor/*`（不挂鉴权与限流），**禁止任何 CDN**；CSP `script-src` 仅 `'self'` + 已登记接受项 `'unsafe-inline'`（与"refresh token 存 localStorage"组合评估）。—— FW1 / FE6 / GC49
+- 前端三件套：HTMX（服务器交互）/ Alpine.js **CSP 构建**（客户端 UI 状态）/ 手写 JS 仅 WS 与 Web Crypto。**零构建、无 npm，vendor 四个业务库**（HTMX / Alpine / Tailwind 3.4.16 预编译 CSS / jsPDF）自托管 `web/vendor/` → gateway embed → `/static/vendor/*`（不挂鉴权与限流），**禁止任何 CDN**；**另加 Swagger UI 5.18.2 三个运行文件 + LICENSE**（P8 API 文档专用，同款自托管、**不计入四个业务库**），`/api/docs` 与 `/api/docs/openapi.json` 仅 `API_DOCS_ENABLED=true` 时注册、否则两者 404。CSP `script-src` 仅 `'self'` + 已登记接受项 `'unsafe-inline'`（与"refresh token 存 localStorage"组合评估）。—— FW1 / FE6 / GC49 / P8
 - SSR 凭据通道：gateway 拦截登录 / 刷新响应补发 HttpOnly SSR 会话 cookie（`SSR_COOKIE_KEY`），gateway 以它取数并把终端用户 JWT 以 `Authorization` 透传下游；cookie 过期按未登录渲染后由前端 refresh 局部重建，不整页 reload。—— GC55 / GW9 / FW6
-- 错误响应统一 `{"code","message","trace_id"}`；日期一律 ISO 8601 UTC；同一 `/api/v1/` 按 `Accept` / `HX-Request` 分流 HTML / JSON，服务层零适配。—— E5 / GC2 / FE11 / GC21
+- 错误响应统一 `{"code","message","trace_id"}`；日期一律 ISO 8601 UTC；HTML 表示**只对页面表登记的 GET 路径**且带 `HX-Request: true` 或 `Accept` 含 `text/html` 时产出，**非 GET 一律反代 JSON**（即使带 `HX-Request`；唯一例外 = GW15 的 CORS 预检在 gateway 终结），服务层零适配。—— E5 / GC2 / FE11 / GC21 / GW12
 - WebSocket 由 notify-svc 独立管理（`/ws/chat` 直连、不经 gateway，Ingress 单列该路径）；**TLS 在 Ingress 终止，gateway 不配证书**。—— N1 / DP1b / GC40
 
 **金额、价格与议价**
@@ -77,7 +77,7 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 - 分层（user-svc 范式）：model 纯领域 / store 纯持久化 / handler、grpc 入站薄壳 / 业务逻辑与事务编排只在 service 层。—— GC25
 - 每服务独立 Database，**禁止跨库 JOIN**；跨服务数据靠冗余字段 + Kafka，实时数据靠 gRPC 单次调用。—— GC20
 - env 名以 GC43 为唯一源：**`DB_NAME`（各服务自己的库名）、禁 `REDIS_HOST` / `MONGO_HOST` / `CA_ADDRESS` 别名**；纯 gRPC 服务同用 `HTTP_PORT` 注入 gRPC 端口，`/metrics` 走 `METRICS_PORT`。—— GC43 / GC27
-- 探针：liveness → `/health`、readiness → `/ready`，**禁把 liveness 指向 `/ready`**；纯 gRPC 服务为 Health Checking Protocol（无 `/ready`），另起 `METRICS_PORT` 暴露 `/metrics`（**user-svc 因 `:8081` 是 REST+gRPC h2c 混合端口亦独立，:9081**）。—— GC1 / H1–H6
+- 探针：liveness → `/health`、readiness → `/ready`，**禁把 liveness 指向 `/ready`**；纯 gRPC 服务为 Health Checking Protocol（无 `/ready`），另起 `METRICS_PORT` 暴露 `/metrics`（**user-svc 因 `:8081` 是 REST+gRPC h2c 混合端口亦独立，:9081**）。**gateway 例外：`/health` / `/ready` 只注册在 `ADMIN_PORT`（9080）独立监听器，对外 `:8080` 禁注册这两个端点**（Ingress 以 `path: /` Prefix 把任意路径转到 8080）；`/metrics` 仍在 `:8080`，但**经受信代理转入的请求访问它一律 404**（仅内网可达，`TRUSTED_PROXY_CIDRS` 为空的本地不做此拒绝）。—— GC1 / H1–H6 / GW17
 - gRPC 嵌套调用传播 deadline（取 `time.Until(deadline)` 作子超时）；Outbox 表含 `trace_context`，投递时注入 W3C header；`event_type` 表内 PascalCase、Kafka dot.case。—— G2 / OB2 / OB4 / EV6
 - Dashboard 聚合部分降级（单服务失败独立报错，不拖垮整页），5 个 `Get*Stats` 一律透传并验签终端用户 JWT。—— GW6 / GW8
 - testcontainers **禁用 bitnami 镜像**（2025-08-28 起历史 tag 下架，CI 必失败），改用官方镜像（如 `apache/kafka:4.2.0`，env 前缀 `KAFKA_`）。
@@ -85,7 +85,7 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 
 ## 服务模板与共享基础设施
 
-user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整约定见需求文档 §八 ST1–ST11**（服务布局 / `cmd` 形态 / 关停顺序 / 明确不做 / 新服务 checklist），此处只列硬规则。核心：**服务无关的横切件一律从 pkg 取、不得复制；领域代码留在服务 internal。**
+user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整约定见需求文档 §八 ST1–ST12**（服务布局 / `cmd` 形态 / 关停顺序 / 明确不做 / 新服务 checklist / `web/` 独立 module），此处只列硬规则。核心：**服务无关的横切件一律从 pkg 取、不得复制；领域代码留在服务 internal。**
 
 | 能力 | 位置 |
 |---|---|
@@ -105,3 +105,4 @@ user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整
 - main.go 只做显式依赖组装与生命周期，**不上 DI 框架**；关停顺序：主服务 graceful → outbox worker；仅独立 `METRICS_PORT` 三服务的 metrics 最后停，业务端口同 listener 的 `/metrics` 随主 HTTP 停止。
 - 纯持久化组件（含 Redis 实现）归 store 层；服务内引用 pkg 共享词汇用常量别名 / 单行转发保持本包稳定。
 - 迁移遵循 **expand-contract**（同一发布只加表 / 加列 / 加索引，删除类变更隔一发布周期）；就绪门经 `MIGRATION_EXPECTED_VERSION`（helm `migration.expectedVersion` 注入）。—— DP3 / DP3a / DP3b
+- `web/` 是**独立 Go module**（`web/go.mod` + `embed.go`，经 `go.work` 引入，gateway `go.mod` 另以 `replace` 兜底单模块构建），**全项目只有 gateway import 它**，它自身不 import `pkg/` 与任何 `services/`、无业务逻辑。配套硬约束：**8 个 Dockerfile 都须 `COPY web/`**（它在 `go.work` 内，缺它任何服务的 workspace 构建都失败）、`.dockerignore` 不得排除 `web/`、`.gitignore` 的 Go vendor 规则只匹配仓库根 `/vendor/`（写成 `vendor/` 会连带忽略必须入库的 `web/vendor/`）；生成物（`docs/api/` 的 OpenAPI）**不放进 `web/`**。—— ST12
