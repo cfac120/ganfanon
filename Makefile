@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
-# 核心目标：proto / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
+# 核心目标：proto / swag / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint
+.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -29,6 +29,21 @@ proto-docs:
 	mkdir -p docs/grpc
 	cd proto && buf generate --template buf.gen.docs.yaml
 	@echo "gRPC docs generated to docs/grpc"
+
+SWAG_VERSION := v2.0.0-rc6
+SWAG_DIRS := services/gateway/internal/proxy,services/user-svc/cmd,services/user-svc/internal/handler,services/product-svc/cmd,services/product-svc/internal/handler,services/order-svc/cmd,services/order-svc/internal/handler,services/sourcing-svc/cmd,services/sourcing-svc/internal/handler,services/notify-svc/cmd,services/notify-svc/internal/handler
+
+ensure-swag:
+	@go install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
+
+swag: ensure-swag ## 聚合六个 REST 服务的 OpenAPI 3.1 文档（生成物不入库）
+	@mkdir -p docs/api
+	@rm -f docs/api/swagger.json docs/api/openapi.json
+	swag init -d $(SWAG_DIRS) -g docs.go --parseDependency --parseInternal --v3.1 --outputTypes json -o docs/api
+	@test -f docs/api/swagger.json
+	@mv docs/api/swagger.json docs/api/openapi.json
+	@python3 -c 'import json; d=json.load(open("docs/api/openapi.json")); assert d.get("openapi")=="3.1.0" and d.get("paths"), "invalid OpenAPI output"'
+	@echo "OpenAPI 3.1 generated at docs/api/openapi.json"
 
 # golangci-lint 版本 pin：与 .github/workflows/ci.yml lint job 的 GOLANGCI_LINT_VERSION 精确对齐
 #（唯一权威源在 ci.yml env 段；升级 CI 版本时须同步本处）。v1 与 v2 的 linter 集合 / 默认值 / 配置
@@ -139,15 +154,15 @@ mongo-init: ## 幂等重放 MongoDB 索引初始化脚本（notify-svc；等价 
 # === 镜像构建与推送（CI1：GHCR） ===
 # registry 与 values.yaml global.image.registry / CI push 保持一致（ghcr.io/cfac120）
 
-# 构建前必须先生成 proto 代码（Dockerfile COPY proto/，proto/gen 不提交 git）
-docker-build: proto ## 构建所有服务镜像（ghcr.io/cfac120/<service>:$(TAG)；cmd/ 无代码的服务自动跳过）
+# 构建前必须先生成 proto 代码与 OpenAPI 文档（生成物均不提交 git）。
+docker-build: proto swag ## 构建所有服务镜像（ghcr.io/cfac120/<service>:$(TAG)；cmd/ 无代码的服务自动跳过）
 	@for svc in services/*/; do \
 		name=$$(basename $$svc); \
 		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
 			echo "Skipping $$name (no Go code in cmd/ yet)"; continue; \
 		fi; \
 		echo "Building $$name..."; \
-		docker build -t ghcr.io/cfac120/$$name:$(TAG) -f $$svc/Dockerfile . || exit 1; \
+		docker build --build-arg GOPROXY=$$(go env GOPROXY) -t ghcr.io/cfac120/$$name:$(TAG) -f $$svc/Dockerfile . || exit 1; \
 	done
 
 # Helm chart 的 migrations ConfigMap 数据源在 chart 内（Helm .Files 无法读 chart 外文件），

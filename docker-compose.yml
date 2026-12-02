@@ -34,8 +34,11 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug        # GC43-A：6 个 REST 服务注入（本地 debug / 集群 release）
       ADMIN_PORT: 9080       # GC43 / GW17：/health /ready 仅监听独立 admin 端口
-      # 容器内地址覆盖（§13.9）：限流计数器在 Redis（GC17 ratelimit:*）
+      # 容器内地址覆盖（§13.9）：吊销检查读 user:revoked_at:*（GC55）；限流是进程内令牌桶、不走 Redis（GW3）
       REDIS_ADDR: redis:6379
+      # 受信代理来源网段（GW2）：本地 compose 没有 Ingress，留空 = 不信任任何代理、客户端 IP 取 RemoteAddr；
+      # 需要模拟 Ingress 时经 GATEWAY_TRUSTED_PROXY_CIDRS 注入来源网段
+      TRUSTED_PROXY_CIDRS: ${GATEWAY_TRUSTED_PROXY_CIDRS:-}
       # ES 代理查询（GW5 审计日志）；生产为 https + 只读账号（GC41）
       ES_URL: http://elasticsearch:9200
       # 下游 REST（反向代理与 SSR，GC43 主表 `*_SVC_ADDR` 行）+ gRPC（Dashboard Get*Stats，§2.5）——R400-4
@@ -335,6 +338,10 @@ services:
     container_name: ceramic-notify-svc
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    # 宿主映射 8089：本地浏览器 WS 直连（ws://localhost:8089/ws/chat，GW15 / 方案 §6.1）；
+    # 全栈 compose 无 Ingress，/ws/chat 不经 gateway（FE9 / DP1b），INF3 已登记
+    ports:
+      - "8089:8089"
     env_file:
       - .env
       - services/notify-svc/.env

@@ -9,7 +9,8 @@
 # - k3s 默认 Flannel CNI 不强制执行 NetworkPolicy（Calico/Cilium/kube-router 等支持）；
 #   本策略为声明式基线，部署到强制执行 CNI 时生效。
 # - 强制执行 CNI 下 kubelet 的 /health /ready 探针通常来源于节点 IP，不是 PodCIDR：
-#   `networkPolicy.kubeletPodCIDR` 实际表示探针来源网段；本地 k3s 可留空，非 dev 必须填实际 VPC 子网 CIDR。
+#   `networkPolicy.kubeletPodCIDR` 实际表示探针来源网段；本地 k3s 可留空，非 dev 环境 values
+#   同样留空，部署时必须由环境 overlay 注入实际 VPC 子网 CIDR。
 # - gateway/notify-svc 业务端口的 "ingress-all"：Ingress 控制器（如 ingress-nginx）位于独立
 #   namespace，经 namespaceSelector 按标签精确匹配 networkPolicy.ingressNamespace（R420-2，
 #   不用 namespaceSelector: {} 放行任意 namespace）；WebSocket 亦由 Ingress 直连 notify-svc

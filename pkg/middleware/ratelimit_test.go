@@ -28,7 +28,7 @@ import (
 
 // newCancelCtx 返回一个在测试结束（t.Cleanup）时取消的 context。
 //
-// 必须用它而非 context.Background() 装配限流中间件：RateLimitMiddleware 在首个请求时
+// 必须用它而非 context.Background() 装配限流中间件：RateLimitMiddleware 构造时
 // 经 sync.Once 启动后台清理 goroutine，其唯一退出条件是 ctx.Done()——用
 // context.Background() 装配的中间件会在整个测试二进制存活期内留下一个永不退出的
 // goroutine，并抬高 runtime.NumGoroutine() 的基线，使
@@ -484,7 +484,8 @@ func TestRateLimit_LogsAudit(t *testing.T) {
 				assert.Equal(t, "quota_exceeded", m["result"])
 				if res, ok := m["resource"].(string); ok && res == "-" {
 					foundIP = true
-					assert.Equal(t, "", m["user_id"])
+					// 未认证请求：审计 user_id 取固定占位 "-"（L26 禁留空；GW16 ②），不得落空串。
+					assert.Equal(t, "-", m["user_id"])
 				}
 			}
 		}
@@ -735,7 +736,7 @@ func TestRateLimit_CleanupStopsOnContextCancel(t *testing.T) {
 		router.Use(handler)
 		router.GET("/ip_limit", func(ctx *gin.Context) { ctx.JSON(http.StatusOK, gin.H{}) })
 
-		// 首个请求经 sync.Once 惰性启动清理 goroutine，随后阻塞在气泡假时钟的 ticker 上
+		// 构造时已启动清理 goroutine；首个请求后其阻塞在气泡假时钟的 ticker 上
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/ip_limit", nil))
 		synctest.Wait()
 
@@ -756,6 +757,60 @@ func TestConfig_InvalidLifecycleOptions(t *testing.T) {
 	handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithNow(nil))
 	require.NoError(t, err)
 	require.NotNil(t, handler)
+}
+
+// TestRateLimit_LogsAudit_IPLimitUserID 锁「IP 维度审计的 user_id 口径」（GW16 ②）：已认证请求命中
+// IP 限流时审计带 UUID，未认证时带固定占位 "-"（L26 禁留空）。身份由前序中间件写入 ctx
+// （装配顺序 GW3 ⑤：仅 IP 的限流实例排在鉴权之后，已认证请求同样先经 IP 限流）。
+func TestRateLimit_LogsAudit_IPLimitUserID(t *testing.T) {
+	recorded := pkgtestutil.ObserverLogger(t)
+	pkgtestutil.PinGinTestMode()
+
+	ipAuditUserID := func(userID string) string {
+		recorded.TakeAll()
+		router := gin.New()
+		router.Use(func(ctx *gin.Context) { // 模拟 M4 写入的身份 ctx
+			if userID != "" {
+				ctx.Set(middleware.CtxKeyUserID, userID)
+				ctx.Set(middleware.CtxKeyRole, "customer")
+			}
+			ctx.Next()
+		})
+		handler, err := middleware.RateLimitMiddleware(newCancelCtx(t), middleware.WithIPLimit(1, 1))
+		require.NoError(t, err)
+		router.Use(handler)
+		router.GET("/ip", func(ctx *gin.Context) { ctx.JSON(http.StatusOK, gin.H{}) })
+
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/ip", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		w = httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/ip", nil))
+		require.Equal(t, http.StatusTooManyRequests, w.Code)
+
+		var got []string
+		for _, entry := range recorded.FilterMessage("audit_failure").All() {
+			isRateLimit := false
+			for _, f := range entry.Context {
+				if f.Key == "action" && f.String == "ratelimit_exceeded" {
+					isRateLimit = true
+				}
+			}
+			if !isRateLimit {
+				continue
+			}
+			for _, f := range entry.Context {
+				if f.Key == "user_id" {
+					got = append(got, f.String)
+				}
+			}
+		}
+		require.Len(t, got, 1, "IP 限流触发须落一条带 user_id 的 ratelimit_exceeded 审计")
+		return got[0]
+	}
+
+	assert.Equal(t, "-", ipAuditUserID(""), "未认证：user_id 取固定占位 -，不得留空")
+	assert.Equal(t, "usr_test", ipAuditUserID("usr_test"), "已认证：user_id 取 UUID")
 }
 
 // TestRateLimit_AuditEmitted 锁「429 出口必落 ratelimit_exceeded 审计」：限流仍返回

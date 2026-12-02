@@ -1,0 +1,21 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="sourcing-detail" class="space-y-3">
+  <h1 class="font-semibold">{{.ID}} · {{.Status}}</h1>
+  <p class="text-sm">截止 {{.Deadline}} · 质量等级 {{.QualityStandard}}</p>
+  <ul class="text-sm">{{range .Items}}<li>{{.Category}} × {{.Qty}}</li>{{end}}</ul>
+  {{if .InternalView}}
+    <table class="w-full text-sm"><tbody>
+      {{range .Bids}}<tr><td>{{.SupplierID}}</td><td>{{.QuoteAmount}}</td><td>{{.QuoteLeadDays}}</td></tr>{{end}}
+    </tbody></table>
+    {{if ge .QuoteCount 3}}
+      <div data-testid="top3-selector">{{range .Top3}}<button data-supplier-id="{{.SupplierID}}">{{.SupplierID}} {{.QuoteAmount}}</button>{{end}}</div>
+    {{else}}
+      <div data-testid="manual-roster">{{range .ManualRoster}}<button data-supplier-id="{{.SupplierID}}">{{.SupplierName}}</button>{{end}}</div>
+    {{end}}
+  {{else}}
+    {{with .Bid}}<p class="text-sm">我的报价 {{.QuoteAmount}} · 交期 {{.QuoteLeadDays}} 天</p>{{else}}<p class="text-sm">尚未报价</p>{{end}}
+  {{end}}
+</section>
+{{end}}
+{{end}}

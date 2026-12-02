@@ -1,0 +1,17 @@
+{{define "content"}}
+<section data-testid="admin-coupons" class="space-y-4">
+  <h1 class="font-semibold">优惠券管理</h1>
+  <table class="w-full text-sm"><tbody>
+    {{range .Page.Items}}
+    <tr data-id="{{.ID}}"><td>{{.Name}}</td><td>{{.DiscountRate}}</td><td>{{.CategoryScope}}</td><td>{{.Pattern}}</td><td>{{.MinOrderQty}}</td><td>{{.RegionScope}}</td><td>{{.TargetScope}}</td><td>{{.ValidFrom}} ~ {{.ValidTo}}</td><td>{{if .Enabled}}启用{{else}}软删{{end}}</td><td>{{.ScheduleType}}</td><td>{{.TriggerType}}</td><td>{{.CreatedAt}}</td></tr>
+    {{end}}
+  </tbody></table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+  <table class="w-full text-sm" data-testid="coupon-stats"><tbody>
+    {{range .Page.Stats}}<tr><td>{{.TemplateID}}</td><td>{{.IssuedCount}}</td><td>{{.UsedCount}}</td><td>{{.ExpiredCount}}</td></tr>{{end}}
+  </tbody></table>
+  <table class="w-full text-sm" data-testid="coupon-usages"><tbody>
+    {{range .Page.Usages}}<tr><td>{{.OrderID}}</td><td>{{.CustomerID}}</td><td>{{.RedeemedAt}}</td></tr>{{end}}
+  </tbody></table>
+</section>
+{{end}}

@@ -1,0 +1,15 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="product-detail" class="space-y-4">
+  <h1 class="font-semibold">{{.Name}}</h1>
+  <p class="text-sm text-slate-600">{{.Pattern}} · {{.Category}}</p>
+  <div class="flex gap-2">{{range .GalleryImages}}<img src="{{.ThumbnailURL}}" alt="" class="h-20">{{end}}</div>
+  {{if .DetailImageURL}}<img src="{{.DetailImageURL}}" alt="详情长图">{{end}}
+  <div data-testid="description">{{.Description}}</div>
+  {{if .AvailableCouponCount}}<p class="text-sm text-emerald-700">{{.AvailableCouponCount}} 张券可用</p>{{end}}
+  <table class="w-full text-sm" data-testid="sku-matrix">
+    <tbody>{{range .SKUs}}<tr data-sku-id="{{.SKU}}"><td>{{.ShapeCode}}</td><td>{{.SizeLabel}}</td><td>{{.Specs}}</td><td>{{.MOQ}}</td><td>{{.Price}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+{{end}}
+{{end}}

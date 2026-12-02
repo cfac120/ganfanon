@@ -163,16 +163,7 @@ func main() {
 	httpHandler := handler.NewServer(router, grpcServer)
 	rootHandler := readyGateHandler(&shuttingDown, httpHandler)
 
-	// GC53：HTTP 参数硬化（ReadHeaderTimeout 5s / Read/Write 30s / Idle 120s）
-	httpServer := http.Server{
-		Handler:           rootHandler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	httpServer.Protocols = new(http.Protocols)
-	httpServer.Protocols.SetUnencryptedHTTP2(true)
+	httpServer := newHTTPServer(rootHandler)
 
 	//10. metrics 独立端口（otelx 托管；同步 bind，绑定失败 fail-fast）。
 	//    ST9：metrics 最后停——defer 注册于下方 outbox workerShutdown 之前，
@@ -276,6 +267,26 @@ func main() {
 
 // readyGateHandler GC53 ①：SIGTERM 后 /ready 立即返回 503（新请求摘流量），
 // 其余路径原样分发。REST 请求体上限 1MB（MaxBytesReader，超限 413、响应体为空）。
+// newHTTPServer 构造业务端口的 http.Server（GC53 四项超时 + HTTP1/h2c 双协议）。
+//
+// Protocols 是位掩码：非 nil 时服务端**完全按用户位集**判定（net/http server.go
+// protocols()），零值不含 HTTP1。只置 UnencryptedHTTP2 会让 HTTP/1.1 请求在
+// `if !protos.HTTP1() { return }` 处被直接关连接（表现为 Connection reset by peer），
+// REST 与 compose healthcheck 全部失效——故必须显式同时开启 HTTP1。
+func newHTTPServer(h http.Handler) *http.Server {
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	srv.Protocols = new(http.Protocols)
+	srv.Protocols.SetHTTP1(true)
+	srv.Protocols.SetUnencryptedHTTP2(true)
+	return srv
+}
+
 func readyGateHandler(shuttingDown *atomic.Bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if shuttingDown.Load() && r.URL.Path == "/ready" {

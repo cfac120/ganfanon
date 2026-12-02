@@ -1,0 +1,20 @@
+{{define "content"}}
+<section data-testid="admin-dashboard" class="space-y-4">
+  <div class="grid grid-cols-5 gap-3">
+    {{range .Dashboard.Cards}}
+    <div class="rounded border bg-white p-3" data-card="{{.Name}}">
+      <p class="text-xs text-slate-500">{{.Name}}</p>
+      {{if .Degraded}}<p class="text-xl">—</p>{{else}}
+        <dl class="text-sm">{{range .Fields}}<dt class="text-slate-500">{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  <table class="w-full text-sm" data-testid="by-region"><tbody>
+    {{range .Dashboard.Regions}}<tr><td>{{.RegionID}}</td><td>{{.RegionName}}</td><td>{{.OrderCount}}</td><td>{{.TotalAmount}} {{.Currency}}</td></tr>{{end}}
+  </tbody></table>
+  <table class="w-full text-sm" data-testid="by-category"><tbody>
+    {{range .Dashboard.Categories}}<tr><td>{{.Code}}</td><td>{{.Name}}</td><td>{{.OrderCount}}</td><td>{{.Count}}</td></tr>{{end}}
+  </tbody></table>
+</section>
+{{end}}

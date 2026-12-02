@@ -1,0 +1,26 @@
+{{define "auth_blocks"}}
+<div id="auth-blocks" data-testid="auth-blocks">
+{{if .Page.Authenticated}}
+  {{with .CurrentUser}}<span data-testid="header-username">{{.Name}}</span>{{end}}
+  <span data-testid="coupon-count">{{len .Page.Coupons}}</span>
+  <span data-testid="inbox-unread">{{.Page.InboxUnread}}</span>
+  <span data-testid="session-unread">{{.Page.SessionUnread}}</span>
+{{end}}
+</div>
+{{end}}
+{{define "content"}}
+<section class="space-y-6">
+  {{template "auth_blocks" .}}
+  <div data-testid="promotions" class="flex gap-3">
+    {{range .Page.Promotions}}<img src="{{.PublicURL}}" alt="{{.ObjectKey}}" class="h-24">{{end}}
+  </div>
+  <div data-testid="home-products" class="grid grid-cols-4 gap-3">
+    {{range .Page.Products}}
+    <a href="/api/v1/products/{{.ProductID}}" class="rounded border bg-white p-2">
+      {{if .ThumbnailURL}}<img src="{{.ThumbnailURL}}" alt="{{.Name}}">{{else}}<div class="h-20 bg-slate-100"></div>{{end}}
+      <p class="text-sm">{{.Name}}</p><p class="text-xs">{{.PriceFrom}}</p>
+    </a>
+    {{end}}
+  </div>
+</section>
+{{end}}

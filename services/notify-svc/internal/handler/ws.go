@@ -56,6 +56,13 @@ func (h *Handlers) authorizeHandshake(ctx context.Context, token string) (servic
 }
 
 // wsHandshake 处理 GET /ws/chat?token=<JWT>（N1：经 Ingress 直连、不经 gateway）。
+// @Summary WebSocket chat handshake
+// @Tags chat
+// @Produce json
+// @Param token query string true "Access token"
+// @Success 101
+// @Failure 401 {object} object
+// @Router /ws/chat [get]
 // 判定顺序不可颠倒：authorizeHandshake → Hub.Admit（只判不占位）→ 升级 → Hub.Register。
 // **日志只记 user_id 与连接结果，不记 URL / token**（N2 ①，token 在查询参数中；
 // 查询串已由 wsTokenScrub 从请求对象上抹掉）。

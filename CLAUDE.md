@@ -102,6 +102,6 @@ user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整
 
 - `region_id` 入参**先按 int 值域校验**（`locale.ValidRegionIDInt`）再收窄 int8——`int8(264)=8` 可绕过值域。—— LO1
 - 每服务 `cmd/config.go` 集中 `svcConfig` + `loadSvcConfig()`（env 名与 helm 注入一致），**禁止 `viper.GetString` 散落 main**；一次性 Job 用独立 `cmd/<job>/main.go` binary。
-- main.go 只做显式依赖组装与生命周期，**不上 DI 框架**；关停顺序：主服务 graceful → outbox worker → metrics 最后停。
+- main.go 只做显式依赖组装与生命周期，**不上 DI 框架**；关停顺序：主服务 graceful → outbox worker；仅独立 `METRICS_PORT` 三服务的 metrics 最后停，业务端口同 listener 的 `/metrics` 随主 HTTP 停止。
 - 纯持久化组件（含 Redis 实现）归 store 层；服务内引用 pkg 共享词汇用常量别名 / 单行转发保持本包稳定。
 - 迁移遵循 **expand-contract**（同一发布只加表 / 加列 / 加索引，删除类变更隔一发布周期）；就绪门经 `MIGRATION_EXPECTED_VERSION`（helm `migration.expectedVersion` 注入）。—— DP3 / DP3a / DP3b

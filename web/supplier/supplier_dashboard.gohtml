@@ -1,0 +1,16 @@
+{{define "content"}}
+<section data-testid="supplier-dashboard" class="grid grid-cols-3 gap-3">
+  <div class="rounded border bg-white p-4">
+    <p class="text-xs text-slate-500">待报价</p>
+    <p class="text-2xl" data-testid="pending-quotes">{{if .SupplierDashboard.SourcingDegraded}}—{{else}}{{.SupplierDashboard.PendingQuotes}}{{end}}</p>
+  </div>
+  <div class="rounded border bg-white p-4">
+    <p class="text-xs text-slate-500">已中标</p>
+    <p class="text-2xl" data-testid="won-auctions">{{if .SupplierDashboard.SourcingDegraded}}—{{else}}{{.SupplierDashboard.WonAuctions}}{{end}}</p>
+  </div>
+  <div class="rounded border bg-white p-4">
+    <p class="text-xs text-slate-500">在产 / 待运订单</p>
+    <p class="text-2xl" data-testid="active-orders">{{if .SupplierDashboard.OrderDegraded}}—{{else}}{{.SupplierDashboard.ActiveOrders}}{{end}}</p>
+  </div>
+</section>
+{{end}}

@@ -1,0 +1,11 @@
+{{define "bid_list"}}
+<section data-testid="bid-list">
+  <table class="w-full text-sm"><tbody>
+    {{range .Page.Items}}
+    <tr data-sourcing-id="{{.SourcingID}}"><td>{{.SourcingID}}</td><td>{{.Status}}</td><td>{{.QuoteAmount}}</td><td>{{.QuoteLeadDays}}</td><td>{{if .Win}}中标{{else}}未中标{{end}}</td><td>{{.UpdatedAt}}</td></tr>
+    {{end}}
+  </tbody></table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+</section>
+{{end}}
+{{define "content"}}<h1 class="mb-3 font-semibold">竞价记录</h1>{{template "bid_list" .}}{{end}}

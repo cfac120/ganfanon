@@ -207,7 +207,7 @@ func (h *Handlers) MarkConversationRead(c *gin.Context) {
 // @Success  200  {object}  service.DeadLetterPage
 // @Failure  400  {object}  apperr.ErrorResponse
 // @Failure  403  {object}  apperr.ErrorResponse
-// @Router   /api/v1/admin/ops/{service}/dead-letters [get]
+// OpenAPI 的共享 dead-letter 路由统一由 order-svc 声明，避免重复定义。
 func (h *Handlers) ListDeadLetters(c *gin.Context) {
 	if !pathService(c) {
 		return
@@ -233,7 +233,7 @@ func (h *Handlers) ListDeadLetters(c *gin.Context) {
 // @Failure  400  {object}  apperr.ErrorResponse
 // @Failure  404  {object}  apperr.ErrorResponse
 // @Failure  500  {object}  apperr.ErrorResponse
-// @Router   /api/v1/admin/ops/{service}/dead-letters/{id}/replay [post]
+// OpenAPI 的共享 dead-letter replay 路由统一由 order-svc 声明，避免重复定义。
 func (h *Handlers) ReplayDeadLetter(c *gin.Context) {
 	if !pathService(c) {
 		return

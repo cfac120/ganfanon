@@ -23,6 +23,7 @@ global:
   # 应用可调参数（R540-1）：非敏感，经 configmap 注入全部业务 Pod（GC43 / GC43-A）
   config:
     corsOrigins: ""                  # gateway：CORS 白名单（逗号分隔）；**非 dev 不得为空**（configmap.yaml 硬门）
+    apiDocsEnabled: true             # gateway：API_DOCS_ENABLED，true 时注册 /api/docs（GC45 / P8）；dev 开、staging / prod 关
     ratelimitIpRps: 10               # gateway：IP 限流阈值（GW3a 默认）
     ratelimitRoleRps:                # gateway：角色限流阈值（GW3b 推荐默认；仅 6 角色，无 order_tracker 档）
       customer: 5
@@ -95,7 +96,7 @@ global:
       caSecretName: ""         # 含 ca.crt 的 Secret（外部托管 ES 的 CA；经 Secret Manager 注入）
 
   jwt:
-    secret: change-me-in-production
+    secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
     secretPrev: ""   # JWT_SECRET_PREV（GC43 主表 JWT_SECRET / JWT_SECRET_PREV 行）：轮换期保留的上一把密钥，默认空
 
   # SMTP 邮件发送（user-svc OTP 直发 U2；notify-svc 纯邮件事件 N19 共用）
@@ -133,6 +134,13 @@ services:
     # 无此面）。gateway 实现时按 ADMIN_PORT 起独立监听器、只在上面注册探针路由。
     adminPort: 9080
     ssrCookieKey: ""  # SSR_COOKIE_KEY（GC55）：HMAC 签名 SSR 会话 cookie，≥32B base64；生产必填
+    # GC43 TRUSTED_PROXY_CIDRS：gateway 的受信代理 = Ingress Controller 来源网段（GW2 入口客户端 IP 归一；
+    # 同时用于拒绝经受信代理转入的 /metrics 请求，GW17）。dev 为 k3s 默认 PodCIDR；
+    # staging / prod 必须在环境 values 覆盖为控制器实际来源网段（hostNetwork 部署取节点网段），空值渲染失败。
+    trustedProxyCIDRs: "10.42.0.0/16"
+    # GC43 UPSTREAM_TIMEOUT：gateway 上游 REST 整体预算（GW2 反代单请求 / GW6·GW7·GW9 SSR 整页取数共享）；
+    # 须小于 GC53 WriteTimeout 30s。经 deployments.yaml 逐服务注入，不进共享 configmap（C11）。
+    upstreamTimeout: "25s"
     db: false
     redis: true       # user:revoked_at:* 只读（GC55 吊销检查）；ratelimit:* 为 GC17 预留键（GW3 进程内令牌桶，当前不写）
     kafka: false
@@ -264,7 +272,8 @@ networkPolicy:
   # 不再放行任意 namespace（K8s 自动为每个 namespace 打 `kubernetes.io/metadata.name` 标签）
   ingressNamespace: ingress-nginx
   # kubelet 探针来源网段（探针通常来自节点 IP，不是 PodCIDR）：非空时仅为探针端口追加 ipBlock。
-  # 本地 k3s 默认 Flannel 可留空（开发豁免）；staging/prod 必须填覆盖全部节点的实际 VPC 子网 CIDR，空值触发 fail-fast。
+  # 本地 k3s 默认 Flannel 可留空（开发豁免）；staging/prod 环境 values 同样留空，
+  # 部署时必须由环境 overlay 注入覆盖全部节点的实际 VPC 子网 CIDR，空值触发 fail-fast。
   kubeletPodCIDR: ""
   # 业务端口入站矩阵（值为同 namespace 组件名列表；"ingress-all" = 放行 ingressNamespace 下的
   # Ingress 控制器，供其访问 gateway/notify-svc）
@@ -330,6 +339,12 @@ ingress:
   # N2③：控制器访问日志 ConfigMap 名称；默认与官方 --configmap=$(POD_NAMESPACE)/ingress-nginx-controller 一致。
   # namespace 复用 networkPolicy.ingressNamespace；自定义控制器必须令其 --configmap 指向该 namespace/name。
   controllerConfigMapName: ingress-nginx-controller
+  # GW2 / DP1b：控制器为边缘时必须保持 false（ingress-nginx 默认值）——忽略入站 X-Forwarded-*、以自己对端地址
+  # 填充，gateway 才能按单段 XFF 取客户端 IP。改为 true 的前置条件：控制器位于会改写 XFF 的 L7 代理 / CDN 之后，
+  # 且 proxyRealIPCIDR 已设为真实上游网段（proxy-real-ip-cidr 默认 0.0.0.0/0 会采信任意来源的 XFF），
+  # 并同步修订 GW2 取值规则与 services.gateway.trustedProxyCIDRs；留空时 ingress-controller-configmap.yaml 渲染失败。
+  useForwardedHeaders: false
+  proxyRealIPCIDR: ""
   host: ceramic-trade.local
   # DP1b：第三条路由的 Host —— s3.<domain>/ → RustFS :9000（对象直链与预签名对外入口）
   s3Host: s3.ceramic-trade.local

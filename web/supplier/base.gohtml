@@ -1,0 +1,30 @@
+{{define "base"}}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CeramicTrade · supplier</title>
+<link rel="stylesheet" href="/static/vendor/tailwind.css">
+<script src="/static/vendor/htmx.min.js" defer></script>
+<script src="/static/vendor/alpine-csp.min.js" defer></script>
+</head>
+<body class="bg-slate-50 text-slate-900">
+<header class="border-b bg-white px-4 py-3 flex items-center gap-4">
+  <a href="/supplier" class="font-semibold">CeramicTrade</a>
+  {{if .Authenticated}}
+    {{with .CurrentUser}}
+      <span data-testid="header-user">{{.Name}}</span>
+      <span class="text-xs text-slate-500">{{.Role}}</span>
+      {{if .MustChangePassword}}<a href="/api/v1/users/me" class="text-amber-700 text-sm">请先修改初始密码</a>{{end}}
+    {{end}}
+    <a href="/api/v1/notifications" class="text-sm">消息</a>
+  {{else}}
+    <a href="/login" class="text-sm">登录</a>
+    <a href="/register" class="text-sm">注册</a>
+  {{end}}
+</header>
+<main class="p-4">
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}

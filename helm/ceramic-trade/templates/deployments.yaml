@@ -117,9 +117,13 @@ spec:
             # 代码侧缺省值与 values 对齐，防止 values 改端口而代码默认值未同步导致探针失效
             - name: HTTP_PORT
               value: "{{ $svc.port }}"
-            {{- if or (eq $name "order-svc") (eq $name "user-svc") }}
+            # GC43 TRUSTED_PROXY_CIDRS：本服务直接对端中的受信代理来源网段（空列表不信任任何代理）——
+            # order-svc / user-svc 的取值 = gateway 来源网段（签章 client_ip / 登录限流 IP，GW2 / CT4 / U5）；
+            # gateway 的取值 = Ingress Controller 来源网段（入口客户端 IP 归一，GW2；并据此拒绝经受信代理
+            # 转入的 /metrics 请求，GW17）。逐服务 env 注入、不进共享 configmap；三个服务都必须显式配置（留空 fail）。
+            {{- if has $name (list "order-svc" "user-svc" "gateway") }}
             {{- if not $svc.trustedProxyCIDRs }}
-            {{- fail (printf "services.%s.trustedProxyCIDRs 必须显式配置 gateway 实际来源网段（GW2 / U5 / CT4）" $name) }}
+            {{- fail (printf "services.%s.trustedProxyCIDRs 必须显式配置受信代理实际来源网段（order-svc / user-svc = gateway；gateway = Ingress Controller；GW2 / U5 / CT4）" $name) }}
             {{- end }}
             - name: TRUSTED_PROXY_CIDRS
               value: {{ $svc.trustedProxyCIDRs | quote }}
@@ -132,6 +136,11 @@ spec:
             # 探针/admin 监听端口（GR100）：代码侧起独立监听器，只注册 /health /ready
             - name: ADMIN_PORT
               value: "{{ $svc.adminPort }}"
+            {{- end }}
+            {{- if eq $name "gateway" }}
+            # GC43 UPSTREAM_TIMEOUT：gateway 专属（归属列），逐服务注入、不进共享 configmap（C11 注入而不消费）
+            - name: UPSTREAM_TIMEOUT
+              value: {{ $svc.upstreamTimeout | default "25s" | quote }}
             {{- end }}
             {{- if $svc.db }}
             - name: DB_NAME

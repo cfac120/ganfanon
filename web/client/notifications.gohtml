@@ -1,0 +1,17 @@
+{{define "notification_list"}}
+<section data-testid="notification-list">
+  <ul class="space-y-2 text-sm">
+    {{range .Page.Items}}
+    <li data-id="{{.ID}}" class="rounded border bg-white p-2">
+      <span class="font-medium">{{.Title}}</span>
+      <span class="text-slate-600">{{.Body}}</span>
+      <span class="text-xs text-slate-400">{{.Type}} {{.CreatedAt}}</span>
+      {{if .RefType}}<a href="{{.RefType}}/{{.RefID}}" class="text-xs">查看</a>{{end}}
+      {{if not .Read}}<span class="text-xs text-rose-600">未读</span>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{if .Page.NextCursor}}<button hx-get="/api/v1/notifications?cursor={{.Page.NextCursor}}" hx-target="#notification-list" hx-swap="outerHTML" class="text-sm">加载更多</button>{{end}}
+</section>
+{{end}}
+{{define "content"}}<h1 class="mb-3 font-semibold">消息中心</h1>{{template "notification_list" .}}{{end}}

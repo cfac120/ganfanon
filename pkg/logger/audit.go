@@ -13,6 +13,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -294,17 +295,21 @@ func AuditWithFields(l *zap.Logger, userID, action, resource, result string, fie
 	l.Info(auditLogMessage, auditFields(userID, action, resource, result, fields)...)
 }
 
-// auditFields 组装审计字段（四字段名固定：user_id / action / resource / result），
-// 并对全部字符串取值做邮箱脱敏；附加字段先经 deny-list redact，再做类型分派脱敏。
+// auditFields 组装内部 audit_id 与四个业务审计字段，并对全部字符串取值做邮箱脱敏。
+// audit_id 由本包生成，调用方同名字段不得覆盖；附加字段先经 deny-list redact，再做类型分派脱敏。
 func auditFields(userID, action, resource, result string, extra []zap.Field) []zap.Field {
-	fields := make([]zap.Field, 0, 4+len(extra))
+	fields := make([]zap.Field, 0, 5+len(extra))
 	fields = append(fields,
+		zap.String("audit_id", uuid.NewString()),
 		zap.String("user_id", MaskEmail(userID)),
 		zap.String("action", MaskEmail(action)),
 		zap.String("resource", MaskEmail(resource)),
 		zap.String("result", MaskEmail(result)),
 	)
 	for _, f := range extra {
+		if f.Key == "audit_id" {
+			continue
+		}
 		fields = append(fields, maskFieldSafe(redactField(f)))
 	}
 	return fields

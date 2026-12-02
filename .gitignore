@@ -7,11 +7,20 @@
 # CodeBuddy 本地数据（项目记忆 / 规则 / 提示词），不入版本控制
 .codebuddy/
 
+# VSCodeCounter 本地统计产物（非源码，随时可重算）
+.VSCodeCounter/
+
+# Python 字节码缓存（scripts/review/*.py 机械门禁运行产物）
+__pycache__/
+*.pyc
+
 # Go
 *.exe
 *.test
 *.out
-vendor/
+# 只忽略仓库根的 Go vendor 目录：web/vendor/ 是自托管前端脚本（FW1 / FE6），必须入库。
+# 写成不带前导斜杠的 `vendor/` 会连带忽略 web/vendor/。
+/vendor/
 
 # Docker
 .env
@@ -21,6 +30,9 @@ proto/gen/go/
 
 # Proto doc generated (make proto-docs)
 docs/grpc/
+
+# REST OpenAPI generated (make swag)
+docs/api/
 
 # Temp files
 .superpowers/

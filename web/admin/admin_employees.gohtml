@@ -1,0 +1,14 @@
+{{define "content"}}
+<section data-testid="admin-employees" class="space-y-3">
+  <h1 class="font-semibold">用户管理</h1>
+  <table class="w-full text-sm"><tbody>
+    {{range .Page.Items}}
+    <tr data-user-id="{{.UserID}}"><td>{{.Name}}</td><td>{{.Email}}</td><td>{{.EmployeeNo}}</td><td>{{.Role}}</td><td>{{.RegionID}}</td><td>{{.Country}}</td><td>{{.Language}}</td><td>{{.Status}}</td><td>{{if .MustChangePassword}}需改密{{end}}</td><td>{{.CreatedAt}}</td></tr>
+    {{end}}
+  </tbody></table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+  <select name="inspector_id" data-testid="inspector-options">
+    {{range .Page.Inspectors}}<option value="{{.UserID}}">{{.Name}}（{{.EmployeeNo}}）</option>{{end}}
+  </select>
+</section>
+{{end}}

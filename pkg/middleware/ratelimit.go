@@ -83,7 +83,7 @@ type rateLimitMiddleware struct {
 
 // cleanupLoop 后台清理 goroutine：定期扫描 IP 和角色限流器集合，
 // 移除超过 cleanupInterval 未访问的条目，防止内存泄漏。
-// 由 buildHandler 通过 sync.Once 惰性启动（首个请求触发）；ctx 被取消（或进程
+// 由 buildHandler 在返回请求 handler 前经 sync.Once 启动；ctx 被取消（或进程
 // 关停信号下传）时立即返回，不留下无法收敛的常驻 goroutine。
 func (m *rateLimitMiddleware) cleanupLoop() {
 	ctx := m.cfg.ctx
@@ -181,7 +181,7 @@ func clientIP(ctx *gin.Context) string {
 	return unknownIPKey
 }
 
-// buildHandler 构建 Gin handler 函数。首次调用时通过 sync.Once 启动后台清理 goroutine。
+// buildHandler 构建 Gin handler 函数，并在返回请求 handler 前经 sync.Once 启动后台清理 goroutine。
 // 执行顺序：IP 限流（不依赖认证）→ 角色限流（依赖 Gin context 中的 user_id/role）。
 func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 	// 全维度禁用（ipLimit<=0 且未配置任何角色）时无任何限流状态可清理，
@@ -193,6 +193,14 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 	m.cleanupOnce.Do(func() { go m.cleanupLoop() })
 
 	return func(ctx *gin.Context) {
+		// 身份先取一次：IP 分支的审计 user_id 与角色分支同口径——已认证取 UUID、
+		// 未认证取固定占位 "-"（L26 禁留空；GW16 ②）。
+		userID := ctx.GetString(CtxKeyUserID)
+		auditUserID := userID
+		if auditUserID == "" {
+			auditUserID = "-"
+		}
+
 		// IP 限流（ipLimit <= 0 时跳过）。
 		if m.cfg.ipLimit > 0 {
 			ip := clientIP(ctx)
@@ -207,7 +215,7 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 				// 中间件运行于请求路径，logger 已由 main 侧 MustNew 初始化
 				// （L13 未初始化即 panic）；JWTAuth 侧（吊销降级 WARN、开发模式
 				// 提示）同样直连 logger.LFromContext，口径一致。
-				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), "", "ratelimit_exceeded", "-", "quota_exceeded")
+				logger.AuditFailure(logger.LFromContext(ctx.Request.Context()), auditUserID, "ratelimit_exceeded", "-", "quota_exceeded")
 				// 错误响应体唯一出口 NewErrorResponse（文案为哨兵默认值）；
 				// Retry-After 头由本中间件另行设置，不进构造函数。
 				ctx.Header("Retry-After", "1")
@@ -217,7 +225,6 @@ func (m *rateLimitMiddleware) buildHandler() gin.HandlerFunc {
 		}
 
 		role := ctx.GetString(CtxKeyRole)
-		userID := ctx.GetString(CtxKeyUserID)
 		if role == "" || userID == "" {
 			// 未认证请求（如 /health）跳过角色限流，仅 IP 限流生效。
 			ctx.Next()

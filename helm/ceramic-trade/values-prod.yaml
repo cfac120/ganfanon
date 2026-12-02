@@ -7,6 +7,7 @@ global:
   # R540-1：CORS 白名单（非 dev 必填——configmap.yaml 有渲染期硬门）
   config:
     corsOrigins: "https://ceramic-trade.example.com"
+    apiDocsEnabled: false             # /api/docs 仅 dev 注册（GC45 / P8）
 
   # 必填密钥占位（M6：secrets.yaml 有非 dev 渲染硬门——空值/默认 JWT 值直接 fail；
   # 部署前经外部 Secret Manager 覆盖为真实值，GC43 / GC55）
@@ -94,10 +95,16 @@ ingress:
 bootstrapAdmin:
   enabled: false
 
+networkPolicy:
+  # 开发阶段无法确认真实网段，环境 values 不填示例值；部署 overlay 必须覆盖全部节点的实际 VPC 子网 CIDR。
+  kubeletPodCIDR: ""
+
 services:
   gateway:
     replicaCount: 3
     ssrCookieKey: CHANGE_ME   # GC55 必填（≥32B base64）；部署前经 Secret Manager 覆盖
+    # 示例值：生产部署必须覆盖为 Ingress Controller 实际来源网段，禁止直接沿用（GW2 入口客户端 IP 归一 / GW17）。
+    trustedProxyCIDRs: "10.0.0.0/24"
     resources:
       requests: { cpu: 200m, memory: 256Mi }
       limits: { cpu: 1000m, memory: 512Mi }

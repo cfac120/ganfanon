@@ -3,6 +3,7 @@ go 1.26.3
 use (
 	./pkg
 	./proto
+	./web
 	./services/ca-svc
 	./services/gateway
 	./services/notify-svc

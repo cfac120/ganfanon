@@ -1,0 +1,17 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="admin-customer-detail" class="space-y-3">
+  <h1 class="font-semibold">{{.Name}}</h1>
+  <dl class="grid grid-cols-3 text-sm">
+    <dt>邮箱</dt><dd class="col-span-2">{{.Email}}</dd>
+    <dt>区域</dt><dd class="col-span-2">{{.RegionID}} {{.Country}} {{.Language}}</dd>
+    <dt>状态</dt><dd class="col-span-2">{{.Status}}</dd>
+    <dt>绑定销售</dt><dd class="col-span-2">{{.SalesID}} {{.SalesBoundAt}}</dd>
+    <dt>注册时间</dt><dd class="col-span-2">{{.CreatedAt}}</dd>
+  </dl>
+  <table class="w-full text-sm" data-testid="status-counts"><tbody>
+    {{range .StatusCounts}}<tr data-status="{{.Status}}"><td>{{.Status}}</td><td>{{.Total}}</td></tr>{{end}}
+  </tbody></table>
+</section>
+{{end}}
+{{end}}

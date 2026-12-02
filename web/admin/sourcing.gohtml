@@ -1,0 +1,19 @@
+{{define "sourcing_list"}}
+<section data-testid="sourcing-list">
+  <table class="w-full text-sm">
+    <tbody>
+    {{range .Page.Items}}
+      <tr data-id="{{.ID}}">
+        <td><a href="/api/v1/sourcing/{{.ID}}">{{.ID}}</a></td>
+        <td>{{.Status}}</td><td>{{.Deadline}}</td>
+        <td>{{range .Categories}}<span>{{.}}</span> {{end}}</td>
+        <td>{{.QualityStandard}}</td>
+        {{if .InternalView}}<td>{{.QuoteCount}}</td><td>{{.CreatedAt}}</td>{{else}}<td>{{if .BidSubmitted}}已报价{{else}}待报价{{end}}</td>{{end}}
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+</section>
+{{end}}
+{{define "content"}}<h1 class="mb-3 font-semibold">采购寻源</h1>{{template "sourcing_list" .}}{{end}}

@@ -1,0 +1,22 @@
+{{define "content"}}
+{{with .CurrentUser}}
+<section data-testid="account" class="max-w-lg space-y-3 rounded border bg-white p-6">
+  <h1 class="font-semibold">账号安全</h1>
+  <dl class="grid grid-cols-3 gap-y-1 text-sm">
+    <dt class="text-slate-500">user_id</dt><dd class="col-span-2">{{.UserID}}</dd>
+    <dt class="text-slate-500">邮箱</dt><dd class="col-span-2">{{.Email}}</dd>
+    <dt class="text-slate-500">姓名</dt><dd class="col-span-2">{{.Name}}</dd>
+    <dt class="text-slate-500">角色</dt><dd class="col-span-2">{{.Role}}</dd>
+    <dt class="text-slate-500">语言</dt><dd class="col-span-2">{{.Language}}</dd>
+    <dt class="text-slate-500">国家</dt><dd class="col-span-2">{{.Country}}</dd>
+    <dt class="text-slate-500">区域</dt><dd class="col-span-2">{{.RegionID}} {{.RegionName}}</dd>
+    <dt class="text-slate-500">状态</dt><dd class="col-span-2">{{.Status}}</dd>
+    <dt class="text-slate-500">绑定销售</dt><dd class="col-span-2">{{.SalesID}}</dd>
+    <dt class="text-slate-500">证书</dt><dd class="col-span-2">{{.CertID}} {{.CertStatus}} {{.CertIssuedAt}}</dd>
+    <dt class="text-slate-500">注册时间</dt><dd class="col-span-2">{{.CreatedAt}}</dd>
+  </dl>
+  {{if .MustChangePassword}}<p class="text-amber-700 text-sm">必须先修改初始密码。</p>{{end}}
+  {{if ne .Role "supplier"}}<button id="reissue-cert" class="rounded border px-3 py-1.5 text-sm">补发证书</button>{{end}}
+</section>
+{{end}}
+{{end}}

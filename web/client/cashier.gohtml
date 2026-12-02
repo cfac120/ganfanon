@@ -1,0 +1,19 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="cashier" class="max-w-md space-y-3 rounded border bg-white p-6">
+  <h1 class="font-semibold">收银台</h1>
+  <dl class="grid grid-cols-2 text-sm">
+    <dt>支付单号</dt><dd>{{.PaymentNo}}</dd>
+    <dt>类型</dt><dd>{{.PaymentType}}</dd>
+    <dt>金额</dt><dd>{{.Amount}} {{.Currency}}</dd>
+    <dt>状态</dt><dd>{{.Status}}</dd>
+    <dt>过期时间</dt><dd data-testid="expire-at">{{.ExpireAt}}</dd>
+    <dt>订单</dt><dd>{{.OrderID}}</dd>
+  </dl>
+  <div class="flex gap-2">
+    <button id="confirm-pay" class="rounded bg-slate-900 px-3 py-1.5 text-sm text-white">确认付款</button>
+    <button id="cancel-pay" class="rounded border px-3 py-1.5 text-sm">取消</button>
+  </div>
+</section>
+{{end}}
+{{end}}

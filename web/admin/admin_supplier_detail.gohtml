@@ -1,0 +1,15 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="admin-supplier-detail" class="space-y-3">
+  <h1 class="font-semibold">{{.Name}} · {{.Status}}</h1>
+  <form id="supplier-form" class="space-y-2">
+    <input name="name" value="{{.Name}}" class="rounded border px-2 py-1">
+    <input name="country" value="{{.Country}}" class="rounded border px-2 py-1">
+    <input name="region_id" value="{{.RegionID}}" class="rounded border px-2 py-1">
+    <input name="language" value="{{.Language}}" class="rounded border px-2 py-1">
+  </form>
+  <ul class="text-sm" data-testid="tags">{{range .Tags}}<li>{{.Category}} / {{.QualityStandard}}</li>{{end}}</ul>
+  <select name="category">{{range .Categories}}<option value="{{.Code}}">{{.Name}}</option>{{end}}</select>
+</section>
+{{end}}
+{{end}}

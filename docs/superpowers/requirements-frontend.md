@@ -57,18 +57,18 @@
 
 | # | 约束 | 说明 | 关联后端需求 |
 |---|------|------|---------------|
-| FW1 | **vendor 脚本自托管，零构建步骤，无 npm/webpack，无任何第三方 CDN 依赖** | 四个库（HTMX、Alpine.js **CSP 构建**、Tailwind 3.4.16 **预编译 CSS 产物**、jsPDF）的**文件本体存放于 `web/vendor/`**，随 gateway 二进制 `embed`，对外路径 `/static/vendor/*`；页面只引 `/static/vendor/*`，**不引任何外部域**（方案 §1.3；CSP `script-src` **不引入任何外部源**——仅 `'self'` + 已登记接受项 `'unsafe-inline'`，方案 §13.16 / GC49）。**Tailwind 锁 3.4.16**：**采用 Tailwind CLI 一次性预编译产出 `web/vendor/tailwind.css` 并提交**（禁止运行时 JIT / Play CDN），禁止无版本号的 `cdn.tailwindcss.com`，**亦禁止任何形式的 CDN 回源** | — |
-| FW2 | HTMX 处理服务器交互（表单提交、分页、筛选、状态更新），Alpine.js 处理纯客户端 UI 状态（弹窗开关、下拉菜单、Tab 切换） | HTMX 属性不触发 Alpine 逻辑，Alpine 状态不通过 HTMX 请求传递；**Alpine 用 CSP 构建、`x-data` 内声明方法调用，HTML 属性内不写任意 JS 表达式；禁用 `hx-on:` 内联表达式**（CSP 无 `'unsafe-eval'`，GW15） | — |
-| FW3 | 手写原生 JS 仅限五类模块：WebSocket 客户端 / Web Crypto 签章 / 文件上传（预签名直传、本地缩略图）/ PDF 生成（jsPDF）/ 收银台轮询 | 各模块为独立 JS 文件，不混入 HTMX/Alpine 逻辑 | N1-N11, CA1-CA4, FW14-FW15, CL34, CL39 |
-| FW4 | 所有前端页面通过 gateway 统一访问后端 REST API；当前 SSR 同源不触发 CORS；媒体上传依赖 RustFS CORS 配置 | **三端入口为单域名 + 路径前缀**（`/`、`/admin`、`/supplier`），不拆子域 | — |
-| FW5 | Go 模板 SSR 渲染规则：首次页面加载走 SSR（完整 HTML），HTMX 触发的局部刷新返回 HTML partial（由 GW12 根据 `HX-Request` 头判断）。页面间导航使用 `hx-boost` 无刷新跳转 | — | GW9, GW12 |
+| FW1 | **vendor 脚本自托管，零构建步骤，无 npm/webpack，无任何第三方 CDN 依赖** | 四个库（HTMX、Alpine.js **CSP 构建**、Tailwind 3.4.16 **预编译 CSS 产物**、jsPDF）的**文件本体存放于 `web/vendor/`**，随 gateway 二进制 `embed`，对外路径 `/static/vendor/*`；页面只引 `/static/vendor/*`，**不引任何外部域**（方案 §1.3；CSP `script-src` **不引入任何外部源**——仅 `'self'` + 已登记接受项 `'unsafe-inline'`，方案 §13.16 / GC49）。**Tailwind 锁 3.4.16**：**采用 Tailwind CLI 一次性预编译产出 `web/vendor/tailwind.css` 并提交**（禁止运行时 JIT / Play CDN），禁止无版本号的 `cdn.tailwindcss.com`，**亦禁止任何形式的 CDN 回源**。**API 文档专用补充：** Swagger UI 5.18.2 的三个运行文件与许可证同样自托管，文件名与初始化方式以 FE6 / P8 为准，不计入上述四个业务库 | — |
+| FW2 | HTMX 处理服务器交互（表单提交、分页、筛选、状态更新），Alpine.js 处理纯客户端 UI 状态（弹窗开关、下拉菜单、Tab 切换） | **写请求编码（2026-11-29 登记）：** REST API 请求体恒为 JSON（GC6），htmx 默认的 `application/x-www-form-urlencoded` 不能直接提交——**扁平表单**由 API 调用集成层（FW3）序列化为 JSON（number 输入 → number、checkbox → boolean、同名多值 → 数组、其余 string；控件 `name` = JSON 字段名；官方 `json-enc` 扩展只发字符串、带类型值依赖 `js:` 前缀〔需 `'unsafe-eval'`〕，本项目不采用）；**嵌套体与依赖浏览器状态的写请求不走 HTMX**，由手写 JS `fetch` 提交 JSON（下单 `items[]`、商品 `skus[]`、发券 `coupon_ids[]` / `customer_ids[]`、质检 `report_object_keys[]`、PoP 签名、文件上传、收银台确认）；写请求的响应仍是 JSON envelope：`hx-swap="none"`，由集成层处理（2xx 按页面跳转或局部刷新；401 按 FW8；其余按 FW10 展示 `message`）；**SSR 的 HTML 只用于 GET 页面与 partial**（GW12）。HTMX 属性不触发 Alpine 逻辑，Alpine 状态不通过 HTMX 请求传递；**Alpine 用 CSP 构建、`x-data` 内声明方法调用，HTML 属性内不写任意 JS 表达式；禁用 `hx-on:` 内联表达式**（CSP 无 `'unsafe-eval'`，GW15） | — |
+| FW3 | 手写原生 JS 仅限六类模块：WebSocket 客户端 / Web Crypto 签章 / 文件上传（预签名直传、本地缩略图）/ PDF 生成（jsPDF）/ 收银台轮询 / **API 调用集成层**（2026-11-29 新增：HTMX 集成引导——注入 `Authorization`〔FW7〕、扁平表单写请求的 JSON 序列化〔FW2〕、401 续期重试〔FW8〕、`message` 展示〔FW10〕；并提供 `apiFetch` 供 HTMX 无法表达的嵌套体 / 浏览器状态写请求使用〔FW2〕；CSP 安全，不用 `eval` / `Function`） | 各模块为独立 JS 文件，存放于 `web/static/`（对外路径 `/static/app/*`，§9.6 / GW13），不混入 HTMX/Alpine 逻辑 | N1-N11, CA1-CA4, FW14-FW15, CL34, CL39, FW2, FW7-FW10 |
+| FW4 | 所有前端页面通过 gateway 统一访问后端 REST API；当前 SSR 同源不触发 CORS；媒体上传依赖 RustFS CORS 配置 | **三端入口为单域名（不拆子域）：客户 Web 入口 `/`、管理后台入口 `/admin`（302 → `/api/v1/dashboard`）、供应商 Portal 入口 `/supplier`（即供应商 Dashboard 页）；页面路径 = 该页面的数据源 GET 端点路径（同一路径两种表述，FE5 / GC21；三端模板由 JWT 角色选定，GW12），无数据源端点的页面用 gateway 自有路径（§9.6）；各页面的路径见三章「页面总览」的「页面路径」列（2026-11-29 登记）**。gateway 自有外壳页不承诺 JSON 表示，非 HTML 协商按 GW12 返回 404 envelope；`/admin` 跳转、静态资源与 API 文档按各自契约处理 | — |
+| FW5 | Go 模板 SSR 渲染规则：首次页面加载走 SSR（完整 HTML），HTMX 触发的局部刷新返回 HTML partial（由 GW12 根据 `HX-Request` 头判断）。页面间导航使用 `hx-boost` 无刷新跳转 | 完整页与 partial 使用同一页面模板；默认 partial = 该页主内容区，§9.6「SSR partial 例外表」登记的路径使用对应专属片段。合同独立文档及无 HTML 表示的路径不适用；请求头只决定完整页 / partial，不用于选择未登记模板 | GW9, GW12 |
 
 **认证与 Token 管理**
 
 | # | 约束 | 说明 | 关联后端需求 |
 |---|------|------|---------------|
 | FW6 | JWT access token 存内存（JS 变量），refresh token 存 localStorage。access token 过期时前端自动续期，刷新失败清除存储并跳转登录页 | access token 不持久化，refresh token 需 rotation+复用检测；**登录 / 刷新时服务端另下发 HttpOnly SSR 会话 cookie 供 gateway 首屏取数（GC55）**；**SSR 首屏按未登录渲染后（GC55 cookie 过期场景，GW9），前端立即以 refresh token 调 `POST /api/v1/auth/refresh`，成功则对认证区块（Header 用户名 / 可用优惠券 / inbox 未读）做一次 HTMX 局部刷新重建、不整页 reload，失败才跳转登录页** | J1-J11, U5-U6, GC55, GW9 |
-| FW7 | 所有 HTMX 请求自动携带 JWT：通过 HTMX `hx-headers` 全局配置注入 `Authorization: Bearer <token>`。原生 JS 手动从内存取 token | — | GW1 |
+| FW7 | 所有 HTMX 请求自动携带 JWT：由 API 调用集成层（FW3）在 `htmx:configRequest` 事件里写入 `Authorization: Bearer <token>`（或由脚本更新 `<body>` 上静态 JSON 形态的 `hx-headers`）——**不得使用 `hx-headers` 的 `js:` / `javascript:` 前缀**（动态求值需 `'unsafe-eval'`，与 GW15 的 CSP 冲突，htmx 文档亦明示其 XSS 风险；2026-11-29 登记）。原生 JS 手动从内存取 token | — | GW1 |
 | FW8 | 401 响应全局拦截：HTMX 请求收到 401 → 尝试 refresh token 续期 → 续期失败跳转登录页。WebSocket 握手 401 → 断开连接；连接被服务端以关闭码 `4401` 关闭（握手 token 到期，notify-svc N2）→ 先续期 access token 再立即重连（不做退避），重连后按 FW18 补投 | — | GW1, J5-J6 |
 | FW9 | 前端不自行构造 `X-User-ID` / `X-User-Role` 头——这些 header 由 Gateway 鉴权后注入（GW1），**且仅供下游日志与链路标注，不参与鉴权**；业务服务端一律用 `Authorization: Bearer` 中的 JWT 自行验签（M4 / 方案 §13.17）。前端仅传 JWT | — | GW1, M4 |
 
@@ -101,7 +101,7 @@
 
 | # | 约束 | 说明 | 关联后端需求 |
 |---|------|------|---------------|
-| FW20 | **富文本仅限产品描述**（渲染前做 XSS 过滤：服务端 bluemonday 为主，客户端信任服务端输出）；**询盘会话消息为纯文本，客户端一律 `textContent` 渲染**（notify-svc 的输出不做服务端出库过滤、原样下发，渲染端转义是唯一防线，GC38 登记例外；同款约束覆盖 `notification` 帧的 Toast、`unread_count` 与 inbox 列表的手写 JS 渲染——一律 `textContent`）；**`kind=product_list` 卡片由客户端模板渲染，payload 不得经 `innerHTML`** | — | N29-N30, GC38 |
+| FW20 | **富文本仅限产品描述**（**由 gateway 渲染端在输出为 HTML 之前经 bluemonday 白名单过滤，GW9a / GC38**——浏览器信任的是 gateway 净化后的输出，API 返回的原文不得由前端直接当 HTML 渲染；后期 Flutter / 独立 web-svc 作为新的渲染端须自带同款过滤；2026-11-29 登记）；**询盘会话消息为纯文本，客户端一律 `textContent` 渲染**（notify-svc 的输出不做服务端出库过滤、原样下发，渲染端转义是唯一防线，GC38 登记例外；同款约束覆盖 `notification` 帧的 Toast、`unread_count` 与 inbox 列表的手写 JS 渲染——一律 `textContent`）；**`kind=product_list` 卡片由客户端模板渲染，payload 不得经 `innerHTML`** | — | N29-N30, GC38 |
 
 **跨端一致性**
 
@@ -122,22 +122,22 @@
 
 ### 页面总览
 
-| 页面 | 核心调用服务 | 关联后端需求 |
-|------|------------|-------------------|
-| 注册 | user-svc（内部调 ca-svc gRPC） | U1-U5, CA1-CA4 |
-| 登录 | user-svc | U5-U6, J1-J11 |
-| 账号安全（当前用户信息 / 改密 / 姓名 / 补发证书） | user-svc（内部调 ca-svc gRPC） | U6, U16, U21, U23, CA2 |
-| 首页 | product-svc | PR1-PR4, PR12-PR15, PR22-PR23 |
-| 产品列表 | product-svc | PR2, PR4, PR8, PR13 |
-| 产品详情 | product-svc | PR1, PR3-PR9, PR12-PR13, PR16, PR23 |
-| 在线询盘 | notify-svc | N1-N6, N24, N26-N31 |
-| 询价车 | product-svc（优惠券模块）、notify-svc（选品清单卡片） | PR4, PR15-PR16, PR20, N30, CR1 |
-| 确认订单 | order-svc（内部编排 payment / ca / product） | CR1-CR4, OR16 |
-| 合同签章 | order-svc、ca-svc（合同模块） | CR5, CT2-CT5, CT8 |
-| 收银台 | gateway SSR（扮演第三方支付页；经 order-svc REST 取数，收银台确认 / 取消亦在 order-svc） | GW12, CR6, OR19, PAY2-PAY4, PAY11 |
-| 订单验收与尾款支付 | SHIPPED 后确认验收 → 创建尾款支付单 → 跳转收银台（CL48） | FF9, PAY2-PAY3 |
-| 我的订单 / 订单详情 | order-svc | OR1-OR3, OR8, OR11, FF7-FF9 |
-| 消息中心 | notify-svc | N12-N25, N32-N36 |
+| 页面 | 页面路径（GW12 / §9.6 页面表） | 核心调用服务 | 关联后端需求 |
+|------|-------------------|------------|-------------------|
+| 注册 | `/register` | user-svc（内部调 ca-svc gRPC） | U1-U5, CA1-CA4 |
+| 登录 | `/login` | user-svc | U5-U6, J1-J11 |
+| 账号安全（当前用户信息 / 改密 / 姓名 / 补发证书） | `/api/v1/users/me` | user-svc（内部调 ca-svc gRPC） | U6, U16, U21, U23, CA2 |
+| 首页 | `/` | product-svc | PR1-PR4, PR12-PR15, PR22-PR23 |
+| 产品列表 | `/api/v1/products` | product-svc | PR2, PR4, PR8, PR13 |
+| 产品详情 | `/api/v1/products/{id}` | product-svc | PR1, PR3-PR9, PR12-PR13, PR16, PR23 |
+| 在线询盘 | （嵌入各页面的组件，无独立页面路径） | notify-svc | N1-N6, N24, N26-N31 |
+| 询价车 | `/cart` | product-svc（优惠券模块）、notify-svc（选品清单卡片） | PR4, PR15-PR16, PR20, N30, CR1 |
+| 确认订单 | `/cart`（询价车页内的确认视图） | order-svc（内部编排 payment / ca / product） | CR1-CR4, OR16 |
+| 合同签章 | `/api/v1/orders/{id}/contract` | order-svc、ca-svc（合同模块） | CR5, CT2-CT5, CT8 |
+| 收银台 | `/api/v1/cashier/{payment_no}` | gateway SSR（扮演第三方支付页；经 order-svc REST 取数，收银台确认 / 取消亦在 order-svc） | GW12, CR6, OR19, PAY2-PAY4, PAY11 |
+| 订单验收与尾款支付 | `/api/v1/orders/{id}`（订单详情页内动作） | SHIPPED 后确认验收 → 创建尾款支付单 → 跳转收银台（CL48） | FF9, PAY2-PAY3 |
+| 我的订单 / 订单详情 | `/api/v1/orders`、`/api/v1/orders/{id}` | order-svc | OR1-OR3, OR8, OR11, FF7-FF9 |
+| 消息中心 | `/api/v1/notifications` | notify-svc | N12-N25, N32-N36 |
 
 ---
 
@@ -166,7 +166,7 @@
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
 | CL7 | SSR 渲染产品推荐列表，数据来源 product-svc REST（`GET /api/v1/products?sort=newest&limit=N`，取在售产品前 N 条，可选人工置顶）。**不做"热销榜"**——本项目无库存 / 销量维度，热销无数据来源（PR22），前端只展示"新品" | PR1-PR2, PR22 |
-| CL7a | **首页宣传位**（promotion-media 的展示消费方）：SSR 渲染宣传图，数据源 `GET /api/v1/promotions` 返回的 `items[]{object_key, public_url}`，模板直接使用 `public_url`（**指向 card 派生图**，gateway 不读取 env、不重复拼接）；无图时不渲染本区块 | PR22 |
+| CL7a | **首页宣传位**（promotion-media 的展示消费方）：SSR 渲染宣传图，数据源 `GET /api/v1/promotions` 返回的 `items[]{object_key, public_url}`，模板直接使用 `public_url`（**指向 card 派生图**，gateway 不拼接 URL——仅按 GW15 取 `S3_PUBLIC_ENDPOINT` 的 origin 写入 CSP）；无图时不渲染本区块 | PR22 |
 | CL8 | SSR 渲染可用优惠券展示，数据源 `GET /api/v1/coupons/available`（CL24 同口径）；未登录访客不渲染本区块（GW9） | PR14, PR15 |
 | CL9 | 站内公告/通知摘要展示（inbox 最新若干条 + 未读红点，FW25 轮询） | N32-N33, N36 |
 | CL10 | 嵌入在线询盘悬浮按钮（WebSocket 连接，见 2.4） | N1-N3 |
@@ -186,7 +186,7 @@
 |---|------|-------------|
 | CL18 | 各页面底部/侧边栏嵌入 WebSocket 询盘组件。连接认证与 URL 格式见 FW16。**售前询盘与售后共用同一条会话**——无独立"新询盘"入口、无询盘单对象，客户与绑定销售一条会话走到底。**客户无绑定销售时：** `/api/v1/users/me` 的 `sales_id` 为空（U23）→ 禁用输入框并展示"暂无专属销售，请等待分配"提示（对应 U8 `sales_assign result=unassigned` 待分配清单）；服务端按 N5 拒绝建连（不创建会话、不接收消息），前端不得绕过 | N1-N3, N5, U8, U23, FW16 |
 | CL19 | 前端从**内存**取 access token 拼接 WebSocket URL；页面刷新后内存为空，须先以 refresh token 调 `POST /api/v1/auth/refresh` 续期（FW8）再建连，**不得退化为从 localStorage 读 access token**。连接建立后服务端根据 sales_id 路由到绑定销售 | N3, N5, FW6, FW8 |
-| CL20 | 聊天 UI：消息列表 + 输入框 + 发送按钮。历史消息从 MongoDB 加载（SSR 初始渲染 + HTMX「加载更多」**游标分页**，FW26），按 `seq` 升序渲染 | N26-N27, N36 |
+| CL20 | 聊天 UI：消息列表 + 输入框 + 发送按钮。历史消息从 MongoDB 加载（客户端经 `GET /api/v1/conversations/{id}/messages` 以 JSON 加载，「加载更多」走同一端点的 HTMX **游标分页**，FW26），按 `seq` 升序以 `textContent` 渲染（FW20）；**不走 SSR 首屏**——询盘为嵌入各页面的组件、无独立页面路径，该端点不在页面表，按 GW12 无 HTML 表示（2026-11-30 校正，原「SSR 初始渲染」与 GW12 冲突） | N26-N27, N36, GW12, FW20 |
 | CL21 | 断线自动重连与心跳保活见 FW17/FW18，UI 显示连接状态指示器；**重连携 `last_seq` 触发离线补投、活连接 `seq` 跳号主动补拉，两条路径补齐前均不渲染后续实时消息**（缺口 30s 内未补齐按永久空洞跳过，FW18） | N9, N24, FW17-FW18 |
 | CL65 | 消息发送幂等：客户端为每条消息生成 `client_msg_id`，WS 重发不产生重复消息；发送失败本地标记"未送达"并支持手动重发。**消息先落库再推送**，对方离线时由其重连补投取得，前端无需做本地队列。客户端以 `send_message` 帧发送，以 `send_ack`（携 `seq`）判定送达、以 `error` 帧判定失败（notify-svc N44）；手动重发复用同一 `client_msg_id`，服务端按幂等回执返回既有 `seq`（N28） | N28, N31 |
 | CL66 | 会话未读数与 inbox 未读数**分列**：询盘会话消息不进 inbox，两类红点各自独立计数、不得合并展示；分别取自 `GET /api/v1/conversations/unread-count`（N40）与 `GET /api/v1/notifications/unread-count`（N25），**两个独立端点各自轮询**。**会话未读数的清零**：打开会话 / 滚动到底时调 `POST /api/v1/conversations/{id}/read`（body `last_read_seq`（须为整数且 `0 ≤ 提交值 ≤ 当前 last_seq`，越界返回 400 且不写位点），单调推进，N42 / FE13），成功后重新拉 `conversations/unread-count` 刷新红点——**没有该上报动作会话红点不会消失**；**发送方不回读自己的消息**（落库时服务端已将其 `last_read_seq` 推进，N42） | N25, N26, N33, N40, N42 |
@@ -222,7 +222,7 @@
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
-| CL36 | 查看合同 HTML：`GET /api/v1/orders/{id}/contract` → SSR 渲染 ca-svc（合同模块）`ContractRender` 生成的合同页面（含完整合同条款/产品明细/金额），同时取得 `signing_payload` 与 `document_hash` | CR5, CT2 |
+| CL36 | 查看合同 HTML：`GET /api/v1/orders/{id}/contract` → order-svc REST 以 `html` 字段返回 ca-svc `ContractRenderResponse.html_content` 原值，gateway 按 GW9a ③ 原样独立渲染完整合同页面（含完整合同条款/产品明细/金额），同时取得 `signing_payload` 与 `document_hash` | CR5, CT2 |
 | CL37 | 签章按钮：**必须由用户手势触发**，点击后弹确认框展示订单号与 `document_hash` 前 8 字节 → Web Crypto API 从 IndexedDB 取私钥签名，**签名输入为服务端下发的 `document_hash`（32 字节）本身——即 `signing_payload`，二者为同一值（CT3 签约数据契约）；不得对 `canonical_text` / 页面 HTML / DOM 签名**。**`document_hash` 由服务端下发，禁止客户端对 HTML / DOM 自行求哈希** | CR5, CT3 |
 | CL38 | 提交签名 `{cert_id, document_hash, signature}`（`document_hash` 为 64 字符小写 hex，`signature` 为标准 base64（带 padding）；order-svc 解码后调 gRPC）→ order-svc REST → ca-svc（合同模块）`SubmitSignature`（服务端先重算哈希比对、再本地调验签）→ 成功后展示"已签章"，由 order-svc 发布 #6 通知绑定销售；**失败分支（必须实现）：`verified=false`（验签不通过 / 证书超期）→ 展示「签名验证未通过」并按 `reason_code` 展示原因（该值由 order-svc 将 ca-svc `SubmitSignatureResponse.reason` 经 U21 ② 映射产出，CT3；仅供展示、不按它做分支，AD69），引导重新签名；409（合同已作废 / 订单非 `PENDING` 且非幂等重放）→ 按 FE7 统一错误提示并刷新合同状态（CL40）** | CR5, CT3, CT9 |
 | CL39 | 签名后浏览器端 PDF 渲染（jsPDF / window.print()），含签名可视化叠加。合同模块不做 PDF 生成 | CT11 |
@@ -258,24 +258,25 @@
 
 ### 页面总览
 
-| 页面 | 使用角色 | 核心调用服务 | 关联后端需求 |
-|------|----------|------------|-------------------|
-| 登录 | 全部内部角色 | user-svc | U5-U6, J1-J11 |
-| Dashboard | 全部（按权限） | gateway → 5 服务 gRPC | OR10, PAY15, U14, PR9, S20 |
-| 询盘会话 | 销售 | notify-svc、product-svc（优惠券模块） | N3, N26-N31, PR15 |
-| 订单管理 | 销售 / 驻场监造 / 管理 / 高级管理 | order-svc | OR1-OR12, OR15, FF1-FF11 |
-| 进度更新 | 驻场监造 | order-svc | FF1-FF2 |
-| 质检录入 | 驻场监造 | order-svc | FF3-FF6, FF11 |
-| 采购寻源 | 销售（**只读**）/ 管理（查看）/ 高级管理（**选定**） | sourcing-svc | S1-S21 |
-| 产品管理 | 管理 | product-svc | PR1-PR9, PR13 |
-| 客户管理 | 销售 / 管理 | user-svc、order-svc | U16-U17, U14 |
-| 供应商管理 | 管理 / 高级管理 | user-svc、sourcing-svc | U9, U15, U19-U20, U22, S21 |
-| 优惠券管理 | 管理 / 高级管理 | product-svc（优惠券模块） | PR12, PR14, PR21 |
-| 用户管理 | 高级管理 | user-svc | U1, U7-U8, U18 |
-| 审计日志 | 高级管理 | gateway → ES | GW5, 方案 §13.12 |
-| 证书管理 | 管理 / 高级管理 | user-svc（内部调 ca-svc gRPC；补发为用户自助，见 CL58） | U13, U21, CA2-CA5 |
-| 待人工处理 | 高级管理 | order-svc（+ user-svc / sourcing-svc / product-svc / notify-svc 死信端点） | OR13, OR20, EV7-EV8, PAY17, N37 |
-| 通知中心 | 全部内部角色 | notify-svc | N12-N25, N32-N36 |
+| 页面 | 页面路径（GW12 / §9.6 页面表） | 使用角色 | 核心调用服务 | 关联后端需求 |
+|------|-------------------|----------|------------|-------------------|
+| 登录 | `/login` | 全部内部角色 | user-svc | U5-U6, J1-J11 |
+| 账号安全（改密 / 姓名） | `/api/v1/users/me` | 全部内部角色 | user-svc | U6, U16, U23 |
+| Dashboard | `/api/v1/dashboard`（入口 `/admin` 302 跳入） | 全部（按权限） | gateway → 5 服务 gRPC | OR10, PAY15, U14, PR9, S20 |
+| 询盘会话 | `/api/v1/conversations` | 销售 | notify-svc、product-svc（优惠券模块） | N3, N26-N31, PR15 |
+| 订单管理 | `/api/v1/orders`、`/api/v1/orders/{id}`（详情） | 销售 / 驻场监造 / 管理 / 高级管理 | order-svc | OR1-OR12, OR15, FF1-FF11 |
+| 进度更新 | `/api/v1/orders/{id}`（订单详情页内表单） | 驻场监造 | order-svc | FF1-FF2 |
+| 质检录入 | `/api/v1/orders/{id}`（订单详情页内表单） | 驻场监造 | order-svc | FF3-FF6, FF11 |
+| 采购寻源 | `/api/v1/sourcing`（列表）、`/api/v1/sourcing/{id}`（详情） | 销售（**只读**）/ 管理（查看）/ 高级管理（**选定**） | sourcing-svc | S1-S21 |
+| 产品管理 | `/api/v1/admin/products`（列表）、`/api/v1/admin/products/{id}`（编辑表单） | 管理 | product-svc | PR1-PR9, PR13 |
+| 客户管理 | `/api/v1/admin/customers`（列表）、`/api/v1/admin/customers/{id}`（详情） | 销售 / 管理 | user-svc、order-svc | U16-U17, U14 |
+| 供应商管理 | `/api/v1/admin/suppliers`（列表）、`/api/v1/admin/suppliers/{id}`（详情） | 管理 / 高级管理 | user-svc、sourcing-svc | U9, U15, U19-U20, U22, S21 |
+| 优惠券管理 | `/api/v1/admin/coupon-templates` | 管理 / 高级管理 | product-svc（优惠券模块） | PR12, PR14, PR21 |
+| 用户管理 | `/api/v1/admin/employees` | 高级管理 | user-svc | U1, U7-U8, U18 |
+| 审计日志 | `/api/v1/admin/audit-logs` | 高级管理 | gateway → ES | GW5, 方案 §13.12 |
+| 证书管理 | `/api/v1/admin/certificates` | 管理 / 高级管理 | user-svc（内部调 ca-svc gRPC；补发为用户自助，见 CL58） | U13, U21, CA2-CA5 |
+| 待人工处理 | `/api/v1/admin/ops/saga-compensations`（同页加载其余三类列表） | 高级管理 | order-svc（+ user-svc / sourcing-svc / product-svc / notify-svc 死信端点） | OR13, OR20, EV7-EV8, PAY17, N37 |
+| 通知中心 | `/api/v1/notifications` | 全部内部角色 | notify-svc | N12-N25, N32-N36 |
 
 **无审批类页面：** 销售发券无需审批（AD13），竞价选定由高级管理直接执行（AD38）。
 
@@ -400,7 +401,7 @@
 
 | # | 需求 | 关联后端需求 |
 |---|------|-------------|
-| AD66 | 关键操作日志查询：gateway 代理 Elasticsearch 查询（仅 `logs-audit-*`），按时间范围/服务/用户/操作/资源筛选。**查询约束：参数白名单、必带时间范围（默认 24h、最大 90d）、`size ≤ 200`、`from + size ≤ 10000`**（方案 §13.12），前端需将超限参数拦在提交前（**`action` / `result` / `resource` 为精确匹配，取值见 L18 / L19 / L20**） | GW5, 方案 §13.12 |
+| AD66 | 关键操作日志查询：gateway 代理 Elasticsearch 查询（仅 `logs-audit-*`），按时间范围/服务/用户/操作/资源筛选。**查询约束：参数白名单、时间范围（各自缺省不限、均缺省取最近 24h、跨度 > 90d 或 `time_from > time_to` 均返 400）、分页遵守 GC23（`page` / `page_size`，默认 20、上限 100，换算后 `from + size ≤ 10000`）、响应信封 `{total, page, page_size, items[]}`——唯一口径在 GW5**，前端需将超限及逆序区间参数拦在提交前（**`action` / `result` / `resource` 为精确匹配，取值见 L18 / L19 / L20**；2026-11-29 同步：原「`size ≤ 200`」与 GC23 冲突，已按 GW5 改正） | GW5, 方案 §13.12 |
 | AD67 | 审计日志只读展示（不提供修改/删除），HTMX 分页；**响应条目字段以 `requirements.md` §一「审计日志汇总（实现约束）」为唯一源（`timestamp` / `service` / `user_id` / `action` / `resource` / `result` / `trace_id`，与 L12 / L17 / L18 / L19 / L20 / L26 同源）——本条只声明前端展示口径**：gateway 代理只透传这些字段，`resource` 原样展示、不解析（格式与占位口径见 L20），列表按 GC23 分页 | GW5 |
 
 ### 3.14 证书管理（管理/高级管理）
@@ -434,16 +435,16 @@
 
 ### 页面总览
 
-| 页面 | 核心调用服务 | 关联后端需求 |
-|------|------------|-------------------|
-| 登录 / 改密 / 姓名 | user-svc | U5-U6, U16, U20, U23 |
-| Dashboard | sourcing-svc, order-svc | S6, S16, FF1-FF9, GW7 |
-| 竞价单 | sourcing-svc | S3-S4, S6-S7 |
-| 竞价记录 | sourcing-svc | S6, S14-S16 |
-| 采购单 | order-svc | FF1-FF2, FF7-FF8, OR11 |
-| 消息 | notify-svc | N6, N12-N15, N23, N32-N36 |
+| 页面 | 页面路径（GW12 / §9.6 页面表） | 核心调用服务 | 关联后端需求 |
+|------|-------------------|------------|-------------------|
+| 登录 / 改密 / 姓名 | `/login`（登录）；`/api/v1/users/me`（改密 / 姓名） | user-svc | U5-U6, U16, U20, U23 |
+| Dashboard | `/supplier` | sourcing-svc, order-svc | S6, S16, FF1-FF9, GW7 |
+| 竞价单 | `/api/v1/sourcing`（供应商视角列表）、`/api/v1/sourcing/{id}`（详情） | sourcing-svc | S3-S4, S6-S7 |
+| 竞价记录 | `/api/v1/sourcing/bids` | sourcing-svc | S6, S14-S16 |
+| 采购单 | `/api/v1/orders`（供应商视角列表）、`/api/v1/orders/{id}`（详情） | order-svc | FF1-FF2, FF7-FF8, OR11 |
+| 消息 | `/api/v1/notifications` | notify-svc | N6, N12-N15, N23, N32-N36 |
 
-**注册相关页面：** 注册入口、待审核提示页与「审核中」403 登录处理见 SP1（角色固定为供应商）。
+**注册相关页面：** 注册入口、待审核提示页与「审核中」403 登录处理见 SP1（角色固定为供应商）；注册与注册成功 / 待审核提示为同一页面路径 `/register` 的两个视图。
 
 ---
 
@@ -462,7 +463,7 @@
 | SP4 | 待报价数：sourcing-svc REST 查询（`GET /api/v1/sourcing?status=OPEN&bid_submitted=false` 的 `total`，服务端按邀约快照过滤，§9.4） | S6, S14 |
 | SP5 | 中标数：sourcing-svc REST 查询 `GET /api/v1/sourcing?status=SUPPLIER_SELECTED&win=true` 的 `total`（§9.4 列表行；以 `sourcing_requests.supplier_id=本人` 判定，**含无报价 manual 中标**）。`win=true` 必须携带，不得只按 `status=SUPPLIER_SELECTED` 计数，否则会把他人中标的受邀竞价计入；历史报价端点 `GET /api/v1/sourcing/bids` 不再作为中标数来源（S23） | S11, S16, S23 |
 | SP6 | 进行中订单数：order-svc REST 查询（按 `supplier_id` 过滤，IN_PRODUCTION~SHIPPED——**有意只统计进入生产后**；OR11 供应商可见范围为 `SUPPLIER_SELECTED` 及之后，两者口径不同、非缺陷） | FF1-FF9, EV2 |
-| SP7 | Gateway SSR 渲染时 errgroup 并行调 sourcing-svc + order-svc（**REST**），单服务失败显示"—"不阻塞页面 | GW7 |
+| SP7 | Gateway SSR 渲染时 errgroup 并行调 sourcing-svc + order-svc（**REST**），两组调用共享 GW9 / GC43 的 `UPSTREAM_TIMEOUT` 页面整体预算并传播入口取消；单服务连接失败或超时按 GW8 显示“—”，不阻塞另一服务卡片或拖垮页面 | GW7 |
 
 ### 4.3 竞价单
 

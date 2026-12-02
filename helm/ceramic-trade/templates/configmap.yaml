@@ -72,6 +72,8 @@ data:
   {{- range $role, $rps := .Values.global.config.ratelimitRoleRps }}
   RATELIMIT_ROLE_RPS_{{ $role | upper }}: "{{ $rps }}"
   {{- end }}
+  # gateway — API 文档开关（GC45 / P8：仅 "true" 时注册 /api/docs；dev 开、staging / prod 关）
+  API_DOCS_ENABLED: "{{ .Values.global.config.apiDocsEnabled }}"
   # Kafka topic 名（KAFKA_TOPIC_*）随 KAFKA_BROKERS 一并由 deployments.yaml 逐服务注入
   #（GC19 / CT9；topic 名取值仍须与 scripts/init-kafka-topics.sh 同步，INF4）
   # notify-svc / product-svc

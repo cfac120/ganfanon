@@ -1,0 +1,189 @@
+package integration
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cfac120/ganfanon/pkg/jwtx"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+)
+
+// closedTargets 把五个下游全部指向同一地址（用于连接失败 / 超时用例）。
+func closedTargets(addr string) map[string]string {
+	return map[string]string{
+		"user-svc": addr, "product-svc": addr, "order-svc": addr,
+		"sourcing-svc": addr, "notify-svc": addr,
+	}
+}
+
+// TestProxy_UpstreamFailures 必测⑥：连不上 50200、上游超时 50400。
+func TestProxy_UpstreamFailures(t *testing.T) {
+	t.Run("连接失败 50200", func(t *testing.T) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		addr := l.Addr().String()
+		require.NoError(t, l.Close())
+		opt := defaultOptions()
+		opt.targets = closedTargets("http://" + addr)
+		g := newTestGateway(t, opt)
+		tok := token(t, "u1", jwtx.RoleCustomer)
+		w := g.do(t, withBearer(request(http.MethodGet, "/api/v1/orders"), tok))
+		require.Equal(t, http.StatusBadGateway, w.Code)
+		assert.JSONEq(t, `{"code":50200,"message":"upstream unavailable","trace_id":""}`, w.Body.String())
+		assert.Len(t, g.obs.FilterField(zap.String("action", "proxy_upstream_error")).All(), 1)
+	})
+
+	t.Run("上游超时 50400", func(t *testing.T) {
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(3 * time.Second)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(slow.Close)
+		opt := defaultOptions()
+		opt.targets = closedTargets(slow.URL)
+		g := newTestGateway(t, opt)
+		tok := token(t, "u1", jwtx.RoleCustomer)
+		w := g.do(t, withBearer(request(http.MethodGet, "/api/v1/orders"), tok))
+		require.Equal(t, http.StatusGatewayTimeout, w.Code)
+		assert.JSONEq(t, `{"code":50400,"message":"service gateway timeout","trace_id":""}`, w.Body.String())
+	})
+}
+
+// TestProxy_XFFNormalization 必测⑥：伪造 XFF 不能换桶；受信多段丢弃并 WARN；下游见单 IP。
+func TestProxy_XFFNormalization(t *testing.T) {
+	opt := defaultOptions()
+	opt.ipRPS, opt.ipBurst = 1, 1
+	opt.trusted = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	g := newTestGateway(t, opt)
+
+	t.Run("非受信对端伪造 XFF 不换桶", func(t *testing.T) {
+		for i := range 3 {
+			req := request(http.MethodGet, "/api/v1/products")
+			req.RemoteAddr = "203.0.113.9:1000"
+			req.Header.Set("X-Forwarded-For", "198.51.100."+string(rune('1'+i)))
+			req.Header.Set("X-Real-IP", "198.51.100.99")
+			w := g.do(t, req)
+			if i == 0 {
+				require.Equal(t, http.StatusOK, w.Code)
+			} else {
+				require.Equal(t, http.StatusTooManyRequests, w.Code, "伪造 XFF/X-Real-IP 不得换桶")
+			}
+		}
+	})
+
+	t.Run("受信对端多段 XFF 丢弃并 WARN", func(t *testing.T) {
+		req := request(http.MethodGet, "/api/v1/products")
+		req.RemoteAddr = "10.0.0.1:1000"
+		req.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.2")
+		w := g.do(t, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.NotEmpty(t, g.obs.FilterLevelExact(zap.WarnLevel).All())
+		var seen string
+		for _, c := range g.upstream.recorded() {
+			if c.Path == "/api/v1/products" {
+				seen = c.XFF
+			}
+		}
+		assert.Equal(t, "10.0.0.1", seen, "下游看到覆盖后的单 IP")
+	})
+
+	t.Run("受信对端单段合法 XFF 采信", func(t *testing.T) {
+		req := request(http.MethodGet, "/api/v1/products")
+		req.RemoteAddr = "10.0.0.1:1000"
+		req.Header.Set("X-Forwarded-For", "198.51.100.200")
+		require.Equal(t, http.StatusOK, g.do(t, req).Code)
+		var seen string
+		for _, c := range g.upstream.recorded() {
+			if c.Path == "/api/v1/products" {
+				seen = c.XFF
+			}
+		}
+		assert.Equal(t, "198.51.100.200", seen)
+	})
+}
+
+// TestProxy_DownstreamForbiddenPassthrough 必测⑥：非页面表业务路由角色不符由下游 403 原样透传。
+func TestProxy_DownstreamForbiddenPassthrough(t *testing.T) {
+	g := newTestGateway(t, defaultOptions())
+	g.upstream.handle("GET /api/v1/coupons/available", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"code":40300,"message":"role not allowed","trace_id":"down"}`)
+	})
+	tok := token(t, "u1", jwtx.RoleSales) // 该端点要求 customer
+	w := g.do(t, withBearer(request(http.MethodGet, "/api/v1/coupons/available"), tok))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	assert.JSONEq(t, `{"code":40300,"message":"role not allowed","trace_id":"down"}`, w.Body.String())
+	assert.Empty(t, g.obs.FilterField(zap.String("action", "auth_failed")).All(), "下游 403 不写 gateway 本层审计")
+}
+
+// TestM7_PublicRouteRejectionAudit 必测⑦：公开 M7 路由携带非法 Bearer → 401 + 恰一条审计。
+func TestM7_PublicRouteRejectionAudit(t *testing.T) {
+	g := newTestGateway(t, defaultOptions())
+
+	w := g.do(t, withBearer(request(http.MethodGet, "/api/v1/products"), "garbage"))
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Contains(t, w.Body.String(), `"code":40100`)
+	entries := g.obs.FilterField(zap.String("action", "auth_failed")).All()
+	require.Len(t, entries, 1)
+	assert.Equal(t, "rejected", entries[0].ContextMap()["result"])
+	assert.Equal(t, "-", entries[0].ContextMap()["resource"])
+	assert.Equal(t, int64(401), entries[0].ContextMap()["http_status"])
+
+	// 无头匿名请求不写该审计。
+	before := len(g.obs.FilterField(zap.String("action", "auth_failed")).All())
+	require.Equal(t, http.StatusOK, g.do(t, request(http.MethodGet, "/api/v1/products")).Code)
+	assert.Len(t, g.obs.FilterField(zap.String("action", "auth_failed")).All(), before)
+
+	// 下游自返 401 不重复写。
+	g.upstream.handle("GET /api/v1/categories", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"code":40100,"message":"invalid or expired token","trace_id":"d"}`)
+	})
+	w = g.do(t, request(http.MethodGet, "/api/v1/categories"))
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Len(t, g.obs.FilterField(zap.String("action", "auth_failed")).All(), before)
+}
+
+// TestProxy_BodyAndHeaderPassthrough 反代不改写请求体/响应体与上游头。
+func TestProxy_BodyAndHeaderPassthrough(t *testing.T) {
+	g := newTestGateway(t, defaultOptions())
+	const respBody = `{"order_no":"CT-9","total_amount":"1234.56"}`
+	g.upstream.handle("POST /api/v1/orders", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Upstream", "keep")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, respBody)
+	})
+	tok := token(t, "u1", jwtx.RoleCustomer)
+	req := withBearer(request(http.MethodPost, "/api/v1/orders?x=1"), tok)
+	const reqBody = `{"items":[{"sku_id":"k1","qty":10}]}`
+	req.Body = io.NopCloser(strings.NewReader(reqBody))
+	req.ContentLength = int64(len(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "key-1")
+	req.Header.Set("X-User-ID", "attacker")
+	w := g.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, respBody, w.Body.String())
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	assert.Equal(t, "keep", w.Header().Get("X-Upstream"))
+
+	var got upstreamCall
+	for _, c := range g.upstream.recorded() {
+		if c.Method == http.MethodPost && c.Path == "/api/v1/orders" {
+			got = c
+		}
+	}
+	assert.Equal(t, reqBody, got.Body)
+	assert.Equal(t, "x=1", got.RawQuery)
+	assert.Equal(t, "Bearer "+tok, got.Authorization)
+	assert.Equal(t, "u1", got.XUserID, "伪造 X-User-ID 被剥离并注入已验身份")
+}

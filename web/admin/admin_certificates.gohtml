@@ -1,0 +1,11 @@
+{{define "content"}}
+<section data-testid="admin-certificates">
+  <h1 class="mb-3 font-semibold">证书管理</h1>
+  <table class="w-full text-sm"><tbody>
+    {{range .Page.Items}}
+    <tr data-cert-id="{{.CertID}}"><td>{{.CertID}}</td><td>{{.StatusLabel}}</td><td>{{.CertIssuedAt}}</td><td>{{.Email}}</td><td>{{.Name}}</td></tr>
+    {{end}}
+  </tbody></table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+</section>
+{{end}}

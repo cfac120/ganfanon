@@ -1,0 +1,19 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="admin-product-detail" class="space-y-3">
+  <h1 class="font-semibold">{{.Name}} · {{.Status}}</h1>
+  <form id="product-form" class="space-y-2">
+    <input name="name" value="{{.Name}}" class="rounded border px-2 py-1">
+    <input name="pattern" value="{{.Pattern}}" class="rounded border px-2 py-1">
+    <select name="category">{{range $.Page.Categories}}<option value="{{.Code}}">{{.Name}}</option>{{end}}</select>
+    <textarea name="description" class="w-full rounded border px-2 py-1">{{.Description}}</textarea>
+    <label class="text-sm"><input type="checkbox" name="featured" {{if .Featured}}checked{{end}}> 置顶</label>
+  </form>
+  <div class="flex gap-2">{{range .GalleryImages}}<img src="{{.ThumbnailURL}}" alt="" class="h-20">{{end}}</div>
+  {{if .DetailImageURL}}<img src="{{.DetailImageURL}}" alt="详情长图" class="h-40">{{end}}
+  <table class="w-full text-sm"><tbody>
+    {{range .SKUs}}<tr data-sku-id="{{.SKU}}"><td>{{.ShapeCode}}</td><td>{{.SizeLabel}}</td><td>{{.Specs}}</td><td>{{.MOQ}}</td><td>{{.BasePrice}}</td><td>{{.Price}}</td></tr>{{end}}
+  </tbody></table>
+</section>
+{{end}}
+{{end}}

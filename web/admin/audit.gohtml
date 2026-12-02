@@ -1,0 +1,14 @@
+{{define "audit_list"}}
+<section data-testid="audit-list">
+  <table class="w-full text-sm">
+    <thead><tr><th>时间</th><th>服务</th><th>用户</th><th>动作</th><th>资源</th><th>结果</th><th>trace</th></tr></thead>
+    <tbody>
+    {{range .Audit.Items}}
+      <tr><td>{{.Timestamp}}</td><td>{{.Service}}</td><td>{{.UserID}}</td><td>{{.Action}}</td><td>{{.Resource}}</td><td>{{.Result}}</td><td>{{.TraceID}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="text-xs text-slate-500">共 {{.Audit.Total}} 条 · 第 {{.Audit.Page}} 页 · 每页 {{.Audit.PageSize}}</p>
+</section>
+{{end}}
+{{define "content"}}<h1 class="mb-3 font-semibold">审计日志</h1>{{template "audit_list" .}}{{end}}

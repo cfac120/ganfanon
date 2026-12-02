@@ -1,0 +1,19 @@
+{{define "content"}}
+{{with .Page}}
+<section data-testid="order-detail" class="space-y-4">
+  <h1 class="font-semibold">{{.OrderNo}} · {{.StatusLabel}}</h1>
+  <ol class="text-sm">
+    {{range .StatusTimestamps}}<li>{{.Node}} {{.At}}</li>{{end}}
+  </ol>
+  <p class="text-sm">支付状态 {{.PaymentStatus}} {{if .PaymentNo}}· <a href="/api/v1/cashier/{{.PaymentNo}}">收银台</a>{{end}}</p>
+  {{if .ShowCustomer}}<p class="text-sm">客户 {{.CustomerName}} · 销售 {{.SalesID}}</p>{{end}}
+  <table class="w-full text-sm">
+    <tbody>{{range .OrderItems}}<tr><td>{{.ProductName}}</td><td>{{.Spec}}</td><td>{{.Qty}}</td><td>{{if $.Page.ShowMoney}}{{.OriginalPrice}}{{else}}—{{end}}</td></tr>{{end}}</tbody>
+  </table>
+  {{with .Shipping}}<p class="text-sm">出运 {{.VesselName}} / {{.VoyageNo}} / {{.ContainerNo}} · ETD {{.ETD}}</p>{{end}}
+  <ul class="text-sm">{{range .FulfillmentProgress}}<li>{{.StageName}} {{.Percent}}% {{.Remark}}</li>{{end}}</ul>
+  <ul class="text-sm">{{range .QCReports}}<li>{{.Result}} {{.ReworkReason}}{{if $.Page.ShowQCObjectKeys}} {{range .ReportObjectKeys}}<span>{{.}}</span>{{end}}{{end}}</li>{{end}}</ul>
+  {{if .PreparedAt}}<p class="text-xs text-slate-500">prepared_at {{.PreparedAt}}</p>{{end}}
+</section>
+{{end}}
+{{end}}

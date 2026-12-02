@@ -1,0 +1,11 @@
+{{define "content"}}
+<section data-testid="admin-products">
+  <h1 class="mb-3 font-semibold">产品管理</h1>
+  <table class="w-full text-sm"><tbody>
+    {{range .Page.Items}}
+    <tr data-product-id="{{.ProductID}}"><td><a href="/api/v1/admin/products/{{.ProductID}}">{{.Name}}</a></td><td>{{.Pattern}}</td><td>{{.Category}}</td><td>{{.Status}}</td><td>{{.PriceFrom}}</td><td>{{if .Featured}}置顶{{end}}</td></tr>
+    {{end}}
+  </tbody></table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+</section>
+{{end}}

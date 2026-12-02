@@ -10,11 +10,11 @@
 | §二 模块依赖 | `requirements.md` §二（2.1 同步 gRPC / 2.2 异步 Kafka / 2.3 共享包 / 2.4 构建顺序 / 2.5 调用方标识） |
 | §三 共享包 pkg/ | `requirements.md` §三（3.1–3.16；3.16 = `pkg/certreason`） |
 | §四 业务服务 | **已拆分** → `requirements/` 7 个文件（见下表） |
-| §五 Gateway 网关 | `requirements.md` §五（GW1–GW17） |
+| §五 Gateway 网关 | `requirements.md` §五（GW1–GW17，23 条，含后缀变体 GW3a–GW3e / GW9a；GW9a = SSR 输出安全） |
 | §六 前端 | `requirements.md` §六（指针节）→ 细节见 `requirements-frontend.md` |
 | §七 部署与基础设施 | `requirements.md` §七（DP1–DP8） |
-| §八 项目结构 | `requirements.md` §八（Monorepo 目录布局） |
-| §九 REST 端点总表 | `requirements.md` §九（**全项目端点唯一定义处**，9.1–9.6 共 111 端点（2026-10-01 修订：`region-prices` 端点随 SPU-SKU 重构取消）） |
+| §八 项目结构 | `requirements.md` §八（Monorepo 目录布局；ST1–ST12，ST12 = `web/` embed 模块） |
+| §九 REST 端点总表 | `requirements.md` §九（**全项目端点唯一定义处**，9.1–9.6 共 120 端点行——2026-11-29 §9.6 增 gateway 页面表 7 行与 `/api/docs` 1 行，以 `doclint` H 段实测为准） |
 | 前端文档 | `requirements-frontend.md`（§一 全局前端约束 FW/FE / §二 客户 Web CL / §三 管理后台 AD / §四 供应商 Portal SP） |
 | 基础设施与本地栈 | `requirements.md` **§3.12**（**未拆件**，编号段 INF1–INF10）：组件与版本基线 / 健康门 / 端口映射 / 初始化脚本 / 认证基线 / 持久化 / 日志采集 / 观测配置 / 本地豁免 / 全栈联调（**DP8 的落地口径在本段**，DP8 本体在 §七）|
 | 编号台账 | `requirements-id-registry.md`（36 个封存缺号 + 校验规则） |
@@ -41,6 +41,10 @@
 | 要改什么 | 权威源 |
 |---|---|
 | REST 端点（路径 / 角色 / 幂等键） | `requirements.md` §九（唯一定义处） |
+| SSR 页面路径（页面表）、HTML / JSON 协商与 partial 判据 | §9.6「页面表」+「SSR partial 例外表」+ `requirements-frontend.md` 三章「页面总览」的「页面路径」列；协商与默认 partial 唯一登记处 = GW12，前端同步约束 = FW4 / FW5 |
+| gateway 的客户端 IP 取值 / 受信代理网段 | GW2 + GC43 `TRUSTED_PROXY_CIDRS` 行 + DP1b「客户端 IP 前提」 |
+| 富文本过滤落点与 bluemonday 策略 | GC38（字段清单）+ GW9a |
+| 前端模板 / vendor / 手写 JS 的 embed 与对外路径 | §八 ST12 + GW10 / GW13 + §9.6 `/static/*` 两行 |
 | Redis key 与 TTL | §一 GC17 附表 A |
 | Redis 实例 / ACL | §一 GC17 附表 B |
 | Kafka topic 与分区键 | §一 GC19 附表 |

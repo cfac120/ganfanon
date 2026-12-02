@@ -16,6 +16,8 @@ env:
   HELM_VERSION: v3.16.4
   # golangci-lint（lint job，action v8 配套 v2；Makefile 的 GOLANGCI_LINT_VERSION 与之同步维护）
   GOLANGCI_LINT_VERSION: v2.12.2
+  # swaggo v2（OpenAPI 3.1；与 Makefile 的 SWAG_VERSION 同步维护）
+  SWAG_VERSION: v2.0.0-rc6
   # 工具链 fail-fast：与 go.work/go.mod 的 go 1.26.3 精确对齐（setup-go 见各 job）；
   # GOTOOLCHAIN=local 保证版本漂移时立即报错，而非 GOTOOLCHAIN=auto 联网下载工具链
   # （synctest 测试引入 1.26.3 基线后曾出现下载超时）。
@@ -95,8 +97,8 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           # 逐服务显式路径：./services/... 通配不匹配 go.work（历史提交 5389c53 的修复结论，
-          # 勿改回通配）；新增服务须同步本列表（与 Makefile lint 同步维护）
-          args: --timeout=5m ./pkg/... ./proto/... ./services/ca-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/sourcing-svc/... ./services/user-svc/...
+          # 勿改回通配）；新增服务须同步本列表（与 Makefile lint 同步维护）；./web/... = gateway 的模板 / 静态资源 embed 模块（ST12）
+          args: --timeout=5m ./pkg/... ./proto/... ./web/... ./services/ca-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/sourcing-svc/... ./services/user-svc/...
 
   # ==================== Proto 规范检查（P1：buf lint + breaking） ====================
   proto-check:
@@ -234,7 +236,7 @@ jobs:
             if [ "$v" = "dev" ]; then
               helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml > /dev/null
             else
-              # CI 专用 RFC1918 测试网段；真实部署仍须由环境 values / --set 提供实际节点网段
+              # CI 专用 RFC1918 测试网段；真实部署仍须由部署 overlay（--set / CD 参数）提供实际节点网段，环境 values 不填
               helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
                 --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
                 --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= > /dev/null
@@ -368,6 +370,10 @@ jobs:
 
       - name: Generate proto code
         run: cd proto && buf generate
+
+      # P8：六个 REST 服务的 OpenAPI 3.1 聚合文档；生成物供 gateway Dockerfile COPY。
+      - name: Generate OpenAPI 3.1
+        run: make swag
 
       # 服务骨架阶段（cmd/ 无 Go 代码）跳过构建，保持 CI 绿灯；Phase 2 落地后自动生效
       - name: Check service has Go code

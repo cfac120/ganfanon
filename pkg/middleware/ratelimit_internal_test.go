@@ -29,7 +29,7 @@ func initTestLogger(t *testing.T) {
 	})
 }
 
-// testCtx 返回随用例结束自动取消的 ctx：清理 goroutine 由 buildHandler 惰性启动，
+// testCtx 返回随用例结束自动取消的 ctx：清理 goroutine 由 buildHandler 构造时启动，
 // 不取消会在测试进程内留下常驻 goroutine。
 func testCtx(t *testing.T) context.Context {
 	t.Helper()
@@ -209,7 +209,7 @@ func TestCleanupLoop_StopsOnContextCancel(t *testing.T) {
 		router.Use(m.buildHandler())
 		router.GET("/ip", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{}) })
 
-		// 首个请求经 sync.Once 惰性启动清理 goroutine
+		// buildHandler 构造时已启动清理 goroutine
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/ip", nil))
 		synctest.Wait()
 

@@ -122,7 +122,7 @@
 | 前端 MVP（三端） | Go 模板 SSR + HTMX + Alpine.js + Tailwind CSS |
 | 前端后期 | Flutter（管理后台 + 供应商端：iOS / Android / Windows，可扩展鸿蒙；Web 版保留备用） |
 
-**前端策略：** 三个 Web 端（客户 Web = 完整产品形态；管理后台、供应商 Portal = 功能优先）均为 Gateway Go 模板 SSR。HTMX 负责"请求服务器 → 替换页面区域"的局部交互（`hx-boost` 实现无刷新导航），Alpine.js 负责纯客户端 UI 状态（弹窗、下拉、Tab），Tailwind CSS 统一样式。vendor 脚本**自托管**：HTMX、Alpine.js（CSP 构建）、Tailwind 3.4.16 预编译 CSS 产物、jsPDF **四个**文件本体存放于 `web/vendor/`，**四者均锁定确切版本**（Tailwind 3.4.16 预编译产物；HTMX / Alpine.js / jsPDF 版本以 `web/vendor/` 提交的文件本体为准，升级须显式替换文件并复核兼容性），随 gateway 二进制 `embed`，对外路径 `/static/vendor/*`；**运行期零构建**（Tailwind 为开发期一次性 CLI 预编译、产物随仓库提交，实现口径见需求 FW1），**无 npm / webpack，无任何第三方 CDN 依赖**（CSP `script-src` 不引入任何外部源——仅 `'self'` 与已登记接受项 `'unsafe-inline'`，§13.16 / 需求 GC49）。WebSocket 客户端与 Web Crypto API 签章为手写原生 JS，不在 HTMX / Alpine.js 覆盖范围内（浏览器端 PDF 渲染与签名可视化依赖 jsPDF，故其一并纳入 vendor 自托管）。后期 Flutter 客户端对接同一套后端 API：gateway 对 Web 返回 HTML、对 Flutter 返回 JSON，服务层无需改动。
+**前端策略：** 三个 Web 端（客户 Web = 完整产品形态；管理后台、供应商 Portal = 功能优先）均为 Gateway Go 模板 SSR。HTMX 负责"请求服务器 → 替换页面区域"的局部交互（`hx-boost` 实现无刷新导航），Alpine.js 负责纯客户端 UI 状态（弹窗、下拉、Tab），Tailwind CSS 统一样式。vendor 脚本**自托管**：HTMX、Alpine.js（CSP 构建）、Tailwind 3.4.16 预编译 CSS 产物、jsPDF **四个**文件本体存放于 `web/vendor/`，**四者均锁定确切版本**（Tailwind 3.4.16 预编译产物；HTMX / Alpine.js / jsPDF 版本以 `web/vendor/` 提交的文件本体为准，升级须显式替换文件并复核兼容性），随 gateway 二进制 `embed`，对外路径 `/static/vendor/*`；API 文档专用的 Swagger UI 自托管资产是上述业务四库之外的补充，文件清单与版本以需求 FE6 / P8 为准；**运行期零构建**（Tailwind 为开发期一次性 CLI 预编译、产物随仓库提交，实现口径见需求 FW1），**无 npm / webpack，无任何第三方 CDN 依赖**（CSP `script-src` 不引入任何外部源——仅 `'self'` 与已登记接受项 `'unsafe-inline'`，§13.16 / 需求 GC49）。WebSocket 客户端与 Web Crypto API 签章为手写原生 JS，不在 HTMX / Alpine.js 覆盖范围内（浏览器端 PDF 渲染与签名可视化依赖 jsPDF，故其一并纳入 vendor 自托管）。后期 Flutter 客户端对接同一套后端 API：gateway 对 Web 返回 HTML、对 Flutter 返回 JSON，服务层无需改动。
 
 **Tailwind 边界：** 采用 **Tailwind CLI 一次性预编译**产出 `web/vendor/tailwind.css` 并提交（**禁止运行时 JIT / Play CDN**——Play CDN 脚本为运行时 JIT、全量 CSS 无 tree-shaking，且与 CSP `script-src` 收紧目标冲突，实现口径见需求 FW1）。禁止引用无版本号的 `cdn.tailwindcss.com`。**版本选择：** 知悉 Tailwind v4 已发布（转向 CSS-first 构建链），本项目零构建策略下**主动停留 v3 + 预编译产物（3.4.16）**，属知悉后的主动取舍而非疏漏；若后续引入完整构建链再评估升级 v4。
 
@@ -130,7 +130,7 @@
 
 **1. 本地开发**
 
-Windows 物理机 → WSL2 (Ubuntu) + VS Code Remote-WSL。`docker compose up` 启动全部依赖（MySQL / Redis / Kafka / MongoDB / RustFS / Mailpit（SMTP 邮件捕获，1025 收信 / 8025 Web 界面） / Filebeat / Elasticsearch / Jaeger / Prometheus / Grafana），服务以 Docker Compose 联调。各服务通过 viper 读取仓库根目录 `.env`。
+Windows 物理机 → WSL2 (Ubuntu) + VS Code Remote-WSL。`docker compose up` 启动全部依赖（MySQL / Redis / Kafka / MongoDB / RustFS / Mailpit（SMTP 邮件捕获，1025 收信 / 8025 Web 界面） / Filebeat / Elasticsearch / Jaeger / Prometheus / Grafana），服务以 Docker Compose 联调。各服务通过 viper 读取 `.env`：compose 下由 `env_file`（仓库根 `.env` + 服务级 `.env`）注入环境变量；裸跑（宿主机 `go run`）时 `config.MustLoad(".env")` 按工作目录读服务级 `.env`，共享基础设施键须先 `set -a; source .env` 导出仓库根 `.env`（GC43）。
 
 **2. CI 流水线（GitHub Actions）**
 
@@ -1247,7 +1247,7 @@ argon2id 参数、JWT claims、双密钥轮换、refresh 存储与复用判定�
 
 ### 13.6 输入校验与上传安全
 
-校验规则、XSS 过滤与上传口径见需求文档 **GC38 / GC39 / GC6 / GC29**。一条理由保留在此：**XSS 过滤放在出库而非入库**——入库前过滤不可逆，规则升级后无法对历史数据回溯重放（notify-svc 的 JSON 输出例外——不做服务端出库过滤，见 §6.4 与需求 GC38）。
+校验规则、XSS 过滤与上传口径见需求文档 **GC38 / GC39 / GC6 / GC29**。一条理由保留在此：**XSS 过滤放在出库而非入库**（「出库」= 渲染端输出为 HTML 之前——全项目只有 gateway 的 `webrender` 产出 HTML，数据属主服务的 REST 出口原样下发，需求 GC38 / GW9a）——入库前过滤不可逆，规则升级后无法对历史数据回溯重放（notify-svc 的 JSON 输出例外——不做服务端出库过滤，见 §6.4 与需求 GC38）。
 
 ### 13.7 Go Workspace
 
@@ -1269,7 +1269,7 @@ argon2id 参数、JWT claims、双密钥轮换、refresh 存储与复用判定�
 
 ### 13.11 API 文档
 
-REST 用 swaggo（`/api/docs` Swagger UI）、gRPC 用 `protoc-gen-doc`（`docs/grpc/`）；**`ENV=prod` 不注册 `/api/docs`**。见需求文档 **GC45 / P7 / P8**。
+REST 用 swaggo（`/api/docs` Swagger UI）、gRPC 用 `protoc-gen-doc`（`docs/grpc/`）；**`/api/docs` 仅在 `API_DOCS_ENABLED=true` 时注册**（原判据 `ENV=prod` 随 `ENV` 变量作废，需求 GC43 R540-3 / GC45）。见需求文档 **GC45 / P7 / P8**。
 
 ### 13.12 全局审计日志规范
 

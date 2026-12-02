@@ -54,7 +54,7 @@ func main() {
 		userLogger.Fatal(fmt.Sprintf("sourcing-svc: config: %s", err.Error()))
 	}
 
-	//3. 链路追踪与指标（tracer 失败降级 noop；meter 失败按 OT7 启动失败，metrics 最后停）。
+	//3. 链路追踪与指标（tracer 失败降级 noop；meter 失败按 OT7 启动失败；/metrics 随业务 HTTP 停止，meter provider 由 defer 释放）。
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	traceProvider, tracerShutdown := otelx.InitTracer(ctx, svcCfg.ServiceName)

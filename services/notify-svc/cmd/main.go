@@ -78,7 +78,7 @@ func run() error {
 	<-ctx.Done()
 	shutErr := gracefulShutdown(&shuttingDown, srv, runner, a.hub, a.cfg.ShutdownGrace)
 
-	// 7. 资源释放（metrics 最后停：defer 逆序 → meterShutdown → tracerShutdown → logger cleanup）
+	// 7. 资源释放（/metrics 已随业务 HTTP Shutdown 停止；defer 逆序仅负责 meterShutdown → tracerShutdown → logger cleanup）
 	_ = a.rdb.Close()
 	_ = a.mc.Disconnect(context.Background())
 	if shutErr != nil {

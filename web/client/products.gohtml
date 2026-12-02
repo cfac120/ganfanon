@@ -1,0 +1,20 @@
+{{define "product_list"}}
+<section data-testid="product-list">
+  <div class="grid grid-cols-4 gap-3">
+    {{range .Page.Items}}
+    <a href="/api/v1/products/{{.ProductID}}" class="rounded border bg-white p-2" data-product-id="{{.ProductID}}">
+      {{if .ThumbnailURL}}<img src="{{.ThumbnailURL}}" alt="{{.Name}}">{{else}}<div class="h-20 bg-slate-100"></div>{{end}}
+      <p class="text-sm">{{.Name}}</p><p class="text-xs">{{.Pattern}} · {{.Category}}</p><p class="text-xs">{{.PriceFrom}}</p>
+    </a>
+    {{end}}
+  </div>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条 · 第 {{.Page}} 页</p>{{end}}
+</section>
+{{end}}
+{{define "content"}}
+<h1 class="mb-3 font-semibold">产品</h1>
+<select name="category" class="mb-3 rounded border px-2 py-1">
+  {{range .Page.Categories}}<option value="{{.Code}}">{{.Name}}</option>{{end}}
+</select>
+{{template "product_list" .}}
+{{end}}

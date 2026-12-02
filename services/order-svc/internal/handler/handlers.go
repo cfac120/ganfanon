@@ -761,12 +761,15 @@ func (h *Handlers) StuckFinish(c *gin.Context) {
 }
 
 // DeadLetterList 双死信合并列表。
-// @Summary 死信列表（publish+consume 归一）
+// @Summary 死信列表（按 service 分发；publish+consume 归一）
 // @Tags ops
 // @Produce json
-// @Param service path string true "仅 order-svc"
-// @Param page query int false "页码"
-// @Param page_size query int false "页大小"
+// @Param service path string true "order-svc / user-svc / sourcing-svc / product-svc / notify-svc"
+// @Param page query int false "页码（四个 MySQL 服务）"
+// @Param page_size query int false "页大小（四个 MySQL 服务）"
+// @Param consumer_group query string false "消费组筛选（notify-svc）"
+// @Param cursor query string false "不透明游标（notify-svc）"
+// @Param limit query int false "每页条数（notify-svc）"
 // @Success 200 {object} object
 // @Router /api/v1/admin/ops/{service}/dead-letters [get]
 func (h *Handlers) DeadLetterList(c *gin.Context) {
@@ -801,10 +804,10 @@ func (h *Handlers) DeadLetterList(c *gin.Context) {
 }
 
 // DeadLetterReplay 死信人工重放。
-// @Summary 死信重放（双表消歧）
+// @Summary 死信重放（按 service 分发；双表消歧）
 // @Tags ops
 // @Produce json
-// @Param service path string true "仅 order-svc"
+// @Param service path string true "order-svc / user-svc / sourcing-svc / product-svc / notify-svc"
 // @Param id path string true "死信行 ID"
 // @Success 200 {object} object
 // @Router /api/v1/admin/ops/{service}/dead-letters/{id}/replay [post]

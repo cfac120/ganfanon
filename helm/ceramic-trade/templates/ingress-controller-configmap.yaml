@@ -5,6 +5,11 @@
 {{- if not .Values.ingress.controllerConfigMapName }}
 {{- fail "ingress.controllerConfigMapName 不能为空：须与 ingress-nginx controller --configmap 指向的资源名一致" }}
 {{- end }}
+{{- /* DP1b：开启 use-forwarded-headers 的前置条件——proxy-real-ip-cidr 的 ingress-nginx 默认值是 0.0.0.0/0，
+     不显式收窄就会采信任意来源的 XFF；该文件只在 ingress.enabled 时渲染，门禁随之生效。 */}}
+{{- if and .Values.ingress.useForwardedHeaders (not .Values.ingress.proxyRealIPCIDR) }}
+{{- fail "ingress.useForwardedHeaders=true 时必须显式设置 ingress.proxyRealIPCIDR（DP1b：proxy-real-ip-cidr 默认 0.0.0.0/0 会采信任意来源的 XFF），并同步修订 GW2 取值规则与 services.gateway.trustedProxyCIDRs" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -17,4 +22,11 @@ data:
     $remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol"
     $status $body_bytes_sent "$http_referer" "$http_user_agent"
     $request_length $request_time $upstream_response_time
+  # GW2 / DP1b（客户端 IP 前提）：控制器为边缘时必须保持 false（ingress-nginx 默认值）——忽略入站
+  # X-Forwarded-*、以自己对端地址填充，gateway 才能按单段 XFF 取客户端 IP。仅在控制器位于会改写 XFF 的
+  # L7 代理 / CDN 之后时改 true，且必须同时把 proxyRealIPCIDR 设为该上游的真实网段（文件头硬门）。
+  use-forwarded-headers: {{ .Values.ingress.useForwardedHeaders | default "false" | quote }}
+  {{- if .Values.ingress.useForwardedHeaders }}
+  proxy-real-ip-cidr: {{ .Values.ingress.proxyRealIPCIDR | quote }}
+  {{- end }}
 {{- end }}

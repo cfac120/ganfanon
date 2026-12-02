@@ -1,0 +1,11 @@
+{{define "content"}}
+<section data-testid="error-page" class="rounded border border-rose-200 bg-rose-50 p-4">
+  {{with .Error}}
+  <h1 class="font-semibold text-rose-800">请求未完成</h1>
+  <p class="text-sm">代码 {{.Code}}</p>
+  <p class="text-sm">{{.Message}}</p>
+  {{if .TraceID}}<p class="text-xs text-slate-500">trace_id {{.TraceID}}</p>{{end}}
+  {{if or (eq .Code 50200) (eq .Code 50400)}}<p class="text-sm">服务暂时不可用，请稍后重试。</p>{{end}}
+  {{end}}
+</section>
+{{end}}

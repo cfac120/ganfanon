@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/logger"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace"
@@ -107,6 +108,11 @@ func TestAudit_WritesAllFields(t *testing.T) {
 		assert.Equal(t, "audit-svc", m["service"])
 		assert.Equal(t, spanCtx.TraceID().String(), m["trace_id"])
 		assert.Equal(t, spanCtx.SpanID().String(), m["span_id"])
+		id, ok := m["audit_id"].(string)
+		require.True(t, ok)
+		parsed, err := uuid.Parse(id)
+		require.NoError(t, err)
+		assert.Equal(t, 4, int(parsed.Version()))
 		assert.Equal(t, "user-42", m["user_id"])
 		assert.Equal(t, "sign_contract", m["action"])
 		assert.Equal(t, "order:ORD-001", m["resource"])
@@ -116,6 +122,23 @@ func TestAudit_WritesAllFields(t *testing.T) {
 	// 反向断言：业务文件不应产生（没有业务日志写入过），审计不会漏到 _log.json
 	_, statErr := os.Stat(filepath.Join(dir, "audit-svc_log.json"))
 	assert.True(t, os.IsNotExist(statErr), "audit-only run 不应产生业务日志文件")
+}
+
+func TestAudit_IDUniqueWithoutTrace(t *testing.T) {
+	_, dir := newAuditFileLoggerFromEnv(t, "audit-id")
+	logger.Audit(logger.L(), "user-42", "login", "-", "failed")
+	logger.Audit(logger.L(), "user-42", "login", "-", "failed")
+	_ = logger.L().Sync()
+
+	rows := readJSONLines(t, filepath.Join(dir, "audit-id_audit.json"))
+	require.Len(t, rows, 2)
+	first, ok := rows[0]["audit_id"].(string)
+	require.True(t, ok)
+	second, ok := rows[1]["audit_id"].(string)
+	require.True(t, ok)
+	assert.NotEqual(t, first, second)
+	_, hasTrace := rows[0]["trace_id"]
+	assert.False(t, hasTrace)
 }
 
 // TestAuditFailure_UsesWarnLevel verifies AuditFailure logs at warn level with result.

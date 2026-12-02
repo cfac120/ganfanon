@@ -206,7 +206,6 @@ func TestRouter(t *testing.T) {
 
 func testRouterNotificationValidation(t *testing.T) {
 	const uid = "11111111-1111-4111-8111-111111111111"
-	const convID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 	const oid = "674a1b2c3d4e5f60718293a4"
 
 	t.Run("row2_notifications_requires_token", func(t *testing.T) {
@@ -274,7 +273,6 @@ func testRouterNotificationValidation(t *testing.T) {
 
 func testRouterNotificationActions(t *testing.T) {
 	const uid = "11111111-1111-4111-8111-111111111111"
-	const convID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 	const oid = "674a1b2c3d4e5f60718293a4"
 
 	t.Run("row3_unread_count", func(t *testing.T) {
@@ -312,7 +310,6 @@ func testRouterNotificationActions(t *testing.T) {
 func testRouterConversations(t *testing.T) {
 	const uid = "11111111-1111-4111-8111-111111111111"
 	const convID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
-	const oid = "674a1b2c3d4e5f60718293a4"
 
 	t.Run("row6_history_role_and_uuid", func(t *testing.T) {
 		r, _ := newTestRouter(t, &fakeSvc{})
@@ -377,8 +374,6 @@ func testRouterConversations(t *testing.T) {
 
 func testRouterOps(t *testing.T) {
 	const uid = "11111111-1111-4111-8111-111111111111"
-	const convID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
-	const oid = "674a1b2c3d4e5f60718293a4"
 
 	t.Run("row10_dead_letters_sa_only", func(t *testing.T) {
 		svc := &fakeSvc{listDLFn: func(context.Context, string, string, int) (service.DeadLetterPage, error) {

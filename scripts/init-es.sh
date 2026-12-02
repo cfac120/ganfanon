@@ -126,6 +126,7 @@ put "/_index_template/logs-audit" "{
         \"msg\":      { \"type\": \"keyword\" },
         \"service\":  { \"type\": \"keyword\" },
         \"trace_id\": { \"type\": \"keyword\" },
+        \"audit_id\":  { \"type\": \"keyword\" },
         \"user_id\":  { \"type\": \"keyword\" },
         \"action\":   { \"type\": \"keyword\" },
         \"resource\": { \"type\": \"keyword\" },

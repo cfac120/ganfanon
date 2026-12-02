@@ -1,0 +1,32 @@
+{{define "content"}}
+<section data-testid="admin-ops" class="space-y-4">
+  <h1 class="font-semibold">待人工处理</h1>
+  <div>
+    <h2 class="text-sm font-medium">Saga 补偿失败</h2>
+    <table class="w-full text-sm"><tbody>
+      {{range .Page.SagaCompensations}}<tr data-id="{{.ID}}"><td>{{.OrderNo}}</td><td>{{.Action}}</td><td>{{.Reason}}</td><td>{{.RetryCount}}</td><td><button data-replay="{{.ID}}">重放</button></td></tr>{{end}}
+    </tbody></table>
+    {{with .Page.SagaPagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条</p>{{end}}
+  </div>
+  <div>
+    <h2 class="text-sm font-medium">支付重开超限</h2>
+    <table class="w-full text-sm"><tbody>
+      {{range .Page.PaymentReopenExhausted}}<tr data-id="{{.ID}}"><td>{{.OrderNo}}</td><td>{{.Reason}}</td></tr>{{end}}
+    </tbody></table>
+  </div>
+  <div>
+    <h2 class="text-sm font-medium">卡单滞留</h2>
+    <table class="w-full text-sm"><tbody>
+      {{range .Page.StuckOrders}}<tr data-id="{{.ID}}"><td>{{.OrderNo}}</td><td>{{.CreatedAt}}</td><td><button data-finish="{{.ID}}">标记完结</button></td></tr>{{end}}
+    </tbody></table>
+  </div>
+  {{range $svc, $rows := .Page.DeadLetters}}
+  <div data-service="{{$svc}}">
+    <h2 class="text-sm font-medium">{{$svc}} 死信</h2>
+    <table class="w-full text-sm"><tbody>
+      {{range $rows}}<tr data-id="{{.ID}}"><td>{{.EventType}}</td><td>{{.Reason}}</td><td>{{.CreatedAt}}</td><td>{{if .Degraded}}已无附件重放{{end}}</td><td><button data-replay="{{.ID}}" data-source="{{.Source}}">重放</button></td></tr>{{end}}
+    </tbody></table>
+  </div>
+  {{end}}
+</section>
+{{end}}

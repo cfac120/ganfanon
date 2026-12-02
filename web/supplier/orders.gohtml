@@ -1,0 +1,19 @@
+{{define "order_list"}}
+<section data-testid="order-list">
+  <table class="w-full text-sm">
+    <thead><tr><th>订单号</th><th>状态</th>{{if .Page}}{{end}}<th>创建时间</th><th>金额</th></tr></thead>
+    <tbody>
+    {{range .Page.Items}}
+      <tr data-order-id="{{.OrderID}}">
+        <td><a href="/api/v1/orders/{{.OrderID}}">{{.OrderNo}}</a></td>
+        <td>{{.StatusLabel}}</td>
+        <td>{{.CreatedAt}}</td>
+        <td>{{if .ShowMoney}}{{.TotalAmount}}{{else}}—{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{with .Page.Pagination}}<p class="text-xs text-slate-500">共 {{.Total}} 条 · 第 {{.Page}} 页 · 每页 {{.PageSize}}</p>{{end}}
+</section>
+{{end}}
+{{define "content"}}<h1 class="mb-3 font-semibold">订单</h1>{{template "order_list" .}}{{end}}

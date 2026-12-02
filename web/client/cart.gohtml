@@ -1,0 +1,8 @@
+{{define "content"}}
+<section data-testid="cart" class="space-y-3">
+  <h1 class="font-semibold">询价车 / 确认订单</h1>
+  <div id="cart-items" class="rounded border bg-white p-4 text-sm text-slate-600">条目由浏览器从 localStorage 组装。</div>
+  <div id="cart-coupons"></div>
+  <p class="text-xs text-slate-500">下单走 POST /api/v1/orders，实时价以服务端复核为准。</p>
+</section>
+{{end}}
