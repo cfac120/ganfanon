@@ -65,10 +65,10 @@ func mustStats() *StatsClients {
 
 // restCall 记录一次出站 REST 的要素，供参数与共享 deadline 断言。
 type restCall struct {
-	service, method, path, bearer string
-	query                         url.Values
-	deadline                      bool
-	ctxErr                        error
+	service, bearer string
+	query           url.Values
+	deadline        bool
+	ctxErr          error
 }
 
 // fakeREST 是 RESTFetcher 的可控替身，记录全部调用。
@@ -82,7 +82,7 @@ func (f *fakeREST) Fetch(ctx context.Context, service, method, path, bearer stri
 	_, hasDeadline := ctx.Deadline()
 	f.mu.Lock()
 	f.calls = append(f.calls, restCall{
-		service: service, method: method, path: path, bearer: bearer,
+		service: service, bearer: bearer,
 		query: cloneValues(query), deadline: hasDeadline, ctxErr: ctx.Err(),
 	})
 	f.mu.Unlock()

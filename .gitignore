@@ -43,4 +43,6 @@ tmp/
 # 忽略整个 logs 目录：产物落在 logs/<service>/ 子层，单层 glob 匹配不到。
 **/logs/
 
+# 计划草稿（与 docs/superpowers/plans/ 同口径：过程产物、不作依据、不入版本控制）
 docs/superpowers/plans/
+docs/plans/

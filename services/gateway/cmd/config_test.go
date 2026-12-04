@@ -27,10 +27,10 @@ func baseEnv() map[string]string {
 		"SSR_COOKIE_KEY": base64.StdEncoding.EncodeToString([]byte(goodCookieKey)),
 	}
 	for _, svc := range restServices {
-		env[envAddr(svc, false)] = "localhost:8081"
+		env[restAddrEnv(svc)] = "localhost:8081"
 	}
 	for _, svc := range grpcServices {
-		env[envAddr(string(svc), true)] = "localhost:8081"
+		env[grpcAddrEnv(string(svc))] = "localhost:8081"
 	}
 	return env
 }
@@ -65,6 +65,7 @@ func TestLoadSvcConfig_Defaults(t *testing.T) {
 	base := setupConfig(t, baseEnv(), nil)
 	cfg, err := loadSvcConfig(base)
 	require.NoError(t, err)
+	assert.Equal(t, "gateway", cfg.ServiceName)
 	assert.Equal(t, ":8080", cfg.HTTPAddr)
 	assert.Equal(t, ":9080", cfg.AdminAddr)
 	assert.Equal(t, 25*time.Second, cfg.UpstreamTimeout)
@@ -79,6 +80,29 @@ func TestLoadSvcConfig_Defaults(t *testing.T) {
 	assert.Len(t, cfg.RestTargets, 5)
 	assert.Len(t, cfg.GRPCTargets, 5)
 	assert.NotContains(t, cfg.GRPCTargets, dashboard.StatsService("ca-svc"))
+}
+
+func TestLoadSvcConfig_APIDocsEnabledLiteral(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{value: "true", want: true},
+		{value: "false", want: false},
+		{value: "1", want: false},
+		{value: "t", want: false},
+		{value: "TRUE", want: false},
+		{value: " true ", want: false},
+		{value: "", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			base := setupConfig(t, baseEnv(), map[string]string{"API_DOCS_ENABLED": tt.value})
+			cfg, err := loadSvcConfig(base)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.APIDocsEnabled)
+		})
+	}
 }
 
 func TestLoadSvcConfig_Failures(t *testing.T) {
@@ -102,14 +126,17 @@ func TestLoadSvcConfig_Failures(t *testing.T) {
 		{name: "shutdown 为 0", osEnv: map[string]string{"SHUTDOWN_GRACE": "0s"}},
 		{name: "非法 CIDR", osEnv: map[string]string{"TRUSTED_PROXY_CIDRS": "10.0.0.0/99"}},
 		{name: "非法 origin 带路径", osEnv: map[string]string{"CORS_ORIGINS": "https://a.example/path"}},
+		{name: "非法 origin 带尾部斜杠", osEnv: map[string]string{"CORS_ORIGINS": "https://a.example/"}},
+		{name: "非法 origin 带空 query", osEnv: map[string]string{"CORS_ORIGINS": "https://a.example?"}},
 		{name: "非法 origin 无 scheme", osEnv: map[string]string{"CORS_ORIGINS": "a.example"}},
-		{name: "IP rps 为 0", osEnv: map[string]string{"RATELIMIT_IP_RPS": "0"}},
 		{name: "IP rps 负数", osEnv: map[string]string{"RATELIMIT_IP_RPS": "-3"}},
+		{name: "IP rps 非整数", osEnv: map[string]string{"RATELIMIT_IP_RPS": "abc"}},
 		{name: "角色 rps 为 0", osEnv: map[string]string{"RATELIMIT_ROLE_RPS_CUSTOMER": "0"}},
 		{name: "角色 rps 负数", osEnv: map[string]string{"RATELIMIT_ROLE_RPS_SALES": "-1"}},
 		{name: "缺 REST 地址", mutate: func(m map[string]string) { delete(m, "NOTIFY_SVC_ADDR") }},
 		{name: "缺 gRPC 地址", mutate: func(m map[string]string) { delete(m, "PAYMENT_SVC_GRPC_ADDR") }},
 		{name: "非法 ES_URL", osEnv: map[string]string{"ES_URL": "ftp://localhost:9200"}},
+		{name: "非法 ES_URL 带空 query", osEnv: map[string]string{"ES_URL": "http://localhost:9200?"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,11 +151,19 @@ func TestLoadSvcConfig_Failures(t *testing.T) {
 	}
 }
 
+func TestLoadSvcConfig_IPRateLimitDisabled(t *testing.T) {
+	base := setupConfig(t, baseEnv(), map[string]string{"RATELIMIT_IP_RPS": "0"})
+	cfg, err := loadSvcConfig(base)
+	require.NoError(t, err)
+	assert.Zero(t, cfg.IPRPS)
+	assert.Zero(t, cfg.IPBurst)
+}
+
 func TestLoadSvcConfig_OSEnvOverridesFile(t *testing.T) {
 	base := setupConfig(t, baseEnv(), map[string]string{
 		"HTTP_PORT": "18080", "ADMIN_PORT": "19080",
 		"UPSTREAM_TIMEOUT": "10s", "SHUTDOWN_GRACE": "5s",
-		"RATELIMIT_IP_RPS": "7",
+		"RATELIMIT_IP_RPS":            "7",
 		"RATELIMIT_ROLE_RPS_CUSTOMER": "5", "RATELIMIT_ROLE_RPS_SENIOR_ADMIN": "20",
 		"TRUSTED_PROXY_CIDRS": "10.0.0.0/8, fd00::/8",
 		"CORS_ORIGINS":        "https://a.example,https://b.example",
@@ -177,7 +212,49 @@ func TestLoadSvcConfig_NoOrderTrackerRole(t *testing.T) {
 	assert.NotContains(t, cfg.RoleRPS, "order_tracker")
 }
 
+// TestServiceURLValidators 锁定两个基址校验器的口径：origin 禁任何路径；ES 基址仅额外放行根斜杠。
+func TestServiceURLValidators(t *testing.T) {
+	const hasPath = "不得含路径 / query / userinfo / fragment"
+	for _, tc := range []struct {
+		raw, wantErr string // wantErr 为空表示通过
+	}{
+		{"https://app.example.com", ""},
+		{"https://app.example.com/", hasPath},
+		{"https://app.example.com?", hasPath},
+		{"https://u:p@app.example.com", hasPath},
+		{"https://app.example.com#x", hasPath},
+		{"https://app.example.com/bucket", hasPath},
+		{"app.example.com", `scheme 必须是 http/https，got ""`},
+		{"ftp://app.example.com", `scheme 必须是 http/https，got "ftp"`},
+		{"http://", "缺少 host"},
+		{"http://[::1", `parse "http://[::1"`},
+	} {
+		t.Run("origin "+tc.raw, func(t *testing.T) {
+			err := validateOriginURL(tc.raw)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+
+	assert.NoError(t, validateESURL("http://es:9200"))
+	assert.NoError(t, validateESURL("http://es:9200/"))
+	assert.EqualError(t, validateESURL("http://es:9200/es"), hasPath)
+	assert.EqualError(t, validateESURL("http://es:9200/?"), hasPath)
+	assert.ErrorContains(t, validateESURL("ftp://es:9200"), `scheme 必须是 http/https，got "ftp"`)
+}
+
 func TestLoadSvcConfig_NilBase(t *testing.T) {
 	_, err := loadSvcConfig(nil)
 	require.Error(t, err)
+}
+
+// TestLoadSvcConfig_UpstreamTimeoutBoundMessage 锁定 UPSTREAM_TIMEOUT 上界拒绝文案。
+func TestLoadSvcConfig_UpstreamTimeoutBoundMessage(t *testing.T) {
+	base := setupConfig(t, baseEnv(), map[string]string{"UPSTREAM_TIMEOUT": "31s"})
+	_, err := loadSvcConfig(base)
+	require.ErrorContains(t, err, "gateway: UPSTREAM_TIMEOUT 必须 >0 且 <30s，got 31s")
 }

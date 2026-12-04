@@ -10,8 +10,8 @@ import (
 
 // 静态资源的两个对外前缀与 embed 内目录的映射（GW10 / GW13 / FE6 / FW3）。
 const (
-	staticVendorPrefix = "/static/vendor"
-	staticAppPrefix    = "/static/app"
+	StaticVendorPrefix = "/static/vendor"
+	StaticAppPrefix    = "/static/app"
 )
 
 // staticContentTypes 是扩展名 → Content-Type 的显式覆盖，避免依赖宿主机 mime 表。
@@ -26,10 +26,10 @@ var staticContentTypes = map[string]string{
 // NewStaticHandler 构造受限静态文件 handler：只服务 prefix 下的**常规文件**。
 //
 // 拒绝 `..`、反斜杠穿越、目录请求、点文件（含 .gitkeep）与不存在文件，一律 404；
-// 不使用会列目录的裸 http.FileServer。不挂鉴权与 IP 限流（由 cmd 以独立 Group 注册）。
+// 不使用会列目录的裸 http.FileServer。不挂鉴权与 IP 限流（由 internal/router 注册为独立路由）。
 func NewStaticHandler(root fs.FS, prefix string) http.Handler {
 	subdir := "vendor"
-	if prefix == staticAppPrefix {
+	if prefix == StaticAppPrefix {
 		subdir = "static"
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

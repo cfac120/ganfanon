@@ -8,12 +8,12 @@ import (
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/grpcx"
 	"github.com/cfac120/ganfanon/pkg/logger"
-	"github.com/cfac120/ganfanon/services/gateway/internal/auth"
 	orderv1 "github.com/cfac120/ganfanon/proto/gen/go/order/v1"
 	paymentv1 "github.com/cfac120/ganfanon/proto/gen/go/payment/v1"
 	productv1 "github.com/cfac120/ganfanon/proto/gen/go/product/v1"
 	sourcingv1 "github.com/cfac120/ganfanon/proto/gen/go/sourcing/v1"
 	userv1 "github.com/cfac120/ganfanon/proto/gen/go/user/v1"
+	"github.com/cfac120/ganfanon/services/gateway/internal/auth"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/metadata"
@@ -24,9 +24,8 @@ import (
 // L18 gateway 组的兜底审计 action（GW16⑤ / E11）。
 const (
 	ActionStatsFallback = "stats_fallback"
-	ResultFailed        = "failed"
-	auditResourceNone   = "-"
-	auditUserAnonymous  = "-"
+	ResultFailed        = logger.ResultFailed
+	auditResourceNone   = logger.AuditResourceNone
 )
 
 // statsMarshaler 保留 proto 字段全集与零值：UseProtoNames 输出 snake_case（与 §九 /
@@ -65,39 +64,34 @@ type cardResult struct {
 func (a *Aggregator) Aggregate(ctx context.Context, bearer string, q Query) CardSet {
 	callCtx := grpcx.WithRetryable(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+bearer))
 	tr, op := q.timeRange(), q.options()
-	results := make([]cardResult, 5)
+
+	// 五路调用按卡片顺序登记，results 的下标与下方 CardSet 的槽位一一对应。
+	calls := []func(context.Context) (proto.Message, error){
+		func(c context.Context) (proto.Message, error) {
+			return a.stats.Order.GetOrderStats(c, &orderv1.GetOrderStatsRequest{TimeRange: tr, Options: op})
+		},
+		func(c context.Context) (proto.Message, error) {
+			return a.stats.User.GetUserStats(c, &userv1.GetUserStatsRequest{TimeRange: tr, Options: op})
+		},
+		func(c context.Context) (proto.Message, error) {
+			return a.stats.Product.GetProductStats(c, &productv1.GetProductStatsRequest{TimeRange: tr, Options: op})
+		},
+		func(c context.Context) (proto.Message, error) {
+			return a.stats.Payment.GetPaymentStats(c, &paymentv1.GetPaymentStatsRequest{TimeRange: tr, Options: op})
+		},
+		func(c context.Context) (proto.Message, error) {
+			return a.stats.Sourcing.GetSourcingStats(c, &sourcingv1.GetSourcingStatsRequest{TimeRange: tr, Options: op})
+		},
+	}
+	results := make([]cardResult, len(calls))
 
 	var g errgroup.Group
-	g.Go(func() error {
-		results[0] = collectCard(callCtx, func(c context.Context) (proto.Message, error) {
-			return a.stats.Order.GetOrderStats(c, &orderv1.GetOrderStatsRequest{TimeRange: tr, Options: op})
+	for i, call := range calls {
+		g.Go(func() error {
+			results[i] = collectCard(callCtx, call)
+			return nil
 		})
-		return nil
-	})
-	g.Go(func() error {
-		results[1] = collectCard(callCtx, func(c context.Context) (proto.Message, error) {
-			return a.stats.User.GetUserStats(c, &userv1.GetUserStatsRequest{TimeRange: tr, Options: op})
-		})
-		return nil
-	})
-	g.Go(func() error {
-		results[2] = collectCard(callCtx, func(c context.Context) (proto.Message, error) {
-			return a.stats.Product.GetProductStats(c, &productv1.GetProductStatsRequest{TimeRange: tr, Options: op})
-		})
-		return nil
-	})
-	g.Go(func() error {
-		results[3] = collectCard(callCtx, func(c context.Context) (proto.Message, error) {
-			return a.stats.Payment.GetPaymentStats(c, &paymentv1.GetPaymentStatsRequest{TimeRange: tr, Options: op})
-		})
-		return nil
-	})
-	g.Go(func() error {
-		results[4] = collectCard(callCtx, func(c context.Context) (proto.Message, error) {
-			return a.stats.Sourcing.GetSourcingStats(c, &sourcingv1.GetSourcingStatsRequest{TimeRange: tr, Options: op})
-		})
-		return nil
-	})
+	}
 	_ = g.Wait() // closure 恒返回 nil，Wait 只用于汇合
 
 	return CardSet{

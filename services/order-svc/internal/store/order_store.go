@@ -185,10 +185,11 @@ func (s *mysqlStore) FinalizeCancellationTx(ctx context.Context, tx *sql.Tx, id 
 	return execCAS(ctx, tx, q, id, version)
 }
 
-// AssignInspectorTx OR15 指派 / 改派 CAS：前置 SUPPLIER_SELECTED 及之后且未取消；
+// AssignInspectorTx OR15 指派 / 改派 CAS：前置 CONFIRMED 至 IN_PRODUCTION（含两端）且未取消；
 // 同值幂等判定在 service（不写字段不写审计）；改派显式覆盖 + 审计与 CAS 同事务。
+// 状态集与 service 的 canAssign 同源，改一处必须同步另一处（OR15 权威声明）。
 func (s *mysqlStore) AssignInspectorTx(ctx context.Context, tx *sql.Tx, id string, version int, inspectorID string) (bool, error) {
-	const q = `UPDATE orders SET inspector_id = ?, version = version + 1 WHERE id = ? AND version = ? AND cancel_requested_at IS NULL AND status IN ('SUPPLIER_SELECTED','IN_PRODUCTION','QC_PASSED','SHIPPED','COMPLETED')`
+	const q = `UPDATE orders SET inspector_id = ?, version = version + 1 WHERE id = ? AND version = ? AND cancel_requested_at IS NULL AND status IN ('CONFIRMED','SOURCING','SOURCING_REVIEW','SUPPLIER_SELECTED','IN_PRODUCTION')`
 	return execCAS(ctx, tx, q, inspectorID, id, version)
 }
 

@@ -16,11 +16,11 @@ const (
 	// ActionAuthFailed 本层认证/角色门禁拒绝（M4/M7 的 401 与 M5 的 403 共用）。
 	ActionAuthFailed = "auth_failed"
 	// ResultRejected 拒绝类审计的 result 取值。
-	ResultRejected = "rejected"
+	ResultRejected = logger.ResultRejected
 	// auditResourceNone 五类 gateway 审计的固定 resource 取值。
-	auditResourceNone = "-"
+	auditResourceNone = logger.AuditResourceNone
 	// auditUserAnonymous 未认证请求的 user_id 取值。
-	auditUserAnonymous = "-"
+	auditUserAnonymous = logger.AuditUserAnonymous
 )
 
 // identityHeaderPrefix 是被剥离的客户端身份头前缀（大小写不敏感）。

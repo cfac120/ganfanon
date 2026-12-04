@@ -44,7 +44,34 @@ func TestParseQuery_UnknownKeysDroppedWithWarn(t *testing.T) {
 	require.Nil(t, appErr)
 	assert.Equal(t, "order-svc", q.Service)
 	warns := obs.FilterLevelExact(zapcore.WarnLevel).All()
-	assert.Len(t, warns, 4, "白名单外每个键各一条 WARN")
+	require.Len(t, warns, 1, "白名单外的键聚合成一条 WARN，不逐键放大")
+	assert.Equal(t, "auditlog: dropping non-whitelisted query keys", warns[0].Message,
+		"消息为固定文案，不含任何客户端可控键名")
+	fields := warns[0].ContextMap()
+	assert.Equal(t, map[string]any{"dropped_keys": int64(4)}, fields,
+		"字段集只有计数，不写键名")
+}
+
+// TestParseQuery_UnknownKeysNeverLeakValues 守住 GC46 第一道防线：客户端可把
+// 邮箱 / JWT 形态的串放进键名，落盘日志不得出现其原值。
+func TestParseQuery_UnknownKeysNeverLeakValues(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	c := queryCtx(t, "service=order-svc&alice%40corp.com=1&eyJhbGciOiJIUzI1NiJ9.payload.sig=1")
+	q, appErr := ParseQuery(c)
+	require.Nil(t, appErr)
+	assert.Equal(t, "order-svc", q.Service)
+	warns := obs.FilterLevelExact(zapcore.WarnLevel).All()
+	require.Len(t, warns, 1)
+	assert.Equal(t, int64(2), warns[0].ContextMap()["dropped_keys"])
+	for _, entry := range obs.All() {
+		for _, f := range entry.Context {
+			assert.NotContains(t, f.String, "alice@corp.com")
+			assert.NotContains(t, f.String, "eyJhbGciOiJIUzI1NiJ9")
+		}
+		assert.NotContains(t, entry.Message, "alice@corp.com")
+		assert.NotContains(t, entry.Message, "eyJhbGciOiJIUzI1NiJ9")
+	}
+	assert.Empty(t, q.Action, "白名单外的键不进入查询条件")
 }
 
 func TestParseQuery_TimeBounds(t *testing.T) {
@@ -123,4 +150,16 @@ func TestParseQuery_Paging(t *testing.T) {
 			assert.Equal(t, tt.wantPageSize, q.PageSize)
 		})
 	}
+}
+
+// TestParseQuery_BoundMessages 锁定跨度与分页窗口两条边界的拒绝文案。
+func TestParseQuery_BoundMessages(t *testing.T) {
+	testutil.ObserverLogger(t)
+	_, appErr := ParseQuery(queryCtx(t, "time_from=2026-01-01T00:00:00Z&time_to=2026-05-01T00:00:00Z"))
+	require.NotNil(t, appErr)
+	assert.Equal(t, "time span must not exceed 90 days", appErr.Message)
+
+	_, appErr = ParseQuery(queryCtx(t, "page=101&page_size=100"))
+	require.NotNil(t, appErr)
+	assert.Equal(t, "from + size must not exceed 10000", appErr.Message)
 }

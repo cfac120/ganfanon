@@ -67,95 +67,101 @@ func TestAuditQueryAndRole(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "<!DOCTYPE html>")
 }
 
-// TestCORSCSPAndDocs 必测⑮：预检顺序、429/204 带 CORS、HTML 无 CORS、全 HTML 表示带安全头、docs 开关。
-func TestCORSCSPAndDocs(t *testing.T) {
-	const origin = "https://app.example.com"
+const corsTestOrigin = "https://app.example.com"
+
+func newCORSGateway(t *testing.T) *gateway {
+	t.Helper()
 	opt := defaultOptions()
-	opt.cors = []string{origin}
+	opt.cors = []string{corsTestOrigin}
 	opt.ipRPS, opt.ipBurst = 1, 1
+	return newTestGateway(t, opt)
+}
+
+func TestCORS_PreflightAfterIPBeforeAuth(t *testing.T) {
+	g := newCORSGateway(t)
+	req := request(http.MethodOptions, "/api/v1/orders")
+	req.Header.Set("Origin", corsTestOrigin)
+	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	req.RemoteAddr = "198.51.100.10:1"
+	w := g.do(t, req)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	assert.Empty(t, w.Body.String())
+	assert.Equal(t, corsTestOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestCORS_RateLimit429CarriesOrigin(t *testing.T) {
+	g := newCORSGateway(t)
+	for i := range 3 {
+		req := request(http.MethodGet, "/api/v1/products")
+		req.Header.Set("Origin", corsTestOrigin)
+		req.RemoteAddr = "198.51.100.11:1"
+		w := g.do(t, req)
+		if i > 0 {
+			require.Equal(t, http.StatusTooManyRequests, w.Code)
+			assert.Equal(t, corsTestOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+		}
+	}
+}
+
+func TestCORS_HTMLResponseHasNoCORSButSecurityHeaders(t *testing.T) {
+	g := newCORSGateway(t)
+	req := request(http.MethodGet, "/api/v1/products")
+	req.Header.Set("Origin", corsTestOrigin)
+	req.Header.Set("Accept", "text/html")
+	req.RemoteAddr = "198.51.100.12:1"
+	w := g.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+	assertSecurityHeaders(t, w)
+}
+
+func TestSecurityHeaders_LoginPlaceholder(t *testing.T) {
+	g := newCORSGateway(t)
+	req := request(http.MethodGet, "/api/v1/orders")
+	req.Header.Set("Accept", "text/html")
+	req.RemoteAddr = "198.51.100.13:1"
+	w := g.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `data-testid="login-required"`)
+	assertSecurityHeaders(t, w)
+}
+
+func TestAPIDocs_Disabled(t *testing.T) {
+	g := newCORSGateway(t)
+	for i, p := range []string{"/api/docs", "/api/docs/openapi.json"} {
+		req := request(http.MethodGet, p)
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:1", 14+i)
+		assert.Equal(t, http.StatusNotFound, g.do(t, req).Code, p)
+	}
+}
+
+func TestAPIDocs_Enabled(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "openapi.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"openapi":"3.1.0","paths":{"/api/v1/products":{"get":{"responses":{"200":{"description":"ok"}}}}}}`), 0o600))
+	opt := defaultOptions()
+	opt.docsEnabled, opt.openapiPath = true, path
 	g := newTestGateway(t, opt)
 
-	t.Run("预检在 IP 后 auth 前终结 204", func(t *testing.T) {
-		req := request(http.MethodOptions, "/api/v1/orders")
-		req.Header.Set("Origin", origin)
-		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-		req.RemoteAddr = "198.51.100.10:1"
-		w := g.do(t, req)
-		require.Equal(t, http.StatusNoContent, w.Code)
-		assert.Empty(t, w.Body.String())
-		assert.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
-	})
-
-	t.Run("IP 限流 429 带 CORS", func(t *testing.T) {
-		for i := range 3 {
-			req := request(http.MethodGet, "/api/v1/products")
-			req.Header.Set("Origin", origin)
-			req.RemoteAddr = "198.51.100.11:1"
-			w := g.do(t, req)
-			if i > 0 {
-				require.Equal(t, http.StatusTooManyRequests, w.Code)
-				assert.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
-			}
-		}
-	})
-
-	t.Run("HTML 响应无 CORS 但带完整安全头", func(t *testing.T) {
-		req := request(http.MethodGet, "/api/v1/products")
-		req.Header.Set("Origin", origin)
-		req.Header.Set("Accept", "text/html")
-		req.RemoteAddr = "198.51.100.12:1"
-		w := g.do(t, req)
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
-		assertSecurityHeaders(t, w)
-	})
-
-	t.Run("登录占位与错误页同样带安全头", func(t *testing.T) {
-		req := request(http.MethodGet, "/api/v1/orders")
-		req.Header.Set("Accept", "text/html")
-		req.RemoteAddr = "198.51.100.13:1"
-		w := g.do(t, req)
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.Contains(t, w.Body.String(), `data-testid="login-required"`)
-		assertSecurityHeaders(t, w)
-	})
-
-	t.Run("docs 关闭时两路径 404", func(t *testing.T) {
-		for i, p := range []string{"/api/docs", "/api/docs/openapi.json"} {
-			req := request(http.MethodGet, p)
-			req.RemoteAddr = fmt.Sprintf("198.51.100.%d:1", 14+i) // IP burst=1，逐路径换源
-			assert.Equal(t, http.StatusNotFound, g.do(t, req).Code, p)
-		}
-	})
-
-	t.Run("docs 开启时读本地 OpenAPI 与三个 Swagger 资产且无 CDN", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "openapi.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"openapi":"3.1.0","paths":{"/api/v1/products":{"get":{"responses":{"200":{"description":"ok"}}}}}}`), 0o600))
-		o2 := defaultOptions()
-		o2.docsEnabled, o2.openapiPath = true, path
-		g2 := newTestGateway(t, o2)
-
-		req := request(http.MethodGet, "/api/docs")
-		req.RemoteAddr = "198.51.100.15:1"
-		w := g2.do(t, req)
-		require.Equal(t, http.StatusOK, w.Code)
-		assertSecurityHeaders(t, w)
-		for _, forbidden := range []string{"petstore", "https://", "http://", "cdn."} {
-			assert.NotContains(t, w.Body.String(), forbidden)
-		}
-		for _, asset := range []string{"swagger-ui.css", "swagger-ui-bundle.js", "swagger-ui-standalone-preset.js"} {
-			assert.Contains(t, w.Body.String(), "/static/vendor/"+asset)
-			r := request(http.MethodGet, "/static/vendor/"+asset)
-			r.RemoteAddr = "198.51.100.16:1"
-			require.Equal(t, http.StatusOK, g2.do(t, r).Code, asset)
-		}
-		r := request(http.MethodGet, "/api/docs/openapi.json")
-		r.RemoteAddr = "198.51.100.17:1"
-		w = g2.do(t, r)
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.Equal(t, "3.1.0", jsonBody(t, w.Body.Bytes())["openapi"])
-	})
+	req := request(http.MethodGet, "/api/docs")
+	req.RemoteAddr = "198.51.100.15:1"
+	w := g.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assertSecurityHeaders(t, w)
+	for _, forbidden := range []string{"petstore", "https://", "http://", "cdn."} {
+		assert.NotContains(t, w.Body.String(), forbidden)
+	}
+	for _, asset := range []string{"swagger-ui.css", "swagger-ui-bundle.js", "swagger-ui-standalone-preset.js"} {
+		assert.Contains(t, w.Body.String(), "/static/vendor/"+asset)
+		r := request(http.MethodGet, "/static/vendor/"+asset)
+		r.RemoteAddr = "198.51.100.16:1"
+		require.Equal(t, http.StatusOK, g.do(t, r).Code, asset)
+	}
+	r := request(http.MethodGet, "/api/docs/openapi.json")
+	r.RemoteAddr = "198.51.100.17:1"
+	w = g.do(t, r)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "3.1.0", jsonBody(t, w.Body.Bytes())["openapi"])
 }
 
 func assertSecurityHeaders(t *testing.T, w interface{ Header() http.Header }) {
@@ -174,7 +180,6 @@ func assertSecurityHeaders(t *testing.T, w interface{ Header() http.Header }) {
 	assert.Equal(t, "strict-origin-when-cross-origin", h.Get("Referrer-Policy"))
 	assert.Empty(t, h.Get("Strict-Transport-Security"))
 }
-
 
 // TestProtectedRoute_NoIdentityIs401 守住 GW9 / DoD 8：受保护路由无 token 无 cookie 时，
 // JSON 与 HTMX 均得 401 标准信封（不是角色 403），且恰一条 auth_failed。

@@ -123,6 +123,10 @@ func isDisallowedURL(value string) bool {
 	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "data:") {
 		return true
 	}
+	// 拒绝协议相对 URL（//evil.example）：它不是站内相对路径，会指向任意外部域名（GW9a④）。
+	if strings.HasPrefix(v, "//") {
+		return true
+	}
 	// 站内相对路径 / 锚点 / 查询串：无 scheme，放行。
 	if strings.HasPrefix(v, "/") || strings.HasPrefix(v, "#") || strings.HasPrefix(v, "?") || !strings.Contains(v, ":") {
 		return false

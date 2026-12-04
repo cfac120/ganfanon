@@ -15,9 +15,9 @@ import (
 
 func TestSafeRichHTML_StripsAttackVectors(t *testing.T) {
 	tests := []struct {
-		name       string
-		in         string
-		wantAbsent []string
+		name        string
+		in          string
+		wantAbsent  []string
 		wantPresent []string
 	}{
 		{name: "script 标签", in: `<p>ok</p><script>alert(1)</script>`,
@@ -27,25 +27,31 @@ func TestSafeRichHTML_StripsAttackVectors(t *testing.T) {
 		{name: "javascript 伪协议", in: `<a href="javascript:alert(1)">x</a>`,
 			wantAbsent: []string{"javascript:", "alert(1)"}, wantPresent: []string{"x"}},
 		{name: "vbscript 伪协议", in: `<a href="vbscript:msgbox(1)">x</a>`,
-			wantAbsent: []string{"vbscript:", "msgbox"}},
-		{name: "data URI 图片", in: `<img src="data:image/png;base64,AAAA" alt="a">`,
-			wantAbsent: []string{"data:", "base64"}},
+			wantAbsent: []string{"vbscript:", "msgbox"}, wantPresent: []string{"x"}},
+		{name: "data URI 图片", in: `<img src="data:image/png;base64,AAAA" alt="a">keep`,
+			wantAbsent: []string{"data:", "base64"}, wantPresent: []string{"keep"}},
 		{name: "data URI 链接", in: `<a href="data:text/html,<script>">x</a>`,
-			wantAbsent: []string{"data:"}},
+			wantAbsent: []string{"data:"}, wantPresent: []string{"x"}},
 		{name: "http 明文外链", in: `<a href="http://insecure.example/x">x</a>`,
-			wantAbsent: []string{"http://insecure.example"}},
+			wantAbsent: []string{"http://insecure.example"}, wantPresent: []string{"x"}},
 		{name: "mailto 外链", in: `<a href="mailto:a@b.c">x</a>`,
-			wantAbsent: []string{"mailto:"}},
+			wantAbsent: []string{"mailto:"}, wantPresent: []string{"x"}},
 		{name: "大小写与空白变体伪协议", in: `<a href="JaVaScRiPt:alert(1)">x</a>`,
-			wantAbsent: []string{"alert(1)"}},
+			wantAbsent: []string{"alert(1)"}, wantPresent: []string{"x"}},
 		{name: "iframe", in: `<iframe src="https://evil.example"></iframe><p>keep</p>`,
 			wantAbsent: []string{"<iframe", "evil.example"}, wantPresent: []string{"<p>keep</p>"}},
+		{name: "object 与 embed", in: `<object data="https://evil.example/a.swf"></object><embed src="https://evil.example/b.swf"><p>safe</p>`,
+			wantAbsent: []string{"<object", "<embed", "evil.example"}, wantPresent: []string{"<p>safe</p>"}},
+		{name: "form 与 input", in: `<form action="https://evil.example"><input name="x" value="1"></form><p>kept</p>`,
+			wantAbsent: []string{"<form", "<input", "evil.example"}, wantPresent: []string{"<p>kept</p>"}},
+		{name: "协议相对 URL 拒绝", in: `<a href="//evil.example/phish">link</a><img src="//evil.example/a.png" alt="a">`,
+			wantAbsent: []string{"//evil.example", "evil.example"}, wantPresent: []string{"link"}},
 		{name: "style 标签与属性", in: `<style>body{}</style><p style="color:red">x</p>`,
-			wantAbsent: []string{"<style", "style=", "color:red"}},
+			wantAbsent: []string{"<style", "style=", "color:red"}, wantPresent: []string{"x"}},
 		{name: "class id name 属性", in: `<p class="c" id="i" name="n" data-x="1">x</p>`,
-			wantAbsent: []string{"class=", "id=", "name=", "data-x"}},
+			wantAbsent: []string{"class=", "id=", "name=", "data-x"}, wantPresent: []string{"x"}},
 		{name: "img 只留白名单属性", in: `<img src="https://ok.example/a.png" alt="a" width="10" height="20" title="t" class="c" onerror="evil()">`,
-			wantAbsent: []string{"onerror", "title=", "class=", "evil()"},
+			wantAbsent:  []string{"onerror", "title=", "class=", "evil()"},
 			wantPresent: []string{`src="https://ok.example/a.png"`, `alt="a"`, `width="10"`, `height="20"`}},
 		{name: "https 外链保留并强加 rel", in: `<a href="https://ok.example/p">x</a>`,
 			wantPresent: []string{`href="https://ok.example/p"`, `rel="noopener noreferrer nofollow"`}},

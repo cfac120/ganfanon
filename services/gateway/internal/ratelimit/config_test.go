@@ -42,7 +42,6 @@ func TestDefaultIPQuota(t *testing.T) {
 	burst, err := BurstForRPS(DefaultIPRPS)
 	require.NoError(t, err)
 	assert.Equal(t, 20, burst, "GW3d：burst = rps × 2")
-	assert.Equal(t, DefaultIPBurst, burst)
 }
 
 func TestOptions_Validate(t *testing.T) {

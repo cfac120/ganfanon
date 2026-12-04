@@ -11,9 +11,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// metricsPath 是 GW17 的公网拒绝判据路径：经受信代理（Ingress Controller）转入
+// MetricsPath 是 GW17 的公网拒绝判据路径：经受信代理（Ingress Controller）转入
 // 一律 404，仅 Prometheus / kubelet 直连可达。空 CIDR 列表的本地拓扑不做拒绝。
-const metricsPath = "/metrics"
+const MetricsPath = "/metrics"
 
 // NormalizeClientIP 是 GW2①② 的入口归一，必须在限流与鉴权之前执行：
 //
@@ -29,20 +29,15 @@ func (p *Proxy) NormalizeClientIP() gin.HandlerFunc {
 		peer, peerOK := parsePeerAddr(c.Request.RemoteAddr)
 		trusted := peerOK && p.isTrustedPeer(peer)
 
-		if trusted && c.Request.URL.Path == metricsPath {
-			abortWithEnvelope(c, apperr.ErrNotFound)
+		if trusted && c.Request.URL.Path == MetricsPath {
+			AbortWithEnvelope(c, apperr.ErrNotFound)
 			return
 		}
 
 		clientIP := peer
 		if trusted {
-			if forwarded, ok := singleForwardedIP(c.Request.Header.Get("X-Forwarded-For")); ok {
+			if forwarded, ok := trustedForwardedIP(c, peer); ok {
 				clientIP = forwarded
-			} else {
-				// 受信对端却给不出唯一合法 IP：丢弃客户端头，回退 TCP 对端并告警。
-				logger.LFromContext(c.Request.Context()).Warn(
-					"trusted proxy sent missing/multi-segment/invalid X-Forwarded-For, falling back to RemoteAddr",
-					zap.String("peer", peer.String()))
 			}
 		}
 
@@ -55,6 +50,20 @@ func (p *Proxy) NormalizeClientIP() gin.HandlerFunc {
 		c.Request.Header.Set("X-Forwarded-For", clientIP.String())
 		c.Next()
 	}
+}
+
+// trustedForwardedIP 读取受信代理转入的 X-Forwarded-For：恰有一条头、一段合法 IP 时返回它；
+// 缺失 / 多条头（等价多段 XFF）/ 多段 / 非法时返回 false 并 WARN，调用方丢弃该头、回退 TCP 对端。
+func trustedForwardedIP(c *gin.Context, peer netip.Addr) (netip.Addr, bool) {
+	if xffVals := c.Request.Header.Values("X-Forwarded-For"); len(xffVals) == 1 {
+		if forwarded, ok := singleForwardedIP(xffVals[0]); ok {
+			return forwarded, true
+		}
+	}
+	logger.LFromContext(c.Request.Context()).Warn(
+		"trusted proxy sent missing/multi-segment/invalid X-Forwarded-For, falling back to RemoteAddr",
+		zap.String("peer", peer.String()))
+	return netip.Addr{}, false
 }
 
 // isTrustedPeer 判定 TCP 直接对端是否落在受信代理网段内。

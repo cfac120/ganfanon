@@ -12,7 +12,7 @@
 // CORSHeaders 必须在 ipOnly 外层，使 IP 限流的 429 也带 CORS 头（GW15）；
 // 鉴权失败（401/403）的请求已先经 IP 限流，无效 token 洪水不能绕过限流去刷
 // auth_failed 审计（GW3 ⑤ / GW16①）。NormalizeIP / CORSHeaders / SecurityHeaders
-// 由 internal/proxy 产出、cmd 实际挂载。
+// 由 internal/proxy 产出、internal/router 实际挂载。
 package ratelimit
 
 import (
@@ -24,10 +24,8 @@ import (
 
 // GW3a / GW3d 的 IP 维度部署默认值。**角色维度没有代码默认**（GW3b）：
 // 某角色的 env 未注入即该角色不限流，6 档由部署显式注入。
-const (
-	DefaultIPRPS   = 10
-	DefaultIPBurst = DefaultIPRPS * 2
-)
+// DefaultIPRPS 是 RATELIMIT_IP_RPS 未注入时的代码默认值；burst 一律经 BurstForRPS 由 rps 派生。
+const DefaultIPRPS = 10
 
 // Options 是 cmd 解析 env 后传入的已解析配置。本包不读环境变量（ST8）。
 type Options struct {

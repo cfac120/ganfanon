@@ -92,15 +92,18 @@ func (a *Aggregator) fetchTotal(ctx context.Context, bearer, service, path strin
 		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDashboardBodyBytes+1))
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return 0, fmt.Errorf("%w: %w", apperr.ErrStatusGatewayTimeout, err)
+		}
 		return 0, fmt.Errorf("dashboard: read %s body: %w", service, err)
 	}
+	if int64(len(body)) > maxDashboardBodyBytes {
+		return 0, fmt.Errorf("dashboard: %s response body exceeds limit", service)
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		var env struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		}
+		var env apperr.ErrorResponse
 		if json.Unmarshal(body, &env) == nil && env.Code != 0 {
 			return 0, &upstreamCardError{code: env.Code, message: env.Message}
 		}
@@ -118,11 +121,10 @@ func (a *Aggregator) fetchTotal(ctx context.Context, bearer, service, path strin
 // cardErrorFrom 把出站错误归一为卡片 _error：业务 envelope 原样保留 code/message，
 // 连接类与预算到期沿用 RESTClient 已映射的 50200 / 50400。
 func cardErrorFrom(err error) *CardError {
-	var biz *upstreamCardError
-	if errors.As(err, &biz) {
+	if biz, ok := errors.AsType[*upstreamCardError](err); ok && biz != nil {
 		return &CardError{Code: biz.code, Message: biz.message}
 	}
-	if ae, ok := errors.AsType[apperr.AppError](err); ok {
+	if ae, ok := apperr.As(err); ok {
 		return &CardError{Code: ae.Code, Message: ae.Message}
 	}
 	return &CardError{Code: apperr.ErrInternal.Code, Message: apperr.ErrInternal.Message}

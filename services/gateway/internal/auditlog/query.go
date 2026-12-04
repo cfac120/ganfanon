@@ -1,6 +1,7 @@
 package auditlog
 
 import (
+	"fmt"
 	"net/url"
 	"slices"
 	"time"
@@ -40,14 +41,20 @@ type queryForm struct {
 }
 
 // ParseQuery 解析白名单参数。非法时间、逆序、跨度 >90d、分页越界与 from+size>10000
-// 统一 400 ErrInvalidParam；白名单外的键丢弃并逐键 WARN。
+// 统一 400 ErrInvalidParam；白名单外的键丢弃并聚合一条 WARN。
+// 键名完全由客户端控制，逐键写日志会把邮箱 / JWT / 凭据形态的原值带进
+// logs-app-*（GC46 第一道防线），且单请求可放大出等量 WARN；故只记计数。
 func ParseQuery(c *gin.Context) (Query, *apperr.AppError) {
 	values := c.Request.URL.Query()
+	droppedKeys := 0
 	for key := range values {
 		if !slices.Contains(queryWhitelist, key) {
-			logger.LFromContext(c.Request.Context()).Warn("auditlog: dropping non-whitelisted query key",
-				zap.String("key", key))
+			droppedKeys++
 		}
+	}
+	if droppedKeys > 0 {
+		logger.LFromContext(c.Request.Context()).Warn("auditlog: dropping non-whitelisted query keys",
+			zap.Int("dropped_keys", droppedKeys))
 	}
 
 	var f queryForm
@@ -74,7 +81,7 @@ func ParseQuery(c *gin.Context) (Query, *apperr.AppError) {
 			return Query{}, apperr.ErrInvalidParam.WithMessage("time_from must not be after time_to")
 		}
 		if to.Sub(*from) > maxSpan {
-			return Query{}, apperr.ErrInvalidParam.WithMessage("time span must not exceed 90 days")
+			return Query{}, apperr.ErrInvalidParam.WithMessage(fmt.Sprintf("time span must not exceed %d days", maxSpan/(24*time.Hour)))
 		}
 	}
 
@@ -83,7 +90,7 @@ func ParseQuery(c *gin.Context) (Query, *apperr.AppError) {
 		return Query{}, apperr.ErrInvalidParam.WithMessage(err.Error())
 	}
 	if offset+limit > maxResultWindow {
-		return Query{}, apperr.ErrInvalidParam.WithMessage("from + size must not exceed 10000")
+		return Query{}, apperr.ErrInvalidParam.WithMessage(fmt.Sprintf("from + size must not exceed %d", maxResultWindow))
 	}
 	page := f.Page
 	if page == 0 {

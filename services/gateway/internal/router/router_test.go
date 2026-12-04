@@ -1,4 +1,4 @@
-package main
+package router
 
 import (
 	"context"
@@ -8,22 +8,25 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/jwtx"
+	"github.com/cfac120/ganfanon/pkg/middleware"
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/gateway/internal/auditlog"
 	"github.com/cfac120/ganfanon/services/gateway/internal/auth"
 	"github.com/cfac120/ganfanon/services/gateway/internal/dashboard"
 	"github.com/cfac120/ganfanon/services/gateway/internal/proxy"
 	"github.com/cfac120/ganfanon/services/gateway/internal/ratelimit"
+	"github.com/cfac120/ganfanon/services/gateway/internal/webrender"
 	"github.com/cfac120/ganfanon/web"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 const testSecret = "0123456789abcdef0123456789abcdef"
@@ -32,29 +35,28 @@ type nopRevocation struct{}
 
 func (nopRevocation) RevokedAt(context.Context, string) (time.Time, error) { return time.Time{}, nil }
 
-// cmdFixture 用真实组件装配业务路由，上游指向 httptest 替身。
-type cmdFixture struct {
-	router   *gin.Engine
-	upstream *httptest.Server
-	deps     routeDeps
+// routerFixture 用真实组件装配业务路由，上游指向 httptest 替身。
+type routerFixture struct {
+	router *gin.Engine
+	deps   Deps
 
 	mu   sync.Mutex
 	hits []string // 上游实际收到的 "METHOD path"
 }
 
 // upstreamHits 返回上游至今收到的请求快照。
-func (f *cmdFixture) upstreamHits() []string {
+func (f *routerFixture) upstreamHits() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.hits...)
 }
 
-func newCmdFixture(t *testing.T, ipRPS, ipBurst int, roleRPS map[string]int) *cmdFixture {
+func newRouterFixture(t *testing.T, ipRPS, ipBurst int, roleRPS map[string]int, corsOrigins ...string) *routerFixture {
 	t.Helper()
 	testutil.ObserverLogger(t)
 	gin.SetMode(gin.TestMode)
 
-	f := &cmdFixture{}
+	f := &routerFixture{}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 上游必须先读完请求体再响应，否则响应会早于 body 计数上限到达。
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -62,6 +64,12 @@ func newCmdFixture(t *testing.T, ipRPS, ipBurst int, roleRPS map[string]int) *cm
 		f.hits = append(f.hits, r.Method+" "+r.URL.Path)
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/products/slow" {
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
 		if r.URL.Path == "/api/v1/users/me" {
 			_, _ = io.WriteString(w, `{"user_id":"u1","name":"张三","role":"customer","region_id":1,"must_change_password":false}`)
 			return
@@ -80,7 +88,7 @@ func newCmdFixture(t *testing.T, ipRPS, ipBurst int, roleRPS map[string]int) *cm
 	t.Cleanup(up.Close)
 
 	targets := map[string]string{}
-	for _, svc := range restServices {
+	for _, svc := range proxy.RESTServices {
 		targets[svc] = up.URL
 	}
 	rest, err := proxy.NewRESTClient(targets)
@@ -108,26 +116,27 @@ func newCmdFixture(t *testing.T, ipRPS, ipBurst int, roleRPS map[string]int) *cm
 	require.NoError(t, err)
 	p, err := proxy.NewProxy(proxy.ProxyConfig{
 		Targets: targets, UpstreamTimeout: 2 * time.Second, Session: session, S3Origin: "https://s3.example.com",
+		CORSOrigins: corsOrigins,
 	})
 	require.NoError(t, err)
 
-	d := routeDeps{
+	d := Deps{
 		Proxy: p, Session: session, Bearer: auth.NewBearerDeps(testSecret, "", store),
 		IPOnly: ipOnly, RoleOnly: roleOnly, Aggregator: agg,
 		Audit: auditlog.NewHandler(auditlog.NewService(es), 2*time.Second),
 		REST:  rest, Templates: web.FS, Timeout: 2 * time.Second,
 	}
-	f.router, f.upstream, f.deps = buildBusinessRouter(d, nil), up, d
+	f.router, f.deps = BuildBusinessRouter(d, nil), d
 	return f
 }
 
-func (f *cmdFixture) do(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
+func (f *routerFixture) do(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	if req.RemoteAddr == "" {
 		req.RemoteAddr = "203.0.113.9:1"
 	}
 	w := httptest.NewRecorder()
-	proxy.BodyLimit(f.router).ServeHTTP(w, req)
+	f.router.ServeHTTP(w, req)
 	return w
 }
 
@@ -138,28 +147,25 @@ func tok(t *testing.T, role string) string {
 	return s
 }
 
-// TestAdminRouter_ReadyGateWiring 断言 admin 实际 handler 经 ReadyGate 包装且 ReadyHandler 空调用。
-func TestAdminRouter_ReadyGateWiring(t *testing.T) {
-	testutil.ObserverLogger(t)
-	var down atomic.Bool
-	h := proxy.ReadyGate(&down, proxy.NewAdminRouter())
-	get := func(p string) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
-		return w
-	}
-	require.Equal(t, http.StatusOK, get("/ready").Code)
-	require.Equal(t, http.StatusOK, get("/health").Code)
-	down.Store(true)
-	w := get("/ready")
-	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.Empty(t, w.Body.String())
-	require.Equal(t, http.StatusOK, get("/health").Code)
+func TestPublicSSRNavigationUsesSessionCookie(t *testing.T) {
+	f := newRouterFixture(t, 1000, 2000, nil)
+	cookie, err := f.deps.Session.Issue(t.Context(), tok(t, jwtx.RoleCustomer))
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/products", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("Accept", "text/html")
+	w := f.do(t, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `data-testid="header-user"`)
+	assert.Contains(t, w.Body.String(), "张三")
+	assert.Contains(t, f.upstreamHits(), "GET /api/v1/users/me")
 }
 
 // TestBusinessChain_OrderAndExemptions 断言链顺序、豁免面与探针隔离。
 func TestBusinessChain_OrderAndExemptions(t *testing.T) {
-	f := newCmdFixture(t, 1, 1, map[string]int{jwtx.RoleCustomer: 1000})
+	f := newRouterFixture(t, 1, 1, map[string]int{jwtx.RoleCustomer: 1000})
 
 	// 静态与 metrics 高频不进桶。
 	for range 20 {
@@ -183,22 +189,45 @@ func TestBusinessChain_OrderAndExemptions(t *testing.T) {
 	assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
 }
 
+func TestBusinessChain_DocsUseIPLimit(t *testing.T) {
+	f := newRouterFixture(t, 1, 1, nil)
+	f.deps.DocsEnabled = true
+	f.deps.DocsHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	f.router = BuildBusinessRouter(f.deps, nil)
+
+	for i, path := range []string{"/api/docs", "/api/docs/openapi.json"} {
+		for attempt := 0; attempt < 2; attempt++ {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.RemoteAddr = "198.51.100." + string(rune('1'+i)) + ":1"
+			w := f.do(t, req)
+			if attempt == 0 {
+				require.Equal(t, http.StatusOK, w.Code, path)
+				continue
+			}
+			require.Equal(t, http.StatusTooManyRequests, w.Code, path)
+			assert.Equal(t, "1", w.Header().Get("Retry-After"))
+			assert.Contains(t, w.Body.String(), `"code":42900`)
+		}
+	}
+}
+
 // TestBusinessChain_PreflightBeforeAuth 预检在 IP 限流后、鉴权前本地终结 204。
 func TestBusinessChain_PreflightBeforeAuth(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/orders", nil)
 	req.Header.Set("Origin", "https://app.example.com")
-	// CORS 未配置 → 不终结、不下发；配置后才 204。此处验证未配置时不产生 CORS 头。
+	// 空配置仍终结预检，但不下发 CORS 头。
 	w := f.do(t, req)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	assert.Empty(t, w.Body.String())
 	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
 }
 
 // TestBusinessChain_UnreadHasNoRoleLimiter 轮询组不挂 roleOnly。
 func TestBusinessChain_UnreadHasNoRoleLimiter(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, map[string]int{jwtx.RoleCustomer: 1})
-	// 重建以应用 burst=1 的角色配额。
-	f2 := newCmdFixtureWithRoleBurst(t, 1000, 2000, map[string]int{jwtx.RoleCustomer: 1}, map[string]int{jwtx.RoleCustomer: 1})
-	_ = f
+	f2 := newRouterFixtureWithRoleBurst(t, 1000, 2000, map[string]int{jwtx.RoleCustomer: 1}, map[string]int{jwtx.RoleCustomer: 1})
 	tk := tok(t, jwtx.RoleCustomer)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/orders", nil)
 	req.Header.Set("Authorization", "Bearer "+tk)
@@ -207,7 +236,7 @@ func TestBusinessChain_UnreadHasNoRoleLimiter(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tk)
 	require.Equal(t, http.StatusTooManyRequests, f2.do(t, req).Code)
 
-	for _, p := range pollingPaths {
+	for _, p := range ratelimit.PollingPaths {
 		for range 4 {
 			req = httptest.NewRequest(http.MethodGet, p, nil)
 			req.Header.Set("Authorization", "Bearer "+tk)
@@ -216,21 +245,21 @@ func TestBusinessChain_UnreadHasNoRoleLimiter(t *testing.T) {
 	}
 }
 
-func newCmdFixtureWithRoleBurst(t *testing.T, ipRPS, ipBurst int, roleRPS, roleBurst map[string]int) *cmdFixture {
+func newRouterFixtureWithRoleBurst(t *testing.T, ipRPS, ipBurst int, roleRPS, roleBurst map[string]int) *routerFixture {
 	t.Helper()
-	f := newCmdFixture(t, ipRPS, ipBurst, roleRPS)
+	f := newRouterFixture(t, ipRPS, ipBurst, roleRPS)
 	ipOnly, roleOnly, err := ratelimit.NewPair(t.Context(), ratelimit.Options{
 		IPRPS: ipRPS, IPBurst: ipBurst, RoleRPS: roleRPS, RoleBurst: roleBurst,
 	})
 	require.NoError(t, err)
 	f.deps.IPOnly, f.deps.RoleOnly = ipOnly, roleOnly
-	f.router = buildBusinessRouter(f.deps, nil)
+	f.router = BuildBusinessRouter(f.deps, nil)
 	return f
 }
 
 // TestFullNavigationRoleErrors 只转换本层 M5 403；HTMX 与下游 403 原样。
 func TestFullNavigationRoleErrors(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 	tk := tok(t, jwtx.RoleCustomer)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/employees", nil)
@@ -238,6 +267,7 @@ func TestFullNavigationRoleErrors(t *testing.T) {
 	req.Header.Set("Accept", "text/html")
 	w := f.do(t, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
+	assert.Contains(t, w.Header().Get("Content-Type"), "text/html", "403 错误页 Content-Type 必须为 text/html")
 	assert.Contains(t, w.Body.String(), `data-testid="error-page"`)
 	assert.Contains(t, w.Body.String(), "40300")
 	assert.NotEmpty(t, w.Header().Get("Content-Security-Policy"))
@@ -254,7 +284,7 @@ func TestFullNavigationRoleErrors(t *testing.T) {
 // TestCashierPage_JSONIsOR19PassThrough 收银台页 JSON 协商直接返回 OR19 取数字段集（不包 HTML），
 // 取数落点为 order-svc GET /api/v1/payments/{payment_no}；HTML 协商仍走 SSR；门禁仍为 C。
 func TestCashierPage_JSONIsOR19PassThrough(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 	tk := tok(t, jwtx.RoleCustomer)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/cashier/PAY1", nil)
@@ -291,7 +321,7 @@ func TestCashierPage_JSONIsOR19PassThrough(t *testing.T) {
 // TestShellPages_NonHTMLIs404 外壳页没有 JSON 表示：未命中 HTML 协商（含无 Accept 的裸 GET）
 // 一律 404 envelope 且零取数；受保护的 /supplier 先经 GW9（匿名 401）与角色门禁（非 SUP 403）。
 func TestShellPages_NonHTMLIs404(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 
 	for _, path := range []string{"/", "/login", "/register", "/cart"} {
 		for _, accept := range []string{"application/json", ""} {
@@ -346,7 +376,7 @@ func TestShellPages_NonHTMLIs404(t *testing.T) {
 // 业务路径反代 JSON、gateway 自有外壳页 404 envelope，均不再是 500；
 // 已登记组合照常渲染，匿名受保护页仍是登录引导占位（零取数）。
 func TestUnregisteredPortalPage_FallsBackToContract(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 	tk := tok(t, jwtx.RoleAdmin) // admin 端未登记 /api/v1/products 与 /
 
 	for _, tc := range []struct{ name, hx, accept string }{
@@ -393,10 +423,10 @@ func TestUnregisteredPortalPage_FallsBackToContract(t *testing.T) {
 	assert.Len(t, f.upstreamHits(), before, "占位零取数")
 }
 
-// TestBodyLimit_CmdWrapping 已知长度与 chunked 两种 >1MB 均 413 空 body、零审计。
-func TestBodyLimit_CmdWrapping(t *testing.T) {
+// TestBodyLimit_ChainWrapping 已知长度与 chunked 两种 >1MB 均 413 空 body、零审计。
+func TestBodyLimit_ChainWrapping(t *testing.T) {
 	obs := testutil.ObserverLogger(t)
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 	big := strings.Repeat("a", (1<<20)+1)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/orders", nil)
@@ -422,9 +452,74 @@ func TestBodyLimit_CmdWrapping(t *testing.T) {
 	assert.Empty(t, obs.FilterMessage("audit_failure").All())
 }
 
-// TestRouteRegistration_Complete 路由表与 §九 一致（契约测试在 proxy 包，此处断言 cmd 未漏注册豁免面）。
+func TestBodyLimit_CORSAndHTTPMetrics(t *testing.T) {
+	const origin = "https://app.example.com"
+	f := newRouterFixture(t, 1000, 2000, nil, origin)
+	middleware.HTTPRequestDurationSeconds.Reset()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orders", nil)
+	req.Header.Set("Origin", origin)
+	req.ContentLength = (1 << 20) + 1
+	w := f.do(t, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	assert.Empty(t, w.Body.String())
+	assert.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	found := false
+	for _, mf := range families {
+		if mf.GetName() != "http_request_duration_seconds" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labels := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				labels[lp.GetName()] = lp.GetValue()
+			}
+			if labels["method"] == http.MethodPost && labels["path"] == "/api/v1/orders" && labels["status"] == "413" {
+				found = true
+			}
+		}
+	}
+	assert.True(t, found, "413 必须产生规范路由模板的 HTTP 指标")
+}
+
+func TestSSRBodyReadTimeoutUses50400(t *testing.T) {
+	f := newRouterFixture(t, 1000, 2000, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/products/slow", nil)
+	req.Header.Set("Accept", "text/html")
+	w := f.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), "50400")
+	assert.NotContains(t, w.Body.String(), "50000")
+}
+
+func TestAdminViewToDTOIncludesStatsFields(t *testing.T) {
+	view := dashboard.AdminView{
+		Cards:    dashboard.CardSet{Order: []byte(`{"total_orders":"12","by_region":[{"region_id":1}]}`)},
+		Degraded: map[string]bool{"payment": true},
+	}
+	dto := AdminViewToDTO(view)
+	require.Len(t, dto.Cards, 5)
+	require.Len(t, dto.Cards[0].Fields, 2)
+	assert.Equal(t, webrender.DashboardField{Label: "by_region", Value: `[{"region_id":1}]`}, dto.Cards[0].Fields[0])
+	assert.Equal(t, webrender.DashboardField{Label: "total_orders", Value: "12"}, dto.Cards[0].Fields[1])
+	assert.Empty(t, dto.Cards[3].Fields)
+
+	var rendered strings.Builder
+	err := webrender.RenderPage(t.Context(), &rendered, webrender.PageContext{
+		Templates: web.FS, AccessToken: "token", Role: jwtx.RoleSales,
+		CurrentUser: &webrender.CurrentUserPageData{}, Dashboard: dto,
+		Pattern: "/api/v1/dashboard",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, rendered.String(), "total_orders")
+	assert.Contains(t, rendered.String(), ">12</dd>")
+}
+
+// TestRouteRegistration_Complete 路由表与 §九 一致（契约测试在 proxy 包，此处断言组合根未漏注册豁免面）。
 func TestRouteRegistration_Complete(t *testing.T) {
-	f := newCmdFixture(t, 1000, 2000, nil)
+	f := newRouterFixture(t, 1000, 2000, nil)
 	registered := map[string]bool{}
 	for _, ri := range f.router.Routes() {
 		registered[ri.Method+" "+ri.Path] = true
@@ -433,86 +528,133 @@ func TestRouteRegistration_Complete(t *testing.T) {
 		"GET /static/vendor/*filepath", "GET /static/app/*filepath", "GET /metrics",
 		"GET /api/v1/notifications/unread-count", "GET /api/v1/conversations/unread-count",
 	} {
-		assert.True(t, registered[want], "cmd 未注册 %s", want)
+		assert.True(t, registered[want], "组合根未注册 %s", want)
 	}
-	assert.Len(t, proxy.RegisterRoutes(), 121)
+	assert.Len(t, proxy.AllRoutes(), 121)
 }
 
-// TestShutdown_Order 关停六步顺序：ready 先失败 → 在途排空 → root ctx cancel → 连接关闭。
-func TestShutdown_Order(t *testing.T) {
-	testutil.ObserverLogger(t)
-	var down atomic.Bool
-	var mu sync.Mutex
-	var events []string
-	record := func(e string) { mu.Lock(); events = append(events, e); mu.Unlock() }
+// TestBusinessChain_SC100ToSC103Regressions 锁定 SC100–SC103 组合根回归：
+// 受保护路由未认证 401 + 禁 SSR cookie 越权；非法 dead-letters service 400；
+// HTTPMetrics 对已命中路由记录规范模板、未命中落 "-"；renderPage 显式 text/html。
+func TestBusinessChain_SC100ToSC103Regressions(t *testing.T) {
+	f := newRouterFixture(t, 1000, 2000, nil)
+	obs := testutil.ObserverLogger(t)
+	cookie, err := f.deps.Session.Issue(t.Context(), tok(t, jwtx.RoleCustomer))
+	require.NoError(t, err)
 
-	var inflight atomic.Int32
-	entered := make(chan struct{})
-	business := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(entered)
-		time.Sleep(120 * time.Millisecond)
-		inflight.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(business.Close)
-	admin := httptest.NewServer(proxy.ReadyGate(&down, proxy.NewAdminRouter()))
-	t.Cleanup(admin.Close)
-
-	rootCtx, rootCancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		resp, err := http.Get(business.URL + "/x")
-		if err == nil {
-			_ = resp.Body.Close()
-			record("inflight-done")
+	// SC100：受保护非页面 API / 登录页 JSON / 登录页 HTMX 仅带 SSR cookie 均必须 401 且零穿透。
+	for _, tc := range []struct{ method, path, hx string }{
+		{http.MethodPost, "/api/v1/orders", ""},
+		{http.MethodPost, "/api/v1/auth/logout", ""},
+		{http.MethodGet, "/api/v1/coupons/available", ""},
+		{http.MethodGet, "/api/v1/orders", ""},
+		{http.MethodGet, "/api/v1/orders", "true"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.AddCookie(cookie)
+		if tc.hx != "" {
+			req.Header.Set("HX-Request", tc.hx)
 		}
-	}()
-	<-entered // 确保请求已在途，再触发关停
-	go func() {
-		done <- drainAndClose(rootCtx, rootCancel, business.Config, admin.Config, &down, 3*time.Second,
-			func() { record("stats") }, func() { record("redis") },
-			func() { record("tracer") }, func() { record("meter") })
-	}()
-
-	require.NoError(t, <-done)
-	assert.True(t, down.Load(), "① 先置 shuttingDown")
-	assert.Equal(t, int32(1), inflight.Load(), "② 在途请求完成")
-	assert.Error(t, rootCtx.Err(), "③ 排空后 cancel 根 ctx")
-
-	mu.Lock()
-	defer mu.Unlock()
-	idx := map[string]int{}
-	for i, e := range events {
-		idx[e] = i
+		w := f.do(t, req)
+		require.Equal(t, http.StatusUnauthorized, w.Code, "%s %s hx=%q", tc.method, tc.path, tc.hx)
+		assert.Contains(t, w.Body.String(), "authorization token required")
 	}
-	require.Contains(t, idx, "inflight-done")
-	require.Contains(t, idx, "stats")
-	assert.Less(t, idx["inflight-done"], idx["stats"], "④ 连接在排空后关闭")
-	assert.Less(t, idx["stats"], idx["redis"])
-	assert.Less(t, idx["redis"], idx["tracer"])
-	assert.Less(t, idx["tracer"], idx["meter"])
+	assert.Empty(t, f.upstreamHits())
+	assert.Len(t, obs.FilterField(zap.String("action", "auth_failed")).All(), 5)
+
+	// SC101：非法 dead-letters {service} 返回 400 ErrInvalidParam。
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/ca-svc/dead-letters", nil)
+	req.Header.Set("Authorization", "Bearer "+tok(t, jwtx.RoleSeniorAdmin))
+	w := f.do(t, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), `"code":40001`)
+
+	// SC102：已命中业务路由记录路由模板，未命中路由落 "-"。
+	middleware.HTTPRequestDurationSeconds.Reset()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/orders/ord-123", nil)
+	req.Header.Set("Authorization", "Bearer "+tok(t, jwtx.RoleCustomer))
+	require.Equal(t, http.StatusOK, f.do(t, req).Code)
+	require.Equal(t, http.StatusNotFound, f.do(t, httptest.NewRequest(http.MethodGet, "/api/v1/nope/999", nil)).Code)
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	seenPaths := map[string]bool{}
+	for _, mf := range families {
+		if mf.GetName() != "http_request_duration_seconds" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "path" {
+					seenPaths[lp.GetValue()] = true
+				}
+			}
+		}
+	}
+	assert.True(t, seenPaths["/api/v1/orders/:id"], "已命中路由应记录模板 path，got %v", seenPaths)
+	assert.True(t, seenPaths["-"], "未命中路由应落 -，got %v", seenPaths)
+
+	// SC103：SSR HTML / partial 显式返回 text/html; charset=utf-8。
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/products", nil)
+	req.Header.Set("HX-Request", "true")
+	w = f.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
 }
 
-// TestShutdown_GraceTimeoutForcesClose 短 grace 触发强制退出分支（非零语义）。
-func TestShutdown_GraceTimeoutForcesClose(t *testing.T) {
-	testutil.ObserverLogger(t)
-	var down atomic.Bool
-	block := make(chan struct{})
-	business := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		<-block
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(func() { close(block); business.Close() })
-	admin := httptest.NewServer(proxy.NewAdminRouter())
-	t.Cleanup(admin.Close)
+// TestBuildRoleGates 门禁只为「页面表路径或 gateway 自有端点」且 Roles 非空的路由预建：
+// 非页面业务路由由下游判定、Roles 为空的公 / 登录路由不得用空允许集（GW16①）。
+func TestBuildRoleGates(t *testing.T) {
+	gates := buildRoleGates(proxy.AllRoutes())
+	cases := []struct {
+		name, method, pattern string
+		wantGate              bool
+	}{
+		{"页面表 + 角色枚举", http.MethodGet, "/api/v1/admin/employees", true},
+		{"自有端点 + 角色枚举", http.MethodGet, "/api/v1/dashboard", true},
+		{"页面表 + 登录", http.MethodGet, "/api/v1/orders", false},
+		{"页面表 + 公开", http.MethodGet, "/login", false},
+		{"自有端点 + 登录", http.MethodGet, "/admin", false},
+		{"非页面业务路由 + 角色枚举", http.MethodPost, "/api/v1/admin/certificates/{cert_id}/revoke", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			route, ok := proxy.ResolveRoute(tc.method, tc.pattern)
+			require.True(t, ok, tc.pattern)
+			_, has := gates[routeGateKey{method: route.Method, pattern: route.Pattern}]
+			assert.Equal(t, tc.wantGate, has)
+		})
+	}
 
-	rootCtx, rootCancel := context.WithCancel(context.Background())
-	req, _ := http.NewRequest(http.MethodGet, business.URL+"/x", nil)
-	go func() { _, _ = http.DefaultClient.Do(req) }()
-	time.Sleep(30 * time.Millisecond)
+	// 全表不变量：键集合恰等于上述判据，且每个门禁的两个 handler 均非空。
+	want := map[routeGateKey]bool{}
+	for _, route := range proxy.AllRoutes() {
+		if (route.Page || route.Target == proxy.TargetGateway) && len(route.Roles) > 0 {
+			want[routeGateKey{method: route.Method, pattern: route.Pattern}] = true
+		}
+	}
+	assert.Len(t, gates, len(want))
+	for key := range want {
+		pair, has := gates[key]
+		require.True(t, has, "%s %s", key.method, key.pattern)
+		assert.NotNil(t, pair.gate)
+		assert.NotNil(t, pair.markPassed)
+	}
+}
 
-	err := drainAndClose(rootCtx, rootCancel, business.Config, admin.Config, &down, 50*time.Millisecond,
-		func() {}, func() {}, nil, nil)
-	require.Error(t, err, "超时必须返回错误供非零退出")
-	assert.Contains(t, err.Error(), "优雅关停超时")
+// TestAdminOpsPage_DeadLettersFollowRouteTable 运维页的死信服务清单由组合根从路由表注入
+// （webrender 不持有拓扑，GW14 / ST3）：路由表登记的每个 REST 下游各拉一次死信。
+func TestAdminOpsPage_DeadLettersFollowRouteTable(t *testing.T) {
+	f := newRouterFixture(t, 1000, 2000, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/saga-compensations", nil)
+	req.Header.Set("Authorization", "Bearer "+tok(t, jwtx.RoleSeniorAdmin))
+	req.Header.Set("Accept", "text/html")
+	w := f.do(t, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	hits := f.upstreamHits()
+	for _, svc := range proxy.RESTServices {
+		assert.Contains(t, hits, "GET /api/v1/admin/ops/"+svc+"/dead-letters", svc)
+	}
 }

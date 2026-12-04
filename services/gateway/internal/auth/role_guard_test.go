@@ -68,10 +68,10 @@ func TestAuditRoles_Rejected(t *testing.T) {
 	entries := authFailures(obs)
 	require.Len(t, entries, 1, "本层 403 只写一次审计")
 	e := entries[0]
-	assert.Equal(t, "rejected", fieldOf(t, e, "result"))
-	assert.Equal(t, "-", fieldOf(t, e, "resource"))
-	assert.Equal(t, "44444444-4444-4444-8444-444444444444", fieldOf(t, e, "user_id"))
-	assert.Equal(t, "403", fieldOf(t, e, "http_status"))
+	assert.Equal(t, "rejected", testutil.AuditField(e, "result"))
+	assert.Equal(t, "-", testutil.AuditField(e, "resource"))
+	assert.Equal(t, "44444444-4444-4444-8444-444444444444", testutil.AuditField(e, "user_id"))
+	assert.Equal(t, "403", testutil.AuditField(e, "http_status"))
 }
 
 func TestAuditRoles_AdminImpliesSeniorAdmin(t *testing.T) {

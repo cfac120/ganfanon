@@ -20,8 +20,8 @@ import (
 // CookieName 是 SSR 会话 cookie 的固定名（GC55 / FW6）。
 const CookieName = "ssr_session"
 
-// minCookieKeyBytes 是 SSR_COOKIE_KEY base64 解码后的下限（GC55：≥32B）。
-const minCookieKeyBytes = 32
+// MinCookieKeyBytes 是 SSR_COOKIE_KEY base64 解码后的下限（GC55：≥32B）。
+const MinCookieKeyBytes = 32
 
 // ssrPayload 是 cookie 的全部载荷：终端 access token 与其 exp。
 // **只签名、不加密**（已确认口径）；不含 refresh token、不含任何扩展字段。
@@ -47,8 +47,8 @@ func NewSessionManager(secret, prev string, store middleware.RevocationChecker, 
 	if err != nil {
 		return nil, fmt.Errorf("auth: SSR_COOKIE_KEY 不是合法 base64: %w", err)
 	}
-	if len(key) < minCookieKeyBytes {
-		return nil, fmt.Errorf("auth: SSR_COOKIE_KEY 解码后 %d 字节，须不少于 %d 字节", len(key), minCookieKeyBytes)
+	if len(key) < MinCookieKeyBytes {
+		return nil, fmt.Errorf("auth: SSR_COOKIE_KEY 解码后 %d 字节，须不少于 %d 字节", len(key), MinCookieKeyBytes)
 	}
 	authenticator, err := middleware.NewTokenAuthenticator(secret, store, prev)
 	if err != nil {
@@ -58,12 +58,14 @@ func NewSessionManager(secret, prev string, store middleware.RevocationChecker, 
 }
 
 // Issue 先经 M4 验签 + 吊销检查取得 claims.exp，再签 {access_token, exp}。
+// ctx 传播入站取消、剩余预算与 trace_id（nil 时退化为 context.Background()）；
 // 验签失败原样返回 M4 哨兵错误，调用方经 middleware.UnauthorizedAppError 映射 401。
 // Max-Age 为 token 剩余秒数（向上取整，保证剩余寿命 > 0 时 cookie 不会立即过期）。
-func (m *SessionManager) Issue(accessToken string) (*http.Cookie, error) {
-	// Issue 由反代 ModifyResponse 在响应回程调用，此处无入站 ctx 可用；
-	// M4 内部仍对吊销检查施加 2s 预算。
-	claims, err := m.authenticator.AuthenticateToken(context.Background(), accessToken)
+func (m *SessionManager) Issue(ctx context.Context, accessToken string) (*http.Cookie, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	claims, err := m.authenticator.AuthenticateToken(ctx, accessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -78,27 +80,27 @@ func (m *SessionManager) Issue(accessToken string) (*http.Cookie, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Cookie{
-		Name:     CookieName,
-		Value:    value,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   maxAge,
-	}, nil
+	cookie := baseCookie()
+	cookie.Value = value
+	cookie.MaxAge = maxAge
+	return cookie, nil
 }
 
 // Clear 返回同属性、立即过期的清除 cookie（logout / change-password 回程用）。
 func (m *SessionManager) Clear() *http.Cookie {
+	cookie := baseCookie()
+	cookie.MaxAge = -1
+	return cookie
+}
+
+// baseCookie 是签发与清除共用的固定属性（GC55 / FW6）：Value 与 MaxAge 由调用方按场景设置。
+func baseCookie() *http.Cookie {
 	return &http.Cookie{
 		Name:     CookieName,
-		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
 	}
 }
 
@@ -136,17 +138,19 @@ func (m *SessionManager) Authenticate(ctx context.Context, rawCookie string) (*j
 // 失败或匿名不写任何身份，也绝不从 X-User-* 取值。
 //
 // 浏览器完整导航的登录引导与 HTMX/JSON 的 401 由调用方按 GW9 处理，本函数不写响应。
-func (m *SessionManager) AuthenticateGin(c *gin.Context) (string, bool, error) {
+// 返回不带 Bearer 前缀的原 token：无 cookie 时为空串且 err 为 nil；有 cookie 但校验失败时
+// err 为 M4 原始错误（Authenticate 的 present 区分在此由 err 是否为 nil 承担）。
+func (m *SessionManager) AuthenticateGin(c *gin.Context) (string, error) {
 	cookie, err := c.Request.Cookie(CookieName)
 	if err != nil || cookie == nil {
-		return "", false, nil
+		return "", nil
 	}
-	claims, bearer, present, authErr := m.Authenticate(c.Request.Context(), cookie.Value)
+	claims, bearer, _, authErr := m.Authenticate(c.Request.Context(), cookie.Value)
 	if authErr == nil && claims != nil {
 		c.Set(middleware.CtxKeyUserID, claims.Subject)
 		c.Set(middleware.CtxKeyRole, claims.Role)
 	}
-	return bearer, present, authErr
+	return bearer, authErr
 }
 
 // sign 组装 payload base64 + "." + HMAC-SHA256 base64（均 raw URL 编码）。

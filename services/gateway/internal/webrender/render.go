@@ -13,15 +13,23 @@ import (
 	"github.com/cfac120/ganfanon/pkg/apperr"
 )
 
-// ErrPageNotRegistered 表示 (端, 路径模板) 不在页面总览内：按 GW12③ 不得渲染。
-var ErrPageNotRegistered = errors.New("webrender: page is not registered for this portal")
+// baseTemplate 是完整页的执行入口（其内部引用各内容块）；partial 执行各页登记的内容块。
+const baseTemplate = "base"
 
-// ErrNoTemplates 表示未注入模板文件系统（装配错误）。
-var ErrNoTemplates = errors.New("webrender: PageContext.Templates is nil")
+// errNoTemplates 表示未注入模板文件系统（装配错误）。
+var errNoTemplates = errors.New("webrender: PageContext.Templates is nil")
 
 // templateCache 只对生产 embed.FS 生效（可比较、进程内唯一）；
 // 测试注入的 fstest.MapFS 每次重新解析，避免跨用例污染。
-var templateCache sync.Map
+// 值类型是 *templateOnce：Load→doParse→Store 三步在并发冷启动下会让多个
+// goroutine 各解析一次并相互覆盖，故用 sync.Once 保证每个 key 只 ParseFS 一次。
+var templateCache sync.Map // cacheKey -> *templateOnce
+
+type templateOnce struct {
+	once sync.Once
+	tmpl *template.Template
+	err  error
+}
 
 type cacheKey struct {
 	portal Portal
@@ -42,15 +50,20 @@ func RenderPartial(ctx context.Context, w io.Writer, pc PageContext) error {
 
 func render(ctx context.Context, w io.Writer, pc PageContext, partial bool) error {
 	if pc.Templates == nil {
-		return ErrNoTemplates
+		return errNoTemplates
 	}
-	portal := PortalForRole(pc.Role)
+	portal := portalForRole(pc.Role)
+	// 完整页执行 base；partial 执行内容块，默认为主内容区，例外表页面在 lookupPage 之后换成专属片段。
+	block := baseTemplate
+	if partial {
+		block = defaultPartial
+	}
 
 	// 错误页优先于页面登记判定：它是 gateway 自有表示，不是业务页面。
 	// 角色不符时用户的端与被访问页的端可能不同（如 customer 访问 admin 页），
-	// 此时仍按用户所属端渲染登记的错误模板；cmd 的完整导航角色适配走同一路径。
+	// 此时仍按用户所属端渲染登记的错误模板；internal/router 的完整导航角色适配走同一路径。
 	if pc.Error != nil {
-		return execute(w, pc, portal, "error", "content", partial)
+		return execute(w, pc, portal, "error", block)
 	}
 
 	// 登录引导占位同样先于页面登记判定（GW9：不取数、不跳转）。
@@ -58,18 +71,18 @@ func render(ctx context.Context, w io.Writer, pc PageContext, partial bool) erro
 		if partial {
 			return apperr.ErrUnauthorized
 		}
-		return execute(w, pc, portal, "login_required", "content", partial)
+		return execute(w, pc, portal, "login_required", block)
 	}
 
 	spec, ok := lookupPage(portal, pc.Pattern)
 	if !ok {
-		return fmt.Errorf("%w: portal=%s pattern=%s", ErrPageNotRegistered, portal, pc.Pattern)
+		return fs.ErrNotExist
 	}
 
 	// 合同独立原文（GW9a③）：不套 base、无 partial、逐字节输出上游 html。
 	if spec.rawContract {
-		if err := prepare(ctx, &pc, spec, false); err != nil {
-			return renderFetchError(ctx, w, pc, portal, partial, err)
+		if err := runPageFetch(ctx, &pc, spec); err != nil {
+			return renderFetchError(ctx, w, pc, portal, block, err)
 		}
 		if data, ok := pc.Page.(ContractData); ok {
 			_, err := io.WriteString(w, data.HTML)
@@ -81,38 +94,38 @@ func render(ctx context.Context, w io.Writer, pc PageContext, partial bool) erro
 	// 受保护页完整导航无有效身份 → 登录引导占位，不取数、不跳转。
 	if !spec.public && pc.AccessToken == "" {
 		if partial {
-			return apperr.ErrUnauthorized // HTMX/JSON 由 cmd 映射 401 envelope
+			return apperr.ErrUnauthorized // HTMX/JSON 由 internal/router 映射 401 envelope
 		}
-		return execute(w, pc, portal, "login_required", "content", partial)
+		return execute(w, pc, portal, "login_required", block)
 	}
 
-	if err := prepare(ctx, &pc, spec, true); err != nil {
-		return renderFetchError(ctx, w, pc, portal, partial, err)
+	if err := fetchCurrentUserIfNeeded(ctx, &pc, spec); err != nil {
+		return renderFetchError(ctx, w, pc, portal, block, err)
+	}
+	if err := runPageFetch(ctx, &pc, spec); err != nil {
+		return renderFetchError(ctx, w, pc, portal, block, err)
 	}
 
-	name := "content"
-	if partial {
-		name = defaultPartial
-		if spec.partial != "" {
-			name = spec.partial
-		}
+	if partial && spec.partial != "" {
+		block = spec.partial
 	}
-	return execute(w, pc, portal, spec.template, name, partial)
+	return execute(w, pc, portal, spec.template, block)
 }
 
-// prepare 执行公共 CurrentUser 与页面主动取数，全部共享入站页面 ctx 的剩余预算。
-func prepare(ctx context.Context, pc *PageContext, spec pageSpec, withCurrentUser bool) error {
-	if withCurrentUser && needsCurrentUser(pc, spec) {
-		if err := fetchCurrentUser(ctx, pc); err != nil {
-			return err
-		}
+// 公共 CurrentUser 与页面主动取数先后执行（前者失败即止），全部共享入站页面 ctx 的剩余预算。
+// fetchCurrentUserIfNeeded 按 FE12 判定是否需要公共取数；runPageFetch 执行页面登记的取数器。
+func fetchCurrentUserIfNeeded(ctx context.Context, pc *PageContext, spec pageSpec) error {
+	if !needsCurrentUser(pc, spec) {
+		return nil
 	}
-	if spec.fetch != nil {
-		if err := spec.fetch(ctx, pc); err != nil {
-			return err
-		}
+	return fetchCurrentUser(ctx, pc)
+}
+
+func runPageFetch(ctx context.Context, pc *PageContext, spec pageSpec) error {
+	if spec.fetch == nil {
+		return nil
 	}
-	return nil
+	return spec.fetch(ctx, pc)
 }
 
 // needsCurrentUser 实现 FE12 的公共取数义务与登记豁免：
@@ -129,22 +142,20 @@ func needsCurrentUser(pc *PageContext, spec pageSpec) bool {
 }
 
 // renderFetchError 把主动取数失败按 GW9 渲染错误页（不静默省略 Header）。
-func renderFetchError(ctx context.Context, w io.Writer, pc PageContext, portal Portal, partial bool, cause error) error {
-	appErr := apperr.ErrInternal
+func renderFetchError(ctx context.Context, w io.Writer, pc PageContext, portal Portal, block string, cause error) error {
 	// fetchJSON 的业务 envelope 走 *AppError，RESTClient 的连接/预算分类走 AppError 值，
-	// 两种形态都要识别，否则业务码会被吞成 50000。
-	if ae, ok := errors.AsType[*apperr.AppError](cause); ok && ae != nil {
-		appErr = *ae
-	} else if ae, ok := errors.AsType[apperr.AppError](cause); ok {
-		appErr = ae
+	// 两种形态都要识别（apperr.As），否则业务码会被吞成 50000。
+	appErr, ok := apperr.As(cause)
+	if !ok {
+		appErr = apperr.ErrInternal
 	}
 	resp := apperr.NewErrorResponse(&appErr, apperr.TraceIDFromCtx(ctx))
 	pc.Error = &ErrorPageData{Code: resp.Code, Message: resp.Message, TraceID: resp.TraceID}
-	return execute(w, pc, portal, "error", "content", partial)
+	return execute(w, pc, portal, "error", block)
 }
 
-// execute 解析并执行模板。完整页执行 base（其内部引用 content）；partial 只执行登记片段。
-func execute(w io.Writer, pc PageContext, portal Portal, page, block string, partial bool) error {
+// execute 解析并执行模板：page 是页面模板名，block 是要执行的模板块（完整页为 base，partial 为登记片段）。
+func execute(w io.Writer, pc PageContext, portal Portal, page, block string) error {
 	tmpl, err := parseTemplates(pc.Templates, portal, page)
 	if err != nil {
 		return err
@@ -168,28 +179,25 @@ func execute(w io.Writer, pc PageContext, portal Portal, page, block string, par
 		Role: pc.Role, UserID: pc.UserID, Pattern: pc.Pattern, Query: pc.Query,
 		Authenticated: pc.AccessToken != "", Portal: portal,
 	}
-	name := "base"
-	if partial {
-		name = block
+	if tmpl.Lookup(block) == nil {
+		return fmt.Errorf("webrender: template block %q not defined for %s/%s", block, portal, page)
 	}
-	if tmpl.Lookup(name) == nil {
-		return fmt.Errorf("webrender: template block %q not defined for %s/%s", name, portal, page)
-	}
-	return tmpl.ExecuteTemplate(w, name, data)
+	return tmpl.ExecuteTemplate(w, block, data)
 }
 
 func parseTemplates(fsys fs.FS, portal Portal, page string) (*template.Template, error) {
 	if _, ok := fsys.(embed.FS); ok {
 		key := cacheKey{portal: portal, name: page}
-		if cached, found := templateCache.Load(key); found {
-			return cached.(*template.Template), nil
+		v, _ := templateCache.LoadOrStore(key, &templateOnce{})
+		once := v.(*templateOnce)
+		once.once.Do(func() {
+			once.tmpl, once.err = doParse(fsys, portal, page)
+		})
+		if once.err != nil {
+			// 解析失败不缓存，保留重试能力（与改造前语义一致）。
+			templateCache.CompareAndDelete(key, v)
 		}
-		tmpl, err := doParse(fsys, portal, page)
-		if err != nil {
-			return nil, err
-		}
-		templateCache.Store(key, tmpl)
-		return tmpl, nil
+		return once.tmpl, once.err
 	}
 	return doParse(fsys, portal, page)
 }

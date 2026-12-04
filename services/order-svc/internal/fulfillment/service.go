@@ -87,8 +87,8 @@ const (
 	blTTL         = 24 * time.Hour // #16 邮件附件唯一 24h 例外（GC29 / FF8）
 )
 
-// AssignInspector OR15 指派 / 改派（A/SA 门禁在 handler；前置 SUPPLIER_SELECTED
-// 及之后且未取消；只校验 role 显式不校验 status；同值幂等无审计；改派覆盖 + 审计）。
+// AssignInspector OR15 指派 / 改派（A/SA 门禁在 handler；前置 CONFIRMED 至
+// IN_PRODUCTION（含两端）且未取消；只校验 role 显式不校验 status；同值幂等无审计；改派覆盖 + 审计）。
 func (s *Service) AssignInspector(ctx context.Context, orderID string, actor model.Actor, inspectorID string) (*model.OrderDetail, error) {
 	o, err := s.deps.Store.GetOrder(ctx, orderID)
 	if err != nil {
@@ -132,9 +132,14 @@ func (s *Service) AssignInspector(ctx context.Context, orderID string, actor mod
 	return s.deps.Store.GetOrderDetail(ctx, orderID)
 }
 
+// canAssign OR15 指派窗口：CONFIRMED 起至 IN_PRODUCTION 止（含两端）。
+// 前界 CONFIRMED——订单已确认即可预先指派，保证 FF1 确认生产开始前 inspector_id 已就位；
+// PENDING 未确认、CANCELLED 已取消，均不可指派。后界 IN_PRODUCTION——监造职责区间是
+// 「生产开始 → 质检提交」，QC_PASSED 及之后职责已完成，改派会让 FF2 / FF4 / FF5 的归属
+// 判定与已归档的进度 / 质检记录作者脱节。状态集与 AssignInspectorTx 的 SQL 谓词同源。
 func canAssign(st model.Status) bool {
 	switch st {
-	case model.StatusSupplierSelected, model.StatusInProduction, model.StatusQcPassed, model.StatusShipped, model.StatusCompleted:
+	case model.StatusConfirmed, model.StatusSourcing, model.StatusSourcingReview, model.StatusSupplierSelected, model.StatusInProduction:
 		return true
 	default:
 		return false

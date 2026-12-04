@@ -33,6 +33,17 @@ const (
 // redactedPlaceholder 命中 deny-list 后的替代值（保留 key 名以便定位泄漏点）。
 const redactedPlaceholder = "[REDACTED]"
 
+// 审计字段的固定取值（L18 / L26）：resource 无归属与 user_id 未认证时恒 "-"，禁留空；
+// ResultSuccess / ResultFailed / ResultRejected 是审计 result 的通用取值。
+// 各服务以常量别名引用，不散落同值字面量。
+const (
+	AuditResourceNone  = "-"
+	AuditUserAnonymous = "-"
+	ResultSuccess      = "success"
+	ResultFailed       = "failed"
+	ResultRejected     = "rejected"
+)
+
 // sensitiveKeyExact 是「禁止入日志字段」清单在 logger 层的兜底 deny-list（精确匹配部分），
 // case-insensitive。命中即整字段替换为 [REDACTED]。
 //

@@ -77,7 +77,7 @@ func TestStore_AdvanceOrderCAS(t *testing.T) {
 
 // TestStore_OrderKeyUpdateCAS — 关键更新 CAS（OR14 / CR4⑥ / CR5 / OR15 / OR20③）：
 // prepared_at 仅 PENDING；签章时间取传入值（CA timestamp 自愈不得用本地当前值）；
-// 清空签章仅在取消声明存在时（取消编排内）；指派前置 SUPPLIER_SELECTED 及之后且未取消；
+// 清空签章仅在取消声明存在时（取消编排内）；指派前置 CONFIRMED 至 IN_PRODUCTION 且未取消；
 // 人工完结谓词含 shipped_at 30d 滞留。
 func TestStore_OrderKeyUpdateCAS(t *testing.T) {
 	signedAt := time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
@@ -115,7 +115,7 @@ func TestStore_OrderKeyUpdateCAS(t *testing.T) {
 	t.Run("AssignInspectorTx 前置状态集 + 无声明", func(t *testing.T) {
 		s, mock, db := newMockStore(t)
 		casExpect(t, s, mock, db,
-			`UPDATE orders SET inspector_id = ?, version = version + 1 WHERE id = ? AND version = ? AND cancel_requested_at IS NULL AND status IN ('SUPPLIER_SELECTED','IN_PRODUCTION','QC_PASSED','SHIPPED','COMPLETED')`,
+			`UPDATE orders SET inspector_id = ?, version = version + 1 WHERE id = ? AND version = ? AND cancel_requested_at IS NULL AND status IN ('CONFIRMED','SOURCING','SOURCING_REVIEW','SUPPLIER_SELECTED','IN_PRODUCTION')`,
 			[]driver.Value{"i1", "o1", 4}, 1, true,
 			func(ctx context.Context, tx *sql.Tx) (bool, error) {
 				return s.AssignInspectorTx(ctx, tx, "o1", 4, "i1")

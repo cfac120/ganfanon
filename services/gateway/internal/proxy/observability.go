@@ -13,7 +13,7 @@ import (
 // auth_revocation_check_unavailable_total 来自 pkg/middleware。
 // 本服务不新增登记外指标、不调 otelx.StartMetricsServer、无独立 METRICS_PORT。
 //
-// 由 cmd 挂在独立无鉴权/无限流 Group；GW17 的受信代理拒绝在 NormalizeClientIP 内完成。
+// 由 internal/router 注册为独立的无鉴权/无限流路由；GW17 的受信代理拒绝在 NormalizeClientIP 内完成。
 func NewBusinessMetricsHandler() http.Handler {
 	return promhttp.Handler()
 }

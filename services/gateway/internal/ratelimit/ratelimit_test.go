@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 )
 
 const (
@@ -192,9 +191,9 @@ func TestNewPair_429Contract(t *testing.T) {
 	require.Len(t, entries, limited, "每次触顶恰一条审计")
 	for _, e := range entries {
 		assert.Equal(t, zap.WarnLevel, e.Level)
-		assert.Equal(t, "quota_exceeded", auditField(e, "result"))
-		assert.Equal(t, "-", auditField(e, "resource"))
-		assert.Equal(t, "-", auditField(e, "user_id"), "未认证取 -")
+		assert.Equal(t, "quota_exceeded", testutil.AuditField(e, "result"))
+		assert.Equal(t, "-", testutil.AuditField(e, "resource"))
+		assert.Equal(t, "-", testutil.AuditField(e, "user_id"), "未认证取 -")
 	}
 }
 
@@ -213,8 +212,8 @@ func TestNewPair_429AuditAuthenticated(t *testing.T) {
 		FilterField(zap.String("action", "ratelimit_exceeded")).All()
 	require.Len(t, entries, limited)
 	for _, e := range entries {
-		assert.Equal(t, testUserID, auditField(e, "user_id"), "已认证取 UUID")
-		assert.Equal(t, "-", auditField(e, "resource"))
+		assert.Equal(t, testUserID, testutil.AuditField(e, "user_id"), "已认证取 UUID")
+		assert.Equal(t, "-", testutil.AuditField(e, "resource"))
 	}
 }
 
@@ -330,15 +329,6 @@ func TestRegisterPollingGroup_MethodAndPathExact(t *testing.T) {
 	}
 }
 
-// auditField 取审计字段的字符串值。
-func auditField(e observer.LoggedEntry, key string) string {
-	for _, f := range e.Context {
-		if f.Key == key {
-			return f.String
-		}
-	}
-	return ""
-}
 // TestNewPair_ConfiguredIPQuotaIsEffective 是 IM100 的回归守卫：
 // M3 未配置 IP 时落到固定默认 10/20，若 roleOnly 不显式禁用，串联后的有效 IP 配额
 // 会被静默钉回 10，使 RATELIMIT_IP_RPS=50 失效。本用例锁住「配置值真实生效」。

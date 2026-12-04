@@ -4,26 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
-	"github.com/cfac120/ganfanon/pkg/middleware"
 	"github.com/cfac120/ganfanon/pkg/testutil"
-	"github.com/gin-gonic/gin"
+	"github.com/cfac120/ganfanon/services/gateway/internal/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 )
 
 // esCall 记录一次 ES 请求的索引、body 与 deadline。
@@ -103,8 +97,8 @@ func TestService_QuerySuccess(t *testing.T) {
 
 	entries := obs.FilterField(zap.String("action", "audit_query")).All()
 	require.Len(t, entries, 1)
-	assert.Equal(t, "success", auditString(entries[0], "result"))
-	assert.Equal(t, "-", auditString(entries[0], "resource"))
+	assert.Equal(t, "success", testutil.AuditField(entries[0], "result"))
+	assert.Equal(t, "-", testutil.AuditField(entries[0], "resource"))
 	assert.Equal(t, zapcore.InfoLevel, entries[0].Level)
 }
 
@@ -202,7 +196,7 @@ func TestService_QueryFailuresAre503(t *testing.T) {
 			assert.NotEmpty(t, obs.FilterLevelExact(zapcore.WarnLevel).All(), "失败必须 WARN")
 			entries := obs.FilterField(zap.String("action", "audit_query")).All()
 			require.Len(t, entries, 1)
-			assert.Equal(t, "failed", auditString(entries[0], "result"))
+			assert.Equal(t, "failed", testutil.AuditField(entries[0], "result"))
 			assert.Equal(t, zapcore.WarnLevel, entries[0].Level)
 			assert.Empty(t, obs.FilterField(zap.String("result", "success")).All(), "失败路径不得误写成功审计")
 		})
@@ -218,148 +212,18 @@ func TestService_MissingFieldsZeroValue(t *testing.T) {
 	assert.Equal(t, int64(0), page.Total)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, "login", page.Items[0].Action)
-	assert.Empty(t, page.Items[0].Timestamp)
+	assert.Equal(t, "1970-01-01T00:00:00Z", page.Items[0].Timestamp)
 	assert.Empty(t, page.Items[0].TraceID)
 }
 
-func TestNewESSearchClient_RequestShape(t *testing.T) {
-	var gotPath, gotAuth, gotMethod, gotCT string
-	var gotBody []byte
-	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotAuth, gotMethod, gotCT = r.URL.Path, r.Header.Get("Authorization"), r.Method, r.Header.Get("Content-Type")
-		gotBody, _ = io.ReadAll(r.Body)
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"hits":{"total":{"value":0},"hits":[]}}`)
-	})
-	client, err := NewESSearchClient(srv.URL, "es-secret-key")
-	require.NoError(t, err)
-	resp, err := client.Search(context.Background(), "logs-audit-*", []byte(`{"size":1}`))
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	assert.Equal(t, "/logs-audit-*/_search", gotPath)
-	assert.Equal(t, http.MethodPost, gotMethod)
-	assert.Equal(t, "ApiKey es-secret-key", gotAuth)
-	assert.Equal(t, "application/json", gotCT)
-	assert.Equal(t, `{"size":1}`, string(gotBody))
-}
-
-func TestNewESSearchClient_InvalidURL(t *testing.T) {
-	for _, u := range []string{"", "ftp://localhost:9200", "localhost:9200", "http://localhost:9200/base"} {
-		_, err := NewESSearchClient(u, "k")
-		assert.Error(t, err, "非法 ES_URL %q", u)
-	}
-}
-
-func TestHandler_NonSeniorAdminNeverTouchesES(t *testing.T) {
-	for _, role := range []string{jwtx.RoleAdmin, jwtx.RoleSales, jwtx.RoleInspector, jwtx.RoleCustomer, jwtx.RoleSupplier, ""} {
-		t.Run("role_"+role, func(t *testing.T) {
-			obs := testutil.ObserverLogger(t)
-			es := &fakeSearch{status: http.StatusOK, body: esHitsBody}
-			h := NewHandler(NewService(es), 5*time.Second)
-			c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/audit-logs")
-			c.Set(middleware.CtxKeyUserID, "u1")
-			c.Set(middleware.CtxKeyRole, role)
-
-			h.Query(c, PageModeJSON)
-			assert.Equal(t, http.StatusForbidden, w.Code)
-			assert.Contains(t, w.Body.String(), `"code":40300`)
-			assert.Empty(t, es.recorded(), "非 SA 不得触 ES")
-			assert.Empty(t, obs.FilterField(zap.String("action", "audit_query")).All())
-			entries := obs.FilterField(zap.String("action", "auth_failed")).All()
-			require.Len(t, entries, 1)
-			assert.Equal(t, "rejected", auditString(entries[0], "result"))
-			assert.Equal(t, "403", auditString(entries[0], "http_status"))
-		})
-	}
-}
-
-func TestHandler_SeniorAdminJSON(t *testing.T) {
+func TestService_QueryRecordsActorUserID(t *testing.T) {
 	obs := testutil.ObserverLogger(t)
 	es := &fakeSearch{status: http.StatusOK, body: esHitsBody}
-	h := NewHandler(NewService(es), 5*time.Second)
-	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/audit-logs?page=1&page_size=20")
-	c.Set(middleware.CtxKeyUserID, "u1")
-	c.Set(middleware.CtxKeyRole, jwtx.RoleSeniorAdmin)
-
-	h.Query(c, PageModeJSON)
-	require.Equal(t, http.StatusOK, w.Code)
-	var page Page
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
-	assert.Equal(t, int64(2), page.Total)
-	assert.Len(t, es.recorded(), 1)
-	assert.True(t, es.recorded()[0].deadline, "Handler 必须以 UPSTREAM_TIMEOUT 派生 deadline")
-	assert.Len(t, obs.FilterField(zap.String("action", "audit_query")).All(), 1)
-}
-
-func TestHandler_HTMLModesHandOffLocally(t *testing.T) {
-	for _, mode := range []PageMode{PageModeFull, PageModePartial} {
-		t.Run(fmt.Sprint(mode), func(t *testing.T) {
-		testutil.ObserverLogger(t)
-		es := &fakeSearch{status: http.StatusOK, body: esHitsBody}
-		h := NewHandler(NewService(es), 5*time.Second)
-		gin.SetMode(gin.TestMode)
-		r := gin.New()
-		var handedOff, gotPage bool
-		var total int64
-		r.GET("/api/v1/admin/audit-logs",
-			func(c *gin.Context) { c.Set(middleware.CtxKeyRole, jwtx.RoleSeniorAdmin); c.Next() },
-			func(c *gin.Context) { h.Query(c, mode) },
-			func(c *gin.Context) {
-				handedOff = true
-				page, ok := CtxPage(c)
-				gotPage = ok
-				total = page.Total
-				c.Status(http.StatusOK)
-			})
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/audit-logs", nil))
-		assert.True(t, handedOff, "HTML 模式必须交本地渲染器")
-		assert.True(t, gotPage, "Page 必须经上下文交出")
-		assert.Equal(t, int64(2), total)
-		assert.Empty(t, w.Body.String(), "Handler 自身不写 HTML")
-		})
-	}
-}
-
-func TestHandler_InvalidQueryIs400BeforeES(t *testing.T) {
-	testutil.ObserverLogger(t)
-	es := &fakeSearch{status: http.StatusOK, body: esHitsBody}
-	h := NewHandler(NewService(es), 5*time.Second)
-	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/audit-logs?page_size=101")
-	c.Set(middleware.CtxKeyRole, jwtx.RoleSeniorAdmin)
-	h.Query(c, PageModeJSON)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), `"code":40001`)
-	assert.Empty(t, es.recorded())
-}
-
-func TestHandler_ESFailureIs503Envelope(t *testing.T) {
-	testutil.ObserverLogger(t)
-	es := &fakeSearch{err: errors.New("es down")}
-	h := NewHandler(NewService(es), 5*time.Second)
-	c, w := testutil.QueryContext(t, http.MethodGet, "/api/v1/admin/audit-logs")
-	c.Set(middleware.CtxKeyRole, jwtx.RoleSeniorAdmin)
-	h.Query(c, PageModeJSON)
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.JSONEq(t, `{"code":50300,"message":"service unavailable","trace_id":""}`, w.Body.String())
-}
-
-// newTestServer 起一个 httptest 上游并注册 cleanup。
-func newTestServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// auditString 取审计字段值的字符串形态（http_status 为 int，统一转字符串）。
-func auditString(e observer.LoggedEntry, key string) string {
-	switch v := e.ContextMap()[key].(type) {
-	case string:
-		return v
-	case int64:
-		return strconv.FormatInt(v, 10)
-	default:
-		return ""
-	}
+	svc := NewService(es)
+	ctx := auth.WithActor(context.Background(), "sa-actor-1")
+	_, appErr := svc.Query(ctx, Query{Page: 1, PageSize: 20})
+	require.Nil(t, appErr)
+	entries := obs.FilterField(zap.String("action", "audit_query")).All()
+	require.Len(t, entries, 1)
+	assert.Equal(t, "sa-actor-1", testutil.AuditField(entries[0], "user_id"))
 }

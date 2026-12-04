@@ -21,7 +21,7 @@ import (
 
 // 测试专用密钥：非生产值，仅用于本包单元测试构造真实 jwtx token。
 const (
-	testSecret    = "0123456789abcdef0123456789abcdef"
+	testSecret     = "0123456789abcdef0123456789abcdef"
 	testPrevSecret = "fedcba9876543210fedcba9876543210"
 )
 

@@ -69,15 +69,13 @@ func IsPollingPath(method, path string) bool {
 	return slices.Contains(PollingPaths[:], path)
 }
 
-// RegisterPollingGroup 以独立 Gin Group 挂载两个轮询端点。outer 是调用方给定的外层链
+// RegisterPollingGroup 以独立 Gin Group 挂载两个轮询端点，是组合根注册轮询路径的
+// 唯一实现（GW3c / FE4）。outer 是调用方给定的外层链
 // （NormalizeIP → CORSHeaders → SecurityHeaders → ipOnly → CORS 预检 → 认证），
-// 本 Group **不挂 roleOnly**——这是它与业务 API 链的唯一差异（GW3c）。
-//
-// 返回 Group 供 cmd 继续挂载；handler 为两个端点共用的反代终端。
-func RegisterPollingGroup(r gin.IRouter, outer []gin.HandlerFunc, handler gin.HandlerFunc) *gin.RouterGroup {
-	g := r.Group("", outer...)
+// 本 Group **不挂 roleOnly**——这是它与业务 API 链的唯一差异。
+// handlers 为两个端点共用的终端链（认证 + 反代），按调用方原样挂载。
+func RegisterPollingGroup(r gin.IRouter, outer []gin.HandlerFunc, handlers ...gin.HandlerFunc) {
 	for _, path := range PollingPaths {
-		g.GET(path, handler)
+		r.Group("", outer...).GET(path, handlers...)
 	}
-	return g
 }

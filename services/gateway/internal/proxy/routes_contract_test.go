@@ -16,7 +16,7 @@ import (
 const requirementsPath = "../../../../docs/superpowers/requirements.md"
 
 // deadLetterServices 是 §九 通用约定 ⑥ 登记的 {service} 白名单（恰五个，无 ca-svc）。
-var deadLetterServices = []string{"order-svc", "user-svc", "sourcing-svc", "product-svc", "notify-svc"}
+var deadLetterServices = DeadLetterServices
 
 var (
 	section9Re = regexp.MustCompile(`^### 9\.[1-6]\b`)
@@ -113,9 +113,9 @@ func splitRow(line string) []string {
 func TestRouteTableMatchesSection9(t *testing.T) {
 	doc := parseSection9(t)
 
-	registered := make([]string, 0, len(RegisterRoutes()))
+	registered := make([]string, 0, len(AllRoutes()))
 	seen := make(map[string]struct{})
-	for _, r := range RegisterRoutes() {
+	for _, r := range AllRoutes() {
 		key := r.Method + " " + r.Pattern
 		_, dup := seen[key]
 		assert.False(t, dup, "路由表重复登记 %s", key)

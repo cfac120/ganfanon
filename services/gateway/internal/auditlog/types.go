@@ -9,6 +9,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/cfac120/ganfanon/pkg/logger"
 )
 
 // PageMode 只选择响应表示，不改变查询条件或角色集。
@@ -66,8 +68,7 @@ const auditIndex = "logs-audit-*"
 // L18 gateway 组的审计查询 action。
 const (
 	ActionAuditQuery = "audit_query"
-	ResultSuccess    = "success"
-	ResultFailed     = "failed"
-	auditResource    = "-"
-	auditUserAnon    = "-"
+	ResultSuccess    = logger.ResultSuccess
+	ResultFailed     = logger.ResultFailed
+	auditResource    = logger.AuditResourceNone
 )

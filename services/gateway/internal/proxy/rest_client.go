@@ -4,18 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
+	"github.com/cfac120/ganfanon/services/gateway/internal/urlx"
 )
-
-// restServices 是 §2.5 拓扑表中 gateway 的五个 REST 下游（GW6 / GW9）。
-// ca-svc 不在其中：gateway 既不反代也不 gRPC 调用它，合同 HTML 由 order-svc 透传。
-var restServices = []string{"user-svc", "product-svc", "order-svc", "sourcing-svc", "notify-svc"}
 
 // 出站连接池上限。gateway 是所有浏览器流量的汇聚点，空闲连接不设上限会在
 // 下游滚动发布时堆积大量半死连接；这里只限制池大小，不设任何与页面预算无关的超时。
@@ -41,11 +37,11 @@ type RESTClient struct {
 	httpClient *http.Client
 }
 
-// NewRESTClient 校验并归一五个下游地址。键必须恰为 restServices：多出或缺少都属
+// NewRESTClient 校验并归一五个下游地址。键必须恰为 RESTServices：多出或缺少都属
 // 装配错误，启动期 fail-fast，避免运行期才发现某下游无目标。
 func NewRESTClient(targets map[string]string) (*RESTClient, error) {
-	bases := make(map[string]*url.URL, len(restServices))
-	for _, svc := range restServices {
+	bases := make(map[string]*url.URL, len(RESTServices))
+	for _, svc := range RESTServices {
 		raw, ok := targets[svc]
 		if !ok {
 			return nil, fmt.Errorf("rest client: missing target for %s", svc)
@@ -117,15 +113,16 @@ func normalizeBaseURL(raw string) (*url.URL, error) {
 	if !strings.Contains(addr, "://") {
 		addr = "http://" + addr
 	}
-	u, err := url.Parse(addr)
+	u, err := urlx.ParseHTTPURL(addr)
 	if err != nil {
-		return nil, fmt.Errorf("parse address: %w", err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("unsupported scheme %q (只允许 http / https)", u.Scheme)
-	}
-	if u.Host == "" {
-		return nil, errors.New("missing host")
+		switch {
+		case errors.Is(err, urlx.ErrScheme):
+			return nil, fmt.Errorf("unsupported scheme %q (只允许 http / https)", u.Scheme)
+		case errors.Is(err, urlx.ErrNoHost):
+			return nil, errors.New("missing host")
+		default:
+			return nil, fmt.Errorf("parse address: %w", err)
+		}
 	}
 	if u.Path != "" && u.Path != "/" {
 		return nil, fmt.Errorf("base address must be an origin, got path %q", u.Path)
@@ -150,9 +147,11 @@ func ensureLeadingSlash(path string) string {
 	return "/" + path
 }
 
-// classifyTransportError 是出站连接错误的唯一分类点，反代 ErrorHandler 复用同一判据。
-// 顺序不可调换：取消优先于超时（取消的 ctx 也可能被 transport 报成 timeout 类错误），
-// 两者都优先于连接类兜底。原始 cause 以 %w 保留供日志定位，对外 envelope 只取 AppError 文案。
+// classifyTransportError 是 SSR / Dashboard 主动 REST 取数的连接错误分类点（GW9）。
+// 顺序不可调换：取消优先；整体预算到期（context.DeadlineExceeded）才归 504；其余一律
+// 归 502——连接被拒 / DNS / TLS 握手失败 / 响应头前断开，以及非预算驱动的 net.Error
+// 阶段超时，按 GW2 ① 都属「上游不可达」，不得升格为 504（2026-12-02 收敛）。
+// 原始 cause 以 %w 保留供日志定位，对外 envelope 只取 AppError 文案。
 func classifyTransportError(err error) error {
 	if err == nil {
 		return nil
@@ -161,10 +160,6 @@ func classifyTransportError(err error) error {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", apperr.ErrStatusGatewayTimeout, err)
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
 		return fmt.Errorf("%w: %w", apperr.ErrStatusGatewayTimeout, err)
 	}
 	return fmt.Errorf("%w: %w", apperr.ErrUpstreamUnavailable, err)

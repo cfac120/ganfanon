@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
@@ -16,7 +17,7 @@ import (
 )
 
 // supplierREST 按路径与查询参数返回 total，模拟 sourcing-svc / order-svc 列表端点。
-func supplierREST(t *testing.T, failService string, status int) *fakeREST {
+func supplierREST(t *testing.T, failService string) *fakeREST {
 	t.Helper()
 	return &fakeREST{fn: func(_ context.Context, service, method, path, _ string, q url.Values) (*http.Response, error) {
 		if method != http.MethodGet {
@@ -40,7 +41,7 @@ func supplierREST(t *testing.T, failService string, status int) *fakeREST {
 
 func TestSupplier_BothGroups(t *testing.T) {
 	testutil.ObserverLogger(t)
-	rest := supplierREST(t, "", http.StatusOK)
+	rest := supplierREST(t, "")
 	a, err := NewAggregator(mustStats(), rest)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultPageBudget)
@@ -69,7 +70,7 @@ func TestSupplier_BothGroups(t *testing.T) {
 
 func TestSupplier_SourcingGroupFailureIsolated(t *testing.T) {
 	testutil.ObserverLogger(t)
-	rest := supplierREST(t, "sourcing-svc", http.StatusOK)
+	rest := supplierREST(t, "sourcing-svc")
 	a, err := NewAggregator(mustStats(), rest)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultPageBudget)
@@ -84,7 +85,7 @@ func TestSupplier_SourcingGroupFailureIsolated(t *testing.T) {
 
 func TestSupplier_OrderGroupFailureIsolated(t *testing.T) {
 	testutil.ObserverLogger(t)
-	rest := supplierREST(t, "order-svc", http.StatusOK)
+	rest := supplierREST(t, "order-svc")
 	a, err := NewAggregator(mustStats(), rest)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultPageBudget)
@@ -116,7 +117,13 @@ func TestSupplier_BusinessEnvelopePreserved(t *testing.T) {
 	assert.Nil(t, view.SourcingError)
 }
 
+// TestSupplier_GroupsRunInParallel 用 synctest 假时钟驱动 barrier（GR106）：
+// time.After(3s) 与 10s ctx deadline 都在假时钟下判定，不消耗真实时间。
 func TestSupplier_GroupsRunInParallel(t *testing.T) {
+	synctest.Test(t, supplierGroupsRunInParallel)
+}
+
+func supplierGroupsRunInParallel(t *testing.T) {
 	testutil.ObserverLogger(t)
 	var mu sync.Mutex
 	started := make([]string, 0, 3)
@@ -159,4 +166,27 @@ func TestSupplier_DeadlineExceededIs50400(t *testing.T) {
 	assert.Equal(t, 50400, view.SourcingError.Code)
 	require.NotNil(t, view.OrderError)
 	assert.Equal(t, 50400, view.OrderError.Code)
+}
+
+type errReadCloser struct{ err error }
+
+func (e errReadCloser) Read([]byte) (int, error) { return 0, e.err }
+func (e errReadCloser) Close() error             { return nil }
+
+func TestSupplier_BodyReadTimeoutIs50400AndPointerAppError(t *testing.T) {
+	testutil.ObserverLogger(t)
+	rest := &fakeREST{fn: func(_ context.Context, service, _, _, _ string, _ url.Values) (*http.Response, error) {
+		if service == "order-svc" {
+			return &http.Response{StatusCode: http.StatusOK, Body: errReadCloser{err: context.DeadlineExceeded}}, nil
+		}
+		return nil, apperr.ErrInvalidParam.WithMessage("bad upstream")
+	}}
+	a, err := NewAggregator(mustStats(), rest)
+	require.NoError(t, err)
+	view := a.Supplier(context.Background(), "tok")
+	require.NotNil(t, view.OrderError)
+	assert.Equal(t, 50400, view.OrderError.Code, "body 读取超时必须映射 50400")
+	require.NotNil(t, view.SourcingError)
+	assert.Equal(t, 40001, view.SourcingError.Code, "*apperr.AppError 指针错误不得回退 50000")
+	assert.Equal(t, "bad upstream", view.SourcingError.Message)
 }

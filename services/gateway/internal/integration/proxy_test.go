@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/stretchr/testify/assert"
@@ -42,8 +41,8 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 	})
 
 	t.Run("上游超时 50400", func(t *testing.T) {
-		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(3 * time.Second)
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
 			w.WriteHeader(http.StatusOK)
 		}))
 		t.Cleanup(slow.Close)
@@ -186,4 +185,36 @@ func TestProxy_BodyAndHeaderPassthrough(t *testing.T) {
 	assert.Equal(t, "x=1", got.RawQuery)
 	assert.Equal(t, "Bearer "+tok, got.Authorization)
 	assert.Equal(t, "u1", got.XUserID, "伪造 X-User-ID 被剥离并注入已验身份")
+}
+
+// TestProxy_AuthAndDeadLetterDisambiguation 回归 SC100/SC101：
+// 受保护非页面反代与登录路由无 Bearer 一律 401 + auth_failed；非法 dead-letters service 返回 400。
+func TestProxy_AuthAndDeadLetterDisambiguation(t *testing.T) {
+	g := newTestGateway(t, defaultOptions())
+	for _, tc := range []struct{ method, path, hx string }{
+		{http.MethodPost, "/api/v1/orders", ""},
+		{http.MethodGet, "/api/v1/coupons/available", ""},
+		{http.MethodGet, "/api/v1/orders", ""},
+		{http.MethodGet, "/api/v1/orders", "true"},
+	} {
+		req := request(tc.method, tc.path)
+		if tc.hx != "" {
+			req.Header.Set("HX-Request", tc.hx)
+		}
+		w := g.do(t, req)
+		require.Equal(t, http.StatusUnauthorized, w.Code, "%s %s hx=%q", tc.method, tc.path, tc.hx)
+		assert.Contains(t, w.Body.String(), "authorization token required")
+	}
+	assert.Empty(t, g.upstream.recorded(), "未认证请求不得穿透至下游")
+	assert.Len(t, g.obs.FilterField(zap.String("action", "auth_failed")).All(), 4)
+
+	sa := token(t, "sa-1", jwtx.RoleSeniorAdmin)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/admin/ops/ca-svc/dead-letters"},
+		{http.MethodPost, "/api/v1/admin/ops/ca-svc/dead-letters/evt-1/replay"},
+	} {
+		w := g.do(t, withBearer(request(tc.method, tc.path), sa))
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s %s", tc.method, tc.path)
+		assert.Contains(t, w.Body.String(), `"code":40001`)
+	}
 }

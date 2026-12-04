@@ -1,7 +1,7 @@
-// Package proxy contains the gateway's reverse-proxy implementation.
-// This file only declares the gateway-local REST contract for swag; the empty
-// functions are documentation anchors and are never called by the service.
 package proxy
+
+// 本文件只为 swag 登记 gateway 自有端点的 REST 契约（make swag 以 -g docs.go 指向本文件）：
+// 下列空函数是文档锚点，服务运行期从不调用。
 
 // @title CeramicTrade API
 // @version 1.0

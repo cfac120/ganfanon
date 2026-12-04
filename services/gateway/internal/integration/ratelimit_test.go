@@ -77,7 +77,7 @@ func TestRateLimit_RoleIndependent(t *testing.T) {
 
 // TestRateLimit_JwtxFullChain 必测③：真实签发 token 驱动角色限流，不手设 CtxKeyRole。
 func TestRateLimit_JwtxFullChain(t *testing.T) {
-		opt := defaultOptions()
+	opt := defaultOptions()
 	opt.roleRPS = map[string]int{jwtx.RoleSales: 1}
 	opt.roleBurst = map[string]int{jwtx.RoleSales: 1}
 	g := newTestGateway(t, opt)
@@ -95,7 +95,7 @@ func TestRateLimit_JwtxFullChain(t *testing.T) {
 
 // TestRateLimit_UnreadBoundary 必测④：轮询端点耗尽角色桶后仍 200，但 IP burst=1 时仍 429。
 func TestRateLimit_UnreadBoundary(t *testing.T) {
-		opt := defaultOptions()
+	opt := defaultOptions()
 	opt.roleRPS = map[string]int{jwtx.RoleCustomer: 1}
 	opt.roleBurst = map[string]int{jwtx.RoleCustomer: 1}
 	g := newTestGateway(t, opt)
@@ -124,7 +124,7 @@ func TestRateLimit_UnreadBoundary(t *testing.T) {
 
 // TestExemptions_AndShutdownGate 必测⑤：豁免面高频不进桶；business 探针 404；关停门。
 func TestExemptions_AndShutdownGate(t *testing.T) {
-		opt := defaultOptions()
+	opt := defaultOptions()
 	opt.ipRPS, opt.ipBurst = 1, 1
 	g := newTestGateway(t, opt)
 
@@ -169,7 +169,8 @@ func TestHTTPHardening_BodyLimit(t *testing.T) {
 	})
 
 	t.Run("chunked", func(t *testing.T) {
-		req := request(http.MethodPost, "/api/v1/orders")
+		// chunked 需由反代实际读取 body 才触发计数上限，故走公开路由（受保护路由无 Bearer 会先 401）。
+		req := request(http.MethodPost, "/api/v1/auth/login")
 		req.Body = io.NopCloser(strings.NewReader(string(big)))
 		req.ContentLength = -1
 		req.TransferEncoding = []string{"chunked"}
@@ -179,7 +180,7 @@ func TestHTTPHardening_BodyLimit(t *testing.T) {
 	})
 
 	t.Run("1MB 边界内仍按原路由处理", func(t *testing.T) {
-		req := request(http.MethodPost, "/api/v1/orders")
+		req := request(http.MethodPost, "/api/v1/auth/login")
 		req.Body = io.NopCloser(strings.NewReader(strings.Repeat("a", 1<<20)))
 		req.ContentLength = 1 << 20
 		w := g.do(t, req)

@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 )
 
-// docsPath / docsJSONPath 是 §9.6 登记的两个文档路径（仅 API_DOCS_ENABLED=true 时注册）。
+// DocsPath / DocsJSONPath 是 §9.6 登记的两个文档路径（仅 API_DOCS_ENABLED=true 时注册）。
 const (
-	docsPath     = "/api/docs"
-	docsJSONPath = "/api/docs/openapi.json"
+	DocsPath     = "/api/docs"
+	DocsJSONPath = "/api/docs/openapi.json"
 )
 
 // openAPICandidates 是 P8 生成物的查找顺序：仓库根裸跑 → 服务目录裸跑回退。
@@ -84,11 +84,11 @@ func NewDocsHandler(openapiPath string) (http.Handler, error) {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case docsPath:
+		case DocsPath:
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(swaggerHTML))
-		case docsJSONPath:
+		case DocsJSONPath:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(raw)

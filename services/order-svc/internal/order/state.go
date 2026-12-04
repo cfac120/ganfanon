@@ -1,6 +1,8 @@
 package order
 
 import (
+	"slices"
+
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/services/order-svc/internal/model"
 )
@@ -24,10 +26,8 @@ var legalTransitions = map[model.Status][]model.Status{
 
 // validateTransition 非法迁移统一 FailedPrecondition（409 / 40900，OR1 / GC2）。
 func validateTransition(from, to model.Status) error {
-	for _, s := range legalTransitions[from] {
-		if s == to {
-			return nil
-		}
+	if slices.Contains(legalTransitions[from], to) {
+		return nil
 	}
 	return apperr.ErrFailedPrecondition
 }

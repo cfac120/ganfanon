@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/jwtx"
@@ -69,10 +68,10 @@ func TestCORS_ExplicitOrigin(t *testing.T) {
 	testutil.ObserverLogger(t)
 	p := newTestProxy(t, ProxyConfig{CORSOrigins: []string{originA, "https://other.example.com"}})
 
-	t.Run("命中回写", func(t *testing.T) {
+	t.Run("命中回写且不下发凭据头", func(t *testing.T) {
 		w := runCORS(t, p, apiRequest(http.MethodGet, "/api/v1/products", originA), corsChain(p, nil, nil, nil, okTerminal)...)
 		assert.Equal(t, originA, w.Header().Get("Access-Control-Allow-Origin"))
-		assert.Equal(t, "true", w.Header().Get("Access-Control-Allow-Credentials"))
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"), "GW15 不启用凭据模式")
 		assert.Contains(t, w.Header().Get("Vary"), "Origin")
 	})
 	t.Run("未命中不下发", func(t *testing.T) {
@@ -253,5 +252,6 @@ func TestCORS_OnlyAPIV1Paths(t *testing.T) {
 		w := runCORS(t, p, apiRequest(http.MethodGet, path, originA), corsChain(p, nil, nil, nil, okTerminal)...)
 		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "%s 不属 /api/v1/**", path)
 	}
-	assert.True(t, strings.HasPrefix("/api/v1/products", "/api/v1/"))
+	w := runCORS(t, p, apiRequest(http.MethodGet, "/api/v1/products", originA), corsChain(p, nil, nil, nil, okTerminal)...)
+	assert.Equal(t, "*", w.Header().Get("Access-Control-Allow-Origin"), "/api/v1/** 非 HTML 必须下发 CORS")
 }

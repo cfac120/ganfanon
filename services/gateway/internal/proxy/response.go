@@ -15,15 +15,15 @@ import (
 // L18 gateway 组登记的反代异常审计 action（GW16③）。
 const (
 	ActionProxyUpstreamError = "proxy_upstream_error"
-	ResultFailed             = "failed"
-	auditResourceNone        = "-"
-	auditUserAnonymous       = "-"
+	ResultFailed             = logger.ResultFailed
+	auditResourceNone        = logger.AuditResourceNone
+	auditUserAnonymous       = logger.AuditUserAnonymous
 )
 
-// abortWithEnvelope 是 gateway 本地错误响应的唯一出口（E5 / E12）：
+// AbortWithEnvelope 是 gateway 本地错误响应的出口（E5 / E12），proxy 与组合根 internal/router 共用：
 // 一律经 apperr.NewErrorResponse 构造 {code,message,trace_id}，禁 gin.H / map 手拼。
 // 唯二例外（不走本函数）：GC53 的 413 空 body、GW2④ 响应头已写出后的截断。
-func abortWithEnvelope(c *gin.Context, e apperr.AppError) {
+func AbortWithEnvelope(c *gin.Context, e apperr.AppError) {
 	// 取值参数即副本，&e 指向局部而非包级哨兵（apperr 禁取全局哨兵地址）。
 	resp := apperr.NewErrorResponse(&e, apperr.TraceIDFromCtx(c.Request.Context()))
 	c.AbortWithStatusJSON(apperr.HTTPStatus(resp.Code), resp)
@@ -36,9 +36,9 @@ func auditUpstreamError(c *gin.Context, cause error) {
 	if userID == "" {
 		userID = auditUserAnonymous
 	}
-	logger.AuditFailureWithFields(logger.LFromContext(c.Request.Context()),
-		userID, ActionProxyUpstreamError, auditResourceNone, ResultFailed,
-		zap.Error(cause))
+	logger.LFromContext(c.Request.Context()).Warn("proxy: upstream request failed", zap.Error(cause))
+	logger.AuditFailure(logger.LFromContext(c.Request.Context()),
+		userID, ActionProxyUpstreamError, auditResourceNone, ResultFailed)
 }
 
 // committedResponseWriter 精确记录响应是否已提交（状态行/头已写出）。
@@ -93,9 +93,6 @@ func (b *upstreamBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ctxKeyUserID / ctxKeyRole 是 pkg/middleware 身份键的本包别名，
-// 保持本包稳定同时不复制同值常量（CLAUDE.md 服务模板硬规则）。
-const (
-	ctxKeyUserID = middleware.CtxKeyUserID
-	ctxKeyRole   = middleware.CtxKeyRole
-)
+// ctxKeyUserID 是 pkg/middleware 身份键的本包别名，保持本包稳定同时
+// 不复制同值常量（CLAUDE.md 服务模板硬规则）。
+const ctxKeyUserID = middleware.CtxKeyUserID

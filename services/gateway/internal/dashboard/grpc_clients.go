@@ -1,5 +1,5 @@
 // Package dashboard 承载管理后台五路 Stats 聚合与供应商 Dashboard 的 REST 聚合
-// （GW6 / GW7 / GW8 / AD3–AD9 / SP4–SP7）。本文件只做出站 gRPC 连接装配。
+// （GW6 / GW7 / GW8 / AD3–AD9 / SP4–SP7）。
 package dashboard
 
 import (

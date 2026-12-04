@@ -224,8 +224,8 @@ func productionOrder() *model.Order {
 	}
 }
 
-// TestAssignInspector — OR15：错角色 400 / 前置不满足 409 均不写字段；同值幂等无 CAS；
-// 改派 CAS 覆盖；同值指派遇取消声明 409 且不读详情。
+// TestAssignInspector — OR15：错角色 400 / 非可指派状态 409 均不写字段；
+// CONFIRMED 至 IN_PRODUCTION 可指派；同值幂等无 CAS；改派 CAS 覆盖；取消声明 409。
 func TestAssignInspector(t *testing.T) {
 	t.Run("错角色 → 400 不写字段", func(t *testing.T) {
 		o := productionOrder()
@@ -235,13 +235,35 @@ func TestAssignInspector(t *testing.T) {
 		require.ErrorIs(t, err, apperr.ErrInvalidParam)
 		assert.NotContains(t, *log, "AssignInspectorTx")
 	})
-	t.Run("前置未达 SUPPLIER_SELECTED → 409", func(t *testing.T) {
-		o := productionOrder()
-		o.Status = model.StatusSourcing
-		svc, _, log, _ := newSvc(t, o)
-		_, err := svc.AssignInspector(context.Background(), "o1", model.Actor{UserID: "a1", Role: "admin"}, "i2")
-		require.ErrorIs(t, err, apperr.ErrFailedPrecondition)
-		assert.NotContains(t, *log, "AssignInspectorTx")
+	t.Run("CONFIRMED 至 IN_PRODUCTION 均可指派", func(t *testing.T) {
+		for _, status := range []model.Status{
+			model.StatusConfirmed, model.StatusSourcing, model.StatusSourcingReview,
+			model.StatusSupplierSelected, model.StatusInProduction,
+		} {
+			t.Run(string(status), func(t *testing.T) {
+				o := productionOrder()
+				o.Status = status
+				svc, _, log, _ := newSvc(t, o)
+				_, err := svc.AssignInspector(context.Background(), "o1", model.Actor{UserID: "a1", Role: "admin"}, "i2")
+				require.NoError(t, err)
+				assert.Contains(t, *log, "AssignInspectorTx")
+			})
+		}
+	})
+	t.Run("非可指派状态 → 409 不写字段", func(t *testing.T) {
+		for _, status := range []model.Status{
+			model.StatusPending, model.StatusQcPassed, model.StatusShipped,
+			model.StatusCompleted, model.StatusCancelled,
+		} {
+			t.Run(string(status), func(t *testing.T) {
+				o := productionOrder()
+				o.Status = status
+				svc, _, log, _ := newSvc(t, o)
+				_, err := svc.AssignInspector(context.Background(), "o1", model.Actor{UserID: "a1", Role: "admin"}, "i2")
+				require.ErrorIs(t, err, apperr.ErrFailedPrecondition)
+				assert.NotContains(t, *log, "AssignInspectorTx")
+			})
+		}
 	})
 	t.Run("同值幂等 → 无 CAS 无审计", func(t *testing.T) {
 		o := productionOrder()

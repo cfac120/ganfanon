@@ -4,86 +4,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/pkg/jwtx"
-	"github.com/cfac120/ganfanon/web"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// fakeFetcher 按 (service, path) 返回预置 JSON，并记录全部调用。
-type fakeFetcher struct {
-	mu      sync.Mutex
-	calls   []string
-	bodies  map[string]string
-	status  map[string]int
-	errs    map[string]error
-}
-
-func newFakeFetcher() *fakeFetcher {
-	return &fakeFetcher{
-		// 裸数组端点的缺省夹具：§9.2 的 categories / coupons-available 返回 []，不是 {}。
-		bodies: map[string]string{
-			"product-svc /api/v1/categories":       `[]`,
-			"product-svc /api/v1/coupons/available": `[]`,
-		},
-		status: map[string]int{}, errs: map[string]error{},
-	}
-}
-
-func (f *fakeFetcher) Fetch(_ context.Context, service, method, path, bearer string, _ url.Values) (*http.Response, error) {
-	key := service + " " + path
-	f.mu.Lock()
-	f.calls = append(f.calls, key)
-	f.mu.Unlock()
-	if err, ok := f.errs[key]; ok {
-		return nil, err
-	}
-	status := http.StatusOK
-	if s, ok := f.status[key]; ok {
-		status = s
-	}
-	body, ok := f.bodies[key]
-	if !ok {
-		body = `{}`
-	}
-	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
-}
-
-func (f *fakeFetcher) countOf(key string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, c := range f.calls {
-		if c == key {
-			n++
-		}
-	}
-	return n
-}
-
-func (f *fakeFetcher) recorded() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.calls...)
-}
-
-const meBody = `{"user_id":"u1","email":"a@b.c","name":"张三","role":"customer","language":"zh","country":"CN","region_id":1,"region_name":"East Asia","status":"active","must_change_password":false,"sales_id":"s1","cert_id":"c1","cert_status":"active","cert_issued_at":"2026-01-01T00:00:00Z","created_at":"2025-01-01T00:00:00Z"}`
-
-func pageCtx(pattern, role, token string, f Fetcher) PageContext {
-	req := httptest.NewRequest(http.MethodGet, pattern, nil)
-	return PageContext{
-		Request: req, Templates: web.FS, Fetch: f,
-		AccessToken: token, Role: role, UserID: "u1", Pattern: pattern, Query: req.URL.Query(),
-	}
+func jsonString(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s) + `"`
 }
 
 func TestRenderPage_UnregisteredPage(t *testing.T) {
@@ -91,7 +25,7 @@ func TestRenderPage_UnregisteredPage(t *testing.T) {
 	var buf bytes.Buffer
 	err := RenderPage(context.Background(), &buf, pc)
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrPageNotRegistered))
+	assert.Equal(t, fs.ErrNotExist, err)
 	assert.Empty(t, buf.String())
 }
 
@@ -137,7 +71,7 @@ func TestRenderPartial_RegisteredExceptions(t *testing.T) {
 			out := buf.String()
 			assert.Contains(t, out, tc.marker)
 			assert.NotContains(t, out, "<!DOCTYPE html>", "partial 不套 base")
-			name, ok := PartialName(PortalForRole(tc.role), tc.pattern)
+			name, ok := partialName(portalForRole(tc.role), tc.pattern)
 			require.True(t, ok)
 			assert.Equal(t, tc.partial, name)
 		})
@@ -152,7 +86,7 @@ func TestRenderPartial_DefaultContent(t *testing.T) {
 	require.NoError(t, RenderPartial(context.Background(), &buf, pc))
 	assert.Contains(t, buf.String(), `data-testid="account"`)
 	assert.NotContains(t, buf.String(), "<!DOCTYPE html>")
-	name, ok := PartialName(PortalClient, "/api/v1/users/me")
+	name, ok := partialName(PortalClient, "/api/v1/users/me")
 	require.True(t, ok)
 	assert.Equal(t, defaultPartial, name)
 }
@@ -265,16 +199,12 @@ func TestContract_RawBytesNoBaseNoPartial(t *testing.T) {
 	assert.Equal(t, raw, buf.String(), "HTMX 请求同样不得改写合同字节")
 }
 
-func jsonString(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s) + `"`
-}
-
 func TestPortalForRole(t *testing.T) {
-	assert.Equal(t, PortalClient, PortalForRole(jwtx.RoleCustomer))
-	assert.Equal(t, PortalClient, PortalForRole(""))
-	assert.Equal(t, PortalSupplier, PortalForRole(jwtx.RoleSupplier))
+	assert.Equal(t, PortalClient, portalForRole(jwtx.RoleCustomer))
+	assert.Equal(t, PortalClient, portalForRole(""))
+	assert.Equal(t, PortalSupplier, portalForRole(jwtx.RoleSupplier))
 	for _, r := range []string{jwtx.RoleSales, jwtx.RoleInspector, jwtx.RoleAdmin, jwtx.RoleSeniorAdmin} {
-		assert.Equal(t, PortalAdmin, PortalForRole(r))
+		assert.Equal(t, PortalAdmin, portalForRole(r))
 	}
 }
 

@@ -12,16 +12,12 @@ import (
 // 只有 Page==true 或 Target==TargetGateway 的路由才在 gateway 过角色门禁（GW16①）。
 const TargetGateway = "gateway"
 
-// PartialContractRaw 是合同原文的独立输出标记（GW9a③）：不套 base 布局、
-// 无 partial、逐字节输出 order-svc 透传的 ca-svc html，HTMX 请求同样不得改写字节。
-const PartialContractRaw = "contract_raw"
-
 // Route 是 §九 一行端点在 gateway 侧的登记形态。
 // Roles 为空且 RequireAuth=false 表示「公」；Roles 为空且 RequireAuth=true 表示
 // 「登录」（任意已认证用户）——两者绝不混淆。Roles 非空时为枚举集合，
 // admin→senior_admin 的包含关系由 M5 统一处理，此处按 §九 原文逐字登记。
 //
-// 值由 RegisterRoutes / ResolveRoute 返回，调用方只读、不得就地改写。
+// 值由 AllRoutes / ResolveRoute 返回，调用方只读、不得就地改写。
 type Route struct {
 	Method      string
 	Pattern     string
@@ -29,7 +25,6 @@ type Route struct {
 	Roles       []string
 	RequireAuth bool
 	Page        bool
-	Partial     string
 }
 
 // routeSpec 是路由表的紧凑书写形态：roles 直接用 §九 的角色缩写，
@@ -37,7 +32,6 @@ type Route struct {
 type routeSpec struct {
 	method, pattern, target, roles string
 	page                           bool
-	partial                        string
 }
 
 // routeSpecs 逐项收录 §9.1–§9.6（不做前缀转发）。
@@ -45,131 +39,143 @@ type routeSpec struct {
 // 通配行 "* /api/v1/**" 不登记——未命中即 404，不得把通配当匿名放行。
 var routeSpecs = []routeSpec{
 	// §9.1 user-svc
-	{"GET", "/api/v1/auth/challenge", "user-svc", "公", false, ""},
-	{"POST", "/api/v1/auth/otp/send", "user-svc", "公", false, ""},
-	{"POST", "/api/v1/auth/register", "user-svc", "公", false, ""},
-	{"POST", "/api/v1/auth/login", "user-svc", "公", false, ""},
-	{"POST", "/api/v1/auth/refresh", "user-svc", "公", false, ""},
-	{"POST", "/api/v1/auth/logout", "user-svc", "登录", false, ""},
-	{"POST", "/api/v1/auth/change-password", "user-svc", "登录", false, ""},
-	{"POST", "/api/v1/auth/password-reset/otp/send", "user-svc", "公", false, ""},
-	{"POST", "/api/v1/auth/password-reset", "user-svc", "公", false, ""},
-	{"GET", "/api/v1/users/me", "user-svc", "登录", true, ""},
-	{"PUT", "/api/v1/users/me/name", "user-svc", "登录", false, ""},
-	{"POST", "/api/v1/users/me/certificate/reissue", "user-svc", "登录", false, ""},
-	{"GET", "/api/v1/admin/certificates", "user-svc", "A/SA", true, ""},
-	{"POST", "/api/v1/admin/certificates/{cert_id}/revoke", "user-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/certificates/verify", "user-svc", "A/SA", false, ""},
-	{"GET", "/api/v1/admin/customers", "user-svc", "S/A/SA", true, ""},
-	{"GET", "/api/v1/admin/customers/{id}", "user-svc", "S/A/SA", true, ""},
-	{"PUT", "/api/v1/admin/customers/{id}/sales", "user-svc", "A/SA", false, ""},
-	{"GET", "/api/v1/admin/employees", "user-svc", "SA", true, ""},
-	{"POST", "/api/v1/admin/employees", "user-svc", "SA", false, ""},
-	{"GET", "/api/v1/admin/employees/{id}", "user-svc", "SA", false, ""},
-	{"GET", "/api/v1/admin/employees/options", "user-svc", "A/SA", false, ""},
-	{"PUT", "/api/v1/admin/employees/{id}", "user-svc", "SA", false, ""},
-	{"POST", "/api/v1/admin/employees/{id}/status", "user-svc", "SA", false, ""},
-	{"POST", "/api/v1/admin/employees/{id}/reset-password", "user-svc", "SA", false, ""},
-	{"GET", "/api/v1/admin/suppliers", "user-svc", "A/SA", true, ""},
-	{"GET", "/api/v1/admin/suppliers/{id}", "user-svc", "A/SA", true, ""},
-	{"POST", "/api/v1/admin/suppliers/{id}/approve", "user-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/suppliers/{id}/reject", "user-svc", "A/SA", false, ""},
-	{"PUT", "/api/v1/admin/suppliers/{id}", "user-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/suppliers/{id}/status", "user-svc", "A/SA", false, ""},
-	{"PUT", "/api/v1/admin/suppliers/{id}/tags", "user-svc", "A/SA", false, ""},
-	{"DELETE", "/api/v1/admin/suppliers/{id}/tags/{category}", "user-svc", "A/SA", false, ""},
+	{"GET", "/api/v1/auth/challenge", "user-svc", "公", false},
+	{"POST", "/api/v1/auth/otp/send", "user-svc", "公", false},
+	{"POST", "/api/v1/auth/register", "user-svc", "公", false},
+	{"POST", "/api/v1/auth/login", "user-svc", "公", false},
+	{"POST", "/api/v1/auth/refresh", "user-svc", "公", false},
+	{"POST", "/api/v1/auth/logout", "user-svc", "登录", false},
+	{"POST", "/api/v1/auth/change-password", "user-svc", "登录", false},
+	{"POST", "/api/v1/auth/password-reset/otp/send", "user-svc", "公", false},
+	{"POST", "/api/v1/auth/password-reset", "user-svc", "公", false},
+	{"GET", "/api/v1/users/me", "user-svc", "登录", true},
+	{"PUT", "/api/v1/users/me/name", "user-svc", "登录", false},
+	{"POST", "/api/v1/users/me/certificate/reissue", "user-svc", "登录", false},
+	{"GET", "/api/v1/admin/certificates", "user-svc", "A/SA", true},
+	{"POST", "/api/v1/admin/certificates/{cert_id}/revoke", "user-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/certificates/verify", "user-svc", "A/SA", false},
+	{"GET", "/api/v1/admin/customers", "user-svc", "S/A/SA", true},
+	{"GET", "/api/v1/admin/customers/{id}", "user-svc", "S/A/SA", true},
+	{"PUT", "/api/v1/admin/customers/{id}/sales", "user-svc", "A/SA", false},
+	{"GET", "/api/v1/admin/employees", "user-svc", "SA", true},
+	{"POST", "/api/v1/admin/employees", "user-svc", "SA", false},
+	{"GET", "/api/v1/admin/employees/{id}", "user-svc", "SA", false},
+	{"GET", "/api/v1/admin/employees/options", "user-svc", "A/SA", false},
+	{"PUT", "/api/v1/admin/employees/{id}", "user-svc", "SA", false},
+	{"POST", "/api/v1/admin/employees/{id}/status", "user-svc", "SA", false},
+	{"POST", "/api/v1/admin/employees/{id}/reset-password", "user-svc", "SA", false},
+	{"GET", "/api/v1/admin/suppliers", "user-svc", "A/SA", true},
+	{"GET", "/api/v1/admin/suppliers/{id}", "user-svc", "A/SA", true},
+	{"POST", "/api/v1/admin/suppliers/{id}/approve", "user-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/suppliers/{id}/reject", "user-svc", "A/SA", false},
+	{"PUT", "/api/v1/admin/suppliers/{id}", "user-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/suppliers/{id}/status", "user-svc", "A/SA", false},
+	{"PUT", "/api/v1/admin/suppliers/{id}/tags", "user-svc", "A/SA", false},
+	{"DELETE", "/api/v1/admin/suppliers/{id}/tags/{category}", "user-svc", "A/SA", false},
 
 	// §9.2 product-svc（含优惠券模块）
-	{"GET", "/api/v1/products", "product-svc", "公", true, "product_list"},
-	{"GET", "/api/v1/products/{id}", "product-svc", "公", true, ""},
-	{"GET", "/api/v1/categories", "product-svc", "公", false, ""},
-	{"GET", "/api/v1/admin/products", "product-svc", "A/SA", true, ""},
-	{"GET", "/api/v1/admin/products/{id}", "product-svc", "A/SA", true, ""},
-	{"POST", "/api/v1/admin/products", "product-svc", "A/SA", false, ""},
-	{"PUT", "/api/v1/admin/products/{id}", "product-svc", "A/SA", false, ""},
-	{"DELETE", "/api/v1/admin/products/{id}", "product-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/products/{id}/status", "product-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/media/presign", "product-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/media", "product-svc", "A/SA", false, ""},
-	{"GET", "/api/v1/coupons/available", "product-svc", "C", false, ""},
-	{"GET", "/api/v1/promotions", "product-svc", "公", false, ""},
-	{"GET", "/api/v1/admin/coupon-templates", "product-svc", "A/SA", true, ""},
-	{"POST", "/api/v1/admin/coupon-templates", "product-svc", "A/SA", false, ""},
-	{"PUT", "/api/v1/admin/coupon-templates/{id}", "product-svc", "A/SA", false, ""},
-	{"DELETE", "/api/v1/admin/coupon-templates/{id}", "product-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/admin/coupons/issue", "product-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/sales/coupons/issue", "product-svc", "S", false, ""},
-	{"GET", "/api/v1/sales/coupon-templates", "product-svc", "S", false, ""},
-	{"GET", "/api/v1/admin/coupons/stats", "product-svc", "A/SA", false, ""},
-	{"GET", "/api/v1/admin/coupons/usages", "product-svc", "A/SA", false, ""},
+	{"GET", "/api/v1/products", "product-svc", "公", true},
+	{"GET", "/api/v1/products/{id}", "product-svc", "公", true},
+	{"GET", "/api/v1/categories", "product-svc", "公", false},
+	{"GET", "/api/v1/admin/products", "product-svc", "A/SA", true},
+	{"GET", "/api/v1/admin/products/{id}", "product-svc", "A/SA", true},
+	{"POST", "/api/v1/admin/products", "product-svc", "A/SA", false},
+	{"PUT", "/api/v1/admin/products/{id}", "product-svc", "A/SA", false},
+	{"DELETE", "/api/v1/admin/products/{id}", "product-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/products/{id}/status", "product-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/media/presign", "product-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/media", "product-svc", "A/SA", false},
+	{"GET", "/api/v1/coupons/available", "product-svc", "C", false},
+	{"GET", "/api/v1/promotions", "product-svc", "公", false},
+	{"GET", "/api/v1/admin/coupon-templates", "product-svc", "A/SA", true},
+	{"POST", "/api/v1/admin/coupon-templates", "product-svc", "A/SA", false},
+	{"PUT", "/api/v1/admin/coupon-templates/{id}", "product-svc", "A/SA", false},
+	{"DELETE", "/api/v1/admin/coupon-templates/{id}", "product-svc", "A/SA", false},
+	{"POST", "/api/v1/admin/coupons/issue", "product-svc", "A/SA", false},
+	{"POST", "/api/v1/sales/coupons/issue", "product-svc", "S", false},
+	{"GET", "/api/v1/sales/coupon-templates", "product-svc", "S", false},
+	{"GET", "/api/v1/admin/coupons/stats", "product-svc", "A/SA", false},
+	{"GET", "/api/v1/admin/coupons/usages", "product-svc", "A/SA", false},
 
 	// §9.3 order-svc
-	{"POST", "/api/v1/orders", "order-svc", "C", false, ""},
-	{"GET", "/api/v1/orders", "order-svc", "登录", true, "order_list"},
-	{"GET", "/api/v1/orders/{id}", "order-svc", "C/S/I/SUP/A/SA", true, ""},
-	{"POST", "/api/v1/orders/{id}/cancel", "order-svc", "C/A/SA", false, ""},
-	{"GET", "/api/v1/orders/{id}/contract", "order-svc", "C", true, PartialContractRaw},
-	{"POST", "/api/v1/orders/{id}/contract/signatures", "order-svc", "C", false, ""},
-	{"POST", "/api/v1/orders/{id}/payments", "order-svc", "C", false, ""},
-	{"GET", "/api/v1/orders/{id}/payments/latest", "order-svc", "C/S/I/SUP/A/SA", false, ""},
-	{"GET", "/api/v1/payments/{payment_no}", "order-svc", "C", false, ""},
-	{"POST", "/api/v1/cashier/{payment_no}/confirm", "order-svc", "C", false, ""},
-	{"POST", "/api/v1/cashier/{payment_no}/cancel", "order-svc", "C", false, ""},
-	{"POST", "/api/v1/orders/{id}/acceptance", "order-svc", "C", false, ""},
-	{"PUT", "/api/v1/orders/{id}/assignment", "order-svc", "A/SA", false, ""},
-	{"POST", "/api/v1/orders/{id}/production", "order-svc", "I", false, ""},
-	{"POST", "/api/v1/orders/{id}/progress", "order-svc", "I", false, ""},
-	{"POST", "/api/v1/orders/{id}/qc", "order-svc", "I", false, ""},
-	{"POST", "/api/v1/orders/{id}/shipment", "order-svc", "S/A/SA", false, ""},
-	{"POST", "/api/v1/orders/{id}/shipment/bl", "order-svc", "S/A/SA", false, ""},
-	{"POST", "/api/v1/orders/{id}/media/presign", "order-svc", "I/S/A/SA", false, ""},
-	{"GET", "/api/v1/orders/{id}/media/download", "order-svc", "C/S/I/SUP/A/SA", false, ""},
-	{"GET", "/api/v1/admin/ops/saga-compensations", "order-svc", "SA", true, ""},
-	{"POST", "/api/v1/admin/ops/saga-compensations/{id}/replay", "order-svc", "SA", false, ""},
-	{"GET", "/api/v1/admin/ops/payment-reopen-exhausted", "order-svc", "SA", false, ""},
-	{"GET", "/api/v1/admin/ops/stuck-orders", "order-svc", "SA", false, ""},
-	{"POST", "/api/v1/admin/ops/stuck-orders/{id}/finish", "order-svc", "SA", false, ""},
+	{"POST", "/api/v1/orders", "order-svc", "C", false},
+	{"GET", "/api/v1/orders", "order-svc", "登录", true},
+	{"GET", "/api/v1/orders/{id}", "order-svc", "C/S/I/SUP/A/SA", true},
+	{"POST", "/api/v1/orders/{id}/cancel", "order-svc", "C/A/SA", false},
+	{"GET", "/api/v1/orders/{id}/contract", "order-svc", "C", true},
+	{"POST", "/api/v1/orders/{id}/contract/signatures", "order-svc", "C", false},
+	{"POST", "/api/v1/orders/{id}/payments", "order-svc", "C", false},
+	{"GET", "/api/v1/orders/{id}/payments/latest", "order-svc", "C/S/I/SUP/A/SA", false},
+	{"GET", "/api/v1/payments/{payment_no}", "order-svc", "C", false},
+	{"POST", "/api/v1/cashier/{payment_no}/confirm", "order-svc", "C", false},
+	{"POST", "/api/v1/cashier/{payment_no}/cancel", "order-svc", "C", false},
+	{"POST", "/api/v1/orders/{id}/acceptance", "order-svc", "C", false},
+	{"PUT", "/api/v1/orders/{id}/assignment", "order-svc", "A/SA", false},
+	{"POST", "/api/v1/orders/{id}/production", "order-svc", "I", false},
+	{"POST", "/api/v1/orders/{id}/progress", "order-svc", "I", false},
+	{"POST", "/api/v1/orders/{id}/qc", "order-svc", "I", false},
+	{"POST", "/api/v1/orders/{id}/shipment", "order-svc", "S/A/SA", false},
+	{"POST", "/api/v1/orders/{id}/shipment/bl", "order-svc", "S/A/SA", false},
+	{"POST", "/api/v1/orders/{id}/media/presign", "order-svc", "I/S/A/SA", false},
+	{"GET", "/api/v1/orders/{id}/media/download", "order-svc", "C/S/I/SUP/A/SA", false},
+	{"GET", "/api/v1/admin/ops/saga-compensations", "order-svc", "SA", true},
+	{"POST", "/api/v1/admin/ops/saga-compensations/{id}/replay", "order-svc", "SA", false},
+	{"GET", "/api/v1/admin/ops/payment-reopen-exhausted", "order-svc", "SA", false},
+	{"GET", "/api/v1/admin/ops/stuck-orders", "order-svc", "SA", false},
+	{"POST", "/api/v1/admin/ops/stuck-orders/{id}/finish", "order-svc", "SA", false},
 
 	// §9.4 sourcing-svc
-	{"GET", "/api/v1/sourcing", "sourcing-svc", "A/SA/S/SUP", true, "sourcing_list"},
-	{"GET", "/api/v1/sourcing/{id}", "sourcing-svc", "A/SA/S/SUP", true, ""},
-	{"POST", "/api/v1/sourcing/{id}/bids", "sourcing-svc", "SUP", false, ""},
-	{"GET", "/api/v1/sourcing/bids", "sourcing-svc", "SUP", true, "bid_list"},
-	{"POST", "/api/v1/sourcing/{id}/select", "sourcing-svc", "SA", false, ""},
-	{"GET", "/api/v1/sourcing/suppliers", "sourcing-svc", "SA", false, ""},
-	{"GET", "/api/v1/sourcing/suppliers/stats", "sourcing-svc", "A/SA", false, ""},
+	{"GET", "/api/v1/sourcing", "sourcing-svc", "A/SA/S/SUP", true},
+	{"GET", "/api/v1/sourcing/{id}", "sourcing-svc", "A/SA/S/SUP", true},
+	{"POST", "/api/v1/sourcing/{id}/bids", "sourcing-svc", "SUP", false},
+	{"GET", "/api/v1/sourcing/bids", "sourcing-svc", "SUP", true},
+	{"POST", "/api/v1/sourcing/{id}/select", "sourcing-svc", "SA", false},
+	{"GET", "/api/v1/sourcing/suppliers", "sourcing-svc", "SA", false},
+	{"GET", "/api/v1/sourcing/suppliers/stats", "sourcing-svc", "A/SA", false},
 
 	// §9.5 notify-svc（/ws/chat 不经 gateway，不登记）
-	{"GET", "/api/v1/notifications", "notify-svc", "登录", true, "notification_list"},
-	{"GET", "/api/v1/notifications/unread-count", "notify-svc", "登录", false, ""},
-	{"POST", "/api/v1/notifications/{id}/read", "notify-svc", "登录", false, ""},
-	{"POST", "/api/v1/notifications/read-all", "notify-svc", "登录", false, ""},
-	{"GET", "/api/v1/conversations/{id}/messages", "notify-svc", "C/S", false, ""},
-	{"GET", "/api/v1/conversations", "notify-svc", "登录", true, "conversation_list"},
-	{"GET", "/api/v1/conversations/unread-count", "notify-svc", "登录", false, ""},
-	{"POST", "/api/v1/conversations/{id}/read", "notify-svc", "C/S", false, ""},
+	{"GET", "/api/v1/notifications", "notify-svc", "登录", true},
+	{"GET", "/api/v1/notifications/unread-count", "notify-svc", "登录", false},
+	{"POST", "/api/v1/notifications/{id}/read", "notify-svc", "登录", false},
+	{"POST", "/api/v1/notifications/read-all", "notify-svc", "登录", false},
+	{"GET", "/api/v1/conversations/{id}/messages", "notify-svc", "C/S", false},
+	{"GET", "/api/v1/conversations", "notify-svc", "登录", true},
+	{"GET", "/api/v1/conversations/unread-count", "notify-svc", "登录", false},
+	{"POST", "/api/v1/conversations/{id}/read", "notify-svc", "C/S", false},
 
-	// §9.6 gateway 自有（/health /ready 只由 cmd 注册在 admin 端口，业务端口不注册）
-	{"GET", "/health", TargetGateway, "公", false, ""},
-	{"GET", "/ready", TargetGateway, "公", false, ""},
-	{"GET", "/metrics", TargetGateway, "公", false, ""},
-	{"GET", "/static/vendor/*", TargetGateway, "公", false, ""},
-	{"GET", "/static/app/*", TargetGateway, "公", false, ""},
-	{"GET", "/", TargetGateway, "公", true, "auth_blocks"},
-	{"GET", "/login", TargetGateway, "公", true, ""},
-	{"GET", "/register", TargetGateway, "公", true, ""},
-	{"GET", "/cart", TargetGateway, "公", true, ""},
-	{"GET", "/admin", TargetGateway, "登录", false, ""},
-	{"GET", "/supplier", TargetGateway, "SUP", true, ""},
-	{"GET", "/api/v1/dashboard", TargetGateway, "S/I/A/SA", true, ""},
-	{"GET", "/api/v1/admin/audit-logs", TargetGateway, "SA", true, "audit_list"},
-	{"GET", "/api/v1/cashier/{payment_no}", TargetGateway, "C", true, ""},
-	{"GET", "/api/docs", TargetGateway, "公", false, ""},
-	{"GET", "/api/docs/openapi.json", TargetGateway, "公", false, ""},
+	// §9.6 gateway 自有（/health /ready 只经 NewAdminRouter 注册在 admin 端口，业务端口不注册）
+	{"GET", HealthPath, TargetGateway, "公", false},
+	{"GET", ReadyPath, TargetGateway, "公", false},
+	{"GET", MetricsPath, TargetGateway, "公", false},
+	{"GET", StaticVendorPrefix + "/*", TargetGateway, "公", false},
+	{"GET", StaticAppPrefix + "/*", TargetGateway, "公", false},
+	{"GET", "/", TargetGateway, "公", true},
+	{"GET", "/login", TargetGateway, "公", true},
+	{"GET", "/register", TargetGateway, "公", true},
+	{"GET", "/cart", TargetGateway, "公", true},
+	{"GET", "/admin", TargetGateway, "登录", false},
+	{"GET", "/supplier", TargetGateway, "SUP", true},
+	{"GET", "/api/v1/dashboard", TargetGateway, "S/I/A/SA", true},
+	{"GET", "/api/v1/admin/audit-logs", TargetGateway, "SA", true},
+	{"GET", "/api/v1/cashier/{payment_no}", TargetGateway, "C", true},
+	{"GET", DocsPath, TargetGateway, "公", false},
+	{"GET", DocsJSONPath, TargetGateway, "公", false},
 }
 
-// DeadLetterServices 是 §九 通用约定 ⑥ 的 {service} 白名单（恰五个，无 ca-svc）。
-var DeadLetterServices = []string{"order-svc", "user-svc", "sourcing-svc", "product-svc", "notify-svc"}
+// RESTServices 是经 gateway 反代的五个 REST 下游（§2.5 拓扑表登记；不含 ca-svc——gateway 既不反代
+// 也不 gRPC 调用它，合同 HTML 由 order-svc 透传）。cmd 的 env 绑定、出站 REST 客户端与
+// dead-letters 白名单都引用这一份。只读：调用方不得就地改写。
+var RESTServices = []string{"user-svc", "product-svc", "order-svc", "sourcing-svc", "notify-svc"}
+
+// DeadLetterServices 是 §九 通用约定 ⑥ 的 {service} 白名单，即全部 REST 下游（恰五个，无 ca-svc）。
+var DeadLetterServices = RESTServices
+
+// dead-letters 两行的路径模板：compileRoutes 把 {service} 展开为白名单内的具体服务，
+// deadLetterPattern 在 {service} 非法（仅形态命中）时原样回填。两处共用，保证展开前后同形。
+const (
+	deadLettersPattern       = "/api/v1/admin/ops/{service}/dead-letters"
+	deadLettersReplayPattern = deadLettersPattern + "/{id}/replay"
+)
 
 // compiledRoute 是启动期预编译的路由：逐段模板 + 静态段计数（优先级判据）。
 type compiledRoute struct {
@@ -179,7 +185,7 @@ type compiledRoute struct {
 	wildcard    bool
 }
 
-// compiledRoutes 在包初始化时构建一次，热路径只做逐段比对，不编译正则、不分配。
+// compiledRoutes 在包初始化时构建一次；热路径复用预编译结果做逐段比对，不编译正则、不重建路由表。
 var compiledRoutes = compileRoutes()
 
 func compileRoutes() []compiledRoute {
@@ -189,8 +195,8 @@ func compileRoutes() []compiledRoute {
 	// 展开后是同一组具体路由，集合去重由 TestRouteTableMatchesSection9 守护。
 	for _, svc := range DeadLetterServices {
 		specs = append(specs,
-			routeSpec{"GET", "/api/v1/admin/ops/" + svc + "/dead-letters", svc, "SA", false, ""},
-			routeSpec{"POST", "/api/v1/admin/ops/" + svc + "/dead-letters/{id}/replay", svc, "SA", false, ""},
+			routeSpec{"GET", strings.Replace(deadLettersPattern, "{service}", svc, 1), svc, "SA", false},
+			routeSpec{"POST", strings.Replace(deadLettersReplayPattern, "{service}", svc, 1), svc, "SA", false},
 		)
 	}
 
@@ -208,7 +214,7 @@ func compileRoutes() []compiledRoute {
 		out = append(out, compiledRoute{
 			route: Route{
 				Method: s.method, Pattern: s.pattern, Target: s.target,
-				Roles: roles, RequireAuth: requireAuth, Page: s.page, Partial: s.partial,
+				Roles: roles, RequireAuth: requireAuth, Page: s.page,
 			},
 			segments: segs, staticCount: static, wildcard: wildcard,
 		})
@@ -216,9 +222,9 @@ func compileRoutes() []compiledRoute {
 	return out
 }
 
-// RegisterRoutes 返回 §9.1–§9.6 的完整路由登记（含展开后的 dead-letters 具体路由）。
+// AllRoutes 返回 §9.1–§9.6 的完整路由登记（含展开后的 dead-letters 具体路由）。
 // 返回值为新建切片，元素内的 Roles 指向启动期预编译的只读数组。
-func RegisterRoutes() []Route {
+func AllRoutes() []Route {
 	out := make([]Route, 0, len(compiledRoutes))
 	for i := range compiledRoutes {
 		out = append(out, compiledRoutes[i].route)
@@ -253,7 +259,7 @@ func ResolveRoute(method, path string) (Route, bool) {
 	if best >= 0 {
 		return compiledRoutes[best].route, true
 	}
-	if isDeadLetterShape(segs) {
+	if isDeadLetterShape(method, segs) {
 		return Route{Method: method, Pattern: deadLetterPattern(method), RequireAuth: true,
 			Roles: []string{jwtx.RoleSeniorAdmin}}, true
 	}
@@ -291,9 +297,9 @@ func (c *compiledRoute) match(segs []string) bool {
 	return true
 }
 
-// isDeadLetterShape 判定路径是否为 dead-letters 两行的形态（用于把非法 {service}
-// 与「未知路径」区分开：前者 400、后者 404）。
-func isDeadLetterShape(segs []string) bool {
+// isDeadLetterShape 判定 (method, path) 是否为 dead-letters 两行的形态（用于把非法 {service}
+// 与「未知路径 / 非法方法」区分开：前者 400、后者 404）。
+func isDeadLetterShape(method string, segs []string) bool {
 	if len(segs) != 6 && len(segs) != 8 {
 		return false
 	}
@@ -301,16 +307,16 @@ func isDeadLetterShape(segs []string) bool {
 		return false
 	}
 	if len(segs) == 6 {
-		return true
+		return method == http.MethodGet
 	}
-	return segs[6] != "" && segs[7] == "replay"
+	return method == http.MethodPost && segs[6] != "" && segs[7] == "replay"
 }
 
 func deadLetterPattern(method string) string {
 	if method == http.MethodPost {
-		return "/api/v1/admin/ops/{service}/dead-letters/{id}/replay"
+		return deadLettersReplayPattern
 	}
-	return "/api/v1/admin/ops/{service}/dead-letters"
+	return deadLettersPattern
 }
 
 // expandRoles 把 §九 角色缩写展开为 jwtx 常量（角色词汇单一事实源，禁硬编码）。

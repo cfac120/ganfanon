@@ -321,7 +321,7 @@
 | AD20 | **出运登记表单（销售；A / SA 可代为操作，§9.3）**：船名/航次/柜号/ETD/备注，提交写入 shipping 表（与 AD21 提单生成为一次操作，无中间"确认"点击）；**唯一 409 处理例外：仅当响应 `message="order already shipped"` 时刷新订单详情并提示「订单已出运」，不得宣称本次写入成功，也不得把其他 409 当成功** | FF7 |
 | AD21 | 提单生成（销售，紧接 AD20）：系统根据 shipping 表数据 + 订单产品明细组装提单 → 浏览器端 **jsPDF 生成 PDF Blob**（`window.print()` 仅用于本地打印、不参与上传链路）→ 预签名 PUT 直传 `order-media`（**私有** bucket；**上传前须先经 `POST /api/v1/orders/{id}/media/presign`（body `{"purpose":"bl","content_type":"application/pdf"}`）取 `object_key` + PUT URL**，§9.3）→ 提交 `object_key` 由后端落库（同笔登记 `purpose=bl`）→ **落库成功即推进 QC_PASSED → SHIPPED**（上传失败则状态不变、可重试） | FF8, FW14 |
 | AD22 | 取消订单操作：按取消时所处阶段执行不同 Saga 补偿（OR7-OR8），展示确认对话框列出将执行的操作（退定金 / 合同作废 / 中止竞价 / 券回滚）；**IN_PRODUCTION ~ QC_PASSED 区间须明确警示"不退定金、已核销优惠券不予退回"**。**取消入口仅对管理 / 高级管理可见**（客户侧取消走 CL44）；销售与驻场监造不渲染该按钮——`POST /api/v1/orders/{id}/cancel` 角色为 C / A / SA（§9.3），销售 / 驻场监造点击必 403 | OR7-OR8 |
-| AD73 | **指派驻场监造**：**assignment 的 200 响应仍严格使用 OR11 详情字段集，不含 `inspector_id`；前端在 200 后保留并展示本次已选中的监造值，不得要求服务端另扩字段或从快照读取该值。**`PUT /api/v1/orders/{id}/assignment`（`RequireRole(admin, senior_admin)`），从 `inspector` 角色用户下拉选定（**数据源 `GET /api/v1/admin/employees/options?role=inspector`**，A/SA 可见——员工全量列表为 SA 独占，无本端点则 admin 视角无数据可填）。**仅 SUPPLIER_SELECTED 及之后可用**，入参需校验目标用户确为 `inspector` 角色；**无自动分配规则**（MVP 仅后台人工指派） | OR15, U7 |
+| AD73 | **指派驻场监造**：**assignment 的 200 响应仍严格使用 OR11 详情字段集，不含 `inspector_id`；前端在 200 后保留并展示本次已选中的监造值，不得要求服务端另扩字段或从快照读取该值。**`PUT /api/v1/orders/{id}/assignment`（`RequireRole(admin, senior_admin)`），从 `inspector` 角色用户下拉选定（**数据源 `GET /api/v1/admin/employees/options?role=inspector`**，A/SA 可见——员工全量列表为 SA 独占，无本端点则 admin 视角无数据可填）。**仅 CONFIRMED 至 IN_PRODUCTION（含两端）五态可用**，入参需校验目标用户确为 `inspector` 角色；**无自动分配规则**（MVP 仅后台人工指派） | OR15, U7 |
 
 ### 3.5 进度更新（驻场监造）
 

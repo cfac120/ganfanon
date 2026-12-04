@@ -62,7 +62,7 @@ CeramicTrade — 陶瓷餐具外贸管理系统。Go monorepo，**8 个微服务
 
 **订单、寻源与通知**
 - 订单 10 态以 OR1 为单一事实源，非法迁移统一 `FailedPrecondition`（409）；推进走 `version` 乐观锁；9 个状态时间戳列是状态时间线唯一数据源。—— OR1 / OR14 / O1
-- orders 必须有 `sales_id` / `supplier_id` / `inspector_id` 三个"当前负责人"列（发布方据此预解析 `target_user_ids`），**无 `coordinator_id`**；三列与 `customer_name` / `sales_name` 的一次性快照口径相反（改名事件仅审计账、不回写）。驻场监造在 SUPPLIER_SELECTED 后指派，未指派则 FF1 拒绝且不推 #11 / #17。—— O1 / GC18 / EV3 / OR15 / FF1
+- orders 必须有 `sales_id` / `supplier_id` / `inspector_id` 三个"当前负责人"列（发布方据此预解析 `target_user_ids`），**无 `coordinator_id`**；三列与 `customer_name` / `sales_name` 的一次性快照口径相反（改名事件仅审计账、不回写）。驻场监造指派窗口 = CONFIRMED 至 IN_PRODUCTION（含两端）五态，未指派则 FF1 拒绝且不推 #11 / #17。—— O1 / GC18 / EV3 / OR15 / FF1
 - 一个订单只允许一个供应商：寻源按订单粒度生成单个，匹配 = 材质全量覆盖 + 副本 `status='active'` + 所涉材质行**最低**质量等级 ≥ 要求；结果在生成时落 `sourcing_invitations` 快照（后续标签 / 账号变更不回溯）。—— S1 / S2 / S4
 - 通知目标双轨制：`target_user_ids`（发布方解析）/ `target_roles`（仅 #22，notify-svc 经 `ListUserIDsByRole` 解析）；notify-svc **不反向查询业务实体**。`event_id` = Outbox 行 id 或直接发布方 UUID，随 payload 顶层传递，是 `processed_events` 与 inbox `{event_id,target_user_id}` 幂等键的取值源。—— GC18 / N18 / N21 / §2.2
 - #30（订单已取消）单一投递：一律由 `order.cancelled.notified` 承载，服务间 `order.cancelled` 只有 sourcing-svc 消费；**不得为已具名事件另发独立通知**（新 `event_id` 会突破 inbox 幂等）。—— OR9 / S17 / §2.2
@@ -92,11 +92,12 @@ user-svc 是要素齐全的参考实现，后续服务以它为模板；**完整
 | REST 身份 / 角色门禁（`JWTAuth` 自行验签 / `RequireRole` / `CtxUserID` / `CtxUserRole`）、`PagingQuery`、限流 | `pkg/middleware` |
 | 角色词汇（6 角色单一事实源，禁硬编码 `"sales"`） | `pkg/jwtx/roles.go` |
 | 地域词汇（国家 249 / 区域 9 / 语言 13） | `pkg/locale` |
+| 审计字段固定取值（`AuditResourceNone` / `AuditUserAnonymous` 恒 `"-"`，禁留空；result 为 `ResultSuccess` / `ResultFailed` / `ResultRejected`；各服务以常量别名引用，禁散落同值字面量） | `pkg/logger/audit.go` |
 | 证书验签 `reason` → `reason_code` / 文案（user-svc 与 order-svc 共用） | `pkg/certreason` |
 | 探针（REST `HealthHandler` / `ReadyHandler`；gRPC `RegisterGRPCHealth`） | `pkg/health` |
 | 链路追踪（`Init(ctx, serviceName, endpoint)`，**失败降级 noop、不阻断启动**） | `pkg/otelx` |
-| 事件投递（Outbox worker / 信封）、错误映射（E1–E13）、DB / Redis / gRPC 基建 | `pkg/outbox`、`pkg/apperr`、`pkg/db`、`pkg/grpcx` |
-| 纯技术测试 helper（`JSONContext` / `QueryContext` / `ObserverLogger` / `BubbleSafeLogger`） | `pkg/testutil` |
+| 事件投递（Outbox worker / 信封）、错误映射（E1–E13）与链上 `AppError` 提取（`As`，指针形态优先）、DB / Redis / gRPC 基建 | `pkg/outbox`、`pkg/apperr`、`pkg/db`、`pkg/grpcx` |
+| 纯技术测试 helper（`JSONContext` / `QueryContext` / `ObserverLogger` / `BubbleSafeLogger` / `AuditField`） | `pkg/testutil` |
 
 硬规则：
 

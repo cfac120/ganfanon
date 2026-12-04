@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 
 	"go.opentelemetry.io/otel/trace"
@@ -119,6 +120,17 @@ func (e AppError) Is(target error) bool {
 	default:
 		return false
 	}
+}
+
+// As 从 err 链中取出 AppError，两种承载形态都识别：*AppError（WithMessage 与下游业务
+// envelope 的形态）优先，其次 AppError 值（RESTClient 等以值包装的形态）。
+// 取不到（含链中只有 typed-nil 指针）时返回 false，由调用方回落各自的兜底码。
+func As(err error) (AppError, bool) {
+	if ae, ok := errors.AsType[*AppError](err); ok && ae != nil {
+		return *ae, true
+	}
+	ae, ok := errors.AsType[AppError](err)
+	return ae, ok
 }
 
 // WithMessage 返回一个新的 AppError，其 Message 字段替换为 msg。

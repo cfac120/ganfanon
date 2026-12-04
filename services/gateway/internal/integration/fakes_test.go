@@ -9,21 +9,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/cfac120/ganfanon/services/gateway/internal/auditlog"
-	"github.com/cfac120/ganfanon/services/gateway/internal/dashboard"
-	"github.com/cfac120/ganfanon/services/gateway/internal/webrender"
 	"github.com/stretchr/testify/require"
 )
 
-func newMiniRedis(t *testing.T) *miniredis.Miniredis {
-	t.Helper()
-	return miniredis.RunT(t)
-}
-
 // upstreamCall 记录下游实际收到的请求要素。
 type upstreamCall struct {
-	Method, Path, RawQuery, Authorization, XUserID, XUserRole, XFF, Body string
+	Method, Path, RawQuery, Authorization, XUserID, XFF, Body string
 }
 
 // upstreamMux 是五个下游共用的 httptest 替身：按路径注册响应，未注册走缺省。
@@ -43,7 +35,7 @@ func newUpstreamMux(t *testing.T) *upstreamMux {
 		u.calls = append(u.calls, upstreamCall{
 			Method: r.Method, Path: r.URL.Path, RawQuery: r.URL.RawQuery,
 			Authorization: r.Header.Get("Authorization"), XUserID: r.Header.Get("X-User-ID"),
-			XUserRole: r.Header.Get("X-User-Role"), XFF: r.Header.Get("X-Forwarded-For"), Body: string(body),
+			XFF: r.Header.Get("X-Forwarded-For"), Body: string(body),
 		})
 		h := u.routes[r.Method+" "+r.URL.Path]
 		if h == nil {
@@ -148,41 +140,6 @@ func (f *esFake) set(status int, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.status, f.body = status, body
-}
-
-// adminViewToDTO 把 dashboard.AdminView 适配为 webrender 的展示 DTO（cmd 同款适配）。
-func adminViewToDTO(v dashboard.AdminView) *webrender.DashboardPageData {
-	out := &webrender.DashboardPageData{}
-	for _, name := range []string{"order", "user", "product", "payment", "sourcing"} {
-		card := webrender.DashboardCard{Name: name, Degraded: v.Degraded[name]}
-		out.Cards = append(out.Cards, card)
-	}
-	for _, r := range v.Regions {
-		out.Regions = append(out.Regions, webrender.DashboardRegionRow{
-			RegionID: r.RegionID, RegionName: r.RegionName, OrderCount: r.OrderCount,
-			TotalAmount: r.TotalAmount, Currency: r.CurrencyCode,
-		})
-	}
-	for _, c := range v.OrderCategories {
-		out.Categories = append(out.Categories, webrender.DashboardCategoryRow{
-			Code: c.Code, Name: c.Name, OrderCount: c.OrderCount, TotalAmount: c.TotalAmount, Currency: c.CurrencyCode,
-		})
-	}
-	for _, c := range v.ProductCategories {
-		out.Categories = append(out.Categories, webrender.DashboardCategoryRow{Code: c.Code, Name: c.Name, Count: c.Count})
-	}
-	return out
-}
-
-func auditPageToDTO(p auditlog.Page) *webrender.AuditPageData {
-	out := &webrender.AuditPageData{Total: p.Total, Page: p.Page, PageSize: p.PageSize}
-	for _, it := range p.Items {
-		out.Items = append(out.Items, webrender.AuditRow{
-			Timestamp: it.Timestamp, Service: it.Service, UserID: it.UserID, Action: it.Action,
-			Resource: it.Resource, Result: it.Result, TraceID: it.TraceID,
-		})
-	}
-	return out
 }
 
 // jsonBody 把响应体解析为 map，供断言。

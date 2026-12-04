@@ -14,10 +14,10 @@ type CurrentUserPageData struct {
 	Role               string `json:"role"`
 	Language           string `json:"language"`
 	Country            string `json:"country"`
-	RegionID           int `json:"region_id"`
+	RegionID           int    `json:"region_id"`
 	RegionName         string
 	Status             string `json:"status"`
-	MustChangePassword bool `json:"must_change_password"`
+	MustChangePassword bool   `json:"must_change_password"`
 	SalesID            string `json:"sales_id"`
 	CertID             string `json:"cert_id"`
 	CertStatus         string `json:"cert_status"`
@@ -32,23 +32,11 @@ type ErrorPageData struct {
 	TraceID string
 }
 
-// MoneyView 保留上游十进制字符串与币种，不做乘除。
-type MoneyView struct {
-	Amount       string `json:"amount"`
-	CurrencyCode string
-}
-
 // PaginationView 是 GC23 分页信封的展示部分。
 type PaginationView struct {
 	Total    int64 `json:"total"`
-	Page     int `json:"page"`
-	PageSize int `json:"page_size"`
-}
-
-// CursorPaginationView 是游标分页信封（notify-svc / 死信）。
-type CursorPaginationView struct {
-	Items      any `json:"items"`
-	NextCursor string `json:"next_cursor"`
+	Page     int   `json:"page"`
+	PageSize int   `json:"page_size"`
 }
 
 // ProductListItem 是 §9.2 GET /products 列表项（SPU 花色系列）。
@@ -82,7 +70,7 @@ type SKUView struct {
 	ShapeCode string `json:"shape_code"`
 	SizeLabel string `json:"size_label"`
 	Specs     string `json:"specs"`
-	MOQ       int64 `json:"moq"`
+	MOQ       int64  `json:"moq"`
 	Price     string `json:"price"`
 }
 
@@ -100,23 +88,23 @@ type ProductDetailData struct {
 	Pattern              string `json:"pattern"`
 	Category             string `json:"category"`
 	Description          template.HTML
-	Featured             bool `json:"featured"`
+	Featured             bool           `json:"featured"`
 	GalleryImages        []GalleryImage `json:"gallery_images"`
-	DetailImageURL       string `json:"detail_image_url"`
-	AvailableCouponCount *int64 `json:"available_coupon_count"`
-	SKUs                 []SKUView `json:"skus"`
+	DetailImageURL       string         `json:"detail_image_url"`
+	AvailableCouponCount *int64         `json:"available_coupon_count"`
+	SKUs                 []SKUView      `json:"skus"`
 	Quality              string
 }
 
 // HomeData 是 / 首页数据（PR22 在售推荐 + 宣传位 + 认证区块）。
 type HomeData struct {
-	Products       []ProductListItem `json:"products"`
-	Promotions     []PromotionItem `json:"promotions"`
-	Coupons        []CouponView `json:"coupons"`
-	Notifications  []NotificationItem `json:"notifications"`
-	InboxUnread    int64
-	SessionUnread  int64
-	Authenticated  bool
+	Products      []ProductListItem  `json:"products"`
+	Promotions    []PromotionItem    `json:"promotions"`
+	Coupons       []CouponView       `json:"coupons"`
+	Notifications []NotificationItem `json:"notifications"`
+	InboxUnread   int64
+	SessionUnread int64
+	Authenticated bool
 }
 
 // PromotionItem 是 §9.2 GET /promotions 的 items[]。
@@ -133,7 +121,7 @@ type CouponView struct {
 	DiscountRate  string `json:"discount_rate"`
 	CategoryScope string `json:"category_scope"`
 	Pattern       string `json:"pattern"`
-	MinOrderQty   int64 `json:"min_order_qty"`
+	MinOrderQty   int64  `json:"min_order_qty"`
 	RegionScope   string `json:"region_scope"`
 	ValidFrom     string `json:"valid_from"`
 	ValidTo       string `json:"valid_to"`
@@ -145,12 +133,12 @@ type OrderListItem struct {
 	OrderNo          string `json:"order_no"`
 	Status           string `json:"status"`
 	StatusLabel      string
-	QualityStandard  int64 `json:"quality_standard"`
+	QualityStandard  int64  `json:"quality_standard"`
 	CustomerID       string `json:"customer_id"`
 	CustomerName     string `json:"customer_name"`
 	SalesID          string `json:"sales_id"`
 	SupplierID       string `json:"supplier_id"`
-	SupplierLeadDays int64 `json:"supplier_lead_days"`
+	SupplierLeadDays int64  `json:"supplier_lead_days"`
 	CreatedAt        string `json:"created_at"`
 	TotalAmount      string `json:"total_amount"`
 	CouponAmount     string `json:"coupon_amount"`
@@ -172,22 +160,22 @@ type OrderItemView struct {
 	Spec          string `json:"spec"`
 	Category      string `json:"category"`
 	Pattern       string `json:"pattern"`
-	Qty           int64 `json:"qty"`
+	Qty           int64  `json:"qty"`
 	OriginalPrice string `json:"original_price"`
 }
 
 // QCReportView 是质检报告行；supplier 视角删除 ReportObjectKeys。
 type QCReportView struct {
-	Result           string `json:"result"`
-	ReworkReason     string `json:"rework_reason"`
+	Result           string   `json:"result"`
+	ReworkReason     string   `json:"rework_reason"`
 	ReportObjectKeys []string `json:"report_object_keys"`
-	CreatedAt        string `json:"created_at"`
+	CreatedAt        string   `json:"created_at"`
 }
 
 // ProgressView 是生产进度行。
 type ProgressView struct {
 	StageName string `json:"stage_name"`
-	Percent   int64 `json:"percent"`
+	Percent   int64  `json:"percent"`
 	Remark    string `json:"remark"`
 	CreatedAt string `json:"created_at"`
 }
@@ -204,14 +192,14 @@ type ShippingView struct {
 // OrderDetailData 是 /api/v1/orders/{id} 页面数据（OR11 详情字段集）。
 type OrderDetailData struct {
 	OrderListItem
-	OrderItems          []OrderItemView `json:"order_items"`
+	OrderItems          []OrderItemView   `json:"order_items"`
 	StatusTimestamps    []StatusTimestamp `json:"status_timestamps"`
-	PaymentNo           string `json:"payment_no"`
-	PaymentStatus       string `json:"payment_status"`
-	Shipping            *ShippingView `json:"shipping"`
-	FulfillmentProgress []ProgressView `json:"fulfillment_progress"`
-	QCReports           []QCReportView `json:"qc_reports"`
-	PreparedAt          string `json:"prepared_at"`
+	PaymentNo           string            `json:"payment_no"`
+	PaymentStatus       string            `json:"payment_status"`
+	Shipping            *ShippingView     `json:"shipping"`
+	FulfillmentProgress []ProgressView    `json:"fulfillment_progress"`
+	QCReports           []QCReportView    `json:"qc_reports"`
+	PreparedAt          string            `json:"prepared_at"`
 	ShowMoney           bool
 	ShowCustomer        bool
 	ShowQCObjectKeys    bool
@@ -246,7 +234,7 @@ type NotificationItem struct {
 	Type      string `json:"type"`
 	Title     string `json:"title"`
 	Body      string `json:"body"`
-	Read      bool `json:"read"`
+	Read      bool   `json:"read"`
 	RefType   string `json:"ref_type"`
 	RefID     string `json:"ref_id"`
 	CreatedAt string `json:"created_at"`
@@ -254,11 +242,11 @@ type NotificationItem struct {
 
 // NotificationListData 是 /api/v1/notifications 页面数据。
 type NotificationListData struct {
-	Items      []NotificationItem `json:"items"`
-	NextCursor string `json:"next_cursor"`
-	Type       string `json:"type"`
-	CreatedFrom string `json:"created_from"`
-	CreatedTo   string `json:"created_to"`
+	Items       []NotificationItem `json:"items"`
+	NextCursor  string             `json:"next_cursor"`
+	Type        string             `json:"type"`
+	CreatedFrom string             `json:"created_from"`
+	CreatedTo   string             `json:"created_to"`
 }
 
 // ConversationItem 是 N39 的会话列表行。
@@ -269,31 +257,31 @@ type ConversationItem struct {
 	PeerRole       string `json:"peer_role"`
 	LastMessage    string `json:"last_message"`
 	LastMessageAt  string `json:"last_message_at"`
-	UnreadCount    int64 `json:"unread_count"`
+	UnreadCount    int64  `json:"unread_count"`
 }
 
 // ConversationListData 是 /api/v1/conversations 页面数据。
 type ConversationListData struct {
 	Items      []ConversationItem `json:"items"`
-	NextCursor string `json:"next_cursor"`
+	NextCursor string             `json:"next_cursor"`
 }
 
 // SourcingListItem 按 §9.4 角色裁剪：内部视角为 S1 完整列（无 items/top3），
 // supplier 视角为显式白名单八字段。
 type SourcingListItem struct {
-	ID             string `json:"id"`
-	Status         string `json:"status"`
-	Deadline       string `json:"deadline"`
-	Categories     []string `json:"categories"`
-	QualityStandard int64 `json:"quality_standard"`
-	BidSubmitted   bool `json:"bid_submitted"`
-	SelectedAt     string `json:"selected_at"`
-	SupplierID     string `json:"supplier_id"`
-	CreatedAt      string `json:"created_at"`
-	OrderID        string `json:"order_id"`
-	SalesID        string `json:"sales_id"`
-	QuoteCount     int64 `json:"quote_count"`
-	InternalView   bool
+	ID              string   `json:"id"`
+	Status          string   `json:"status"`
+	Deadline        string   `json:"deadline"`
+	Categories      []string `json:"categories"`
+	QualityStandard int64    `json:"quality_standard"`
+	BidSubmitted    bool     `json:"bid_submitted"`
+	SelectedAt      string   `json:"selected_at"`
+	SupplierID      string   `json:"supplier_id"`
+	CreatedAt       string   `json:"created_at"`
+	OrderID         string   `json:"order_id"`
+	SalesID         string   `json:"sales_id"`
+	QuoteCount      int64    `json:"quote_count"`
+	InternalView    bool
 }
 
 // SourcingListData 是 /api/v1/sourcing 页面数据。
@@ -306,10 +294,10 @@ type SourcingListData struct {
 type BidView struct {
 	SourcingID    string `json:"sourcing_id"`
 	QuoteAmount   string `json:"quote_amount"`
-	QuoteLeadDays int64 `json:"quote_lead_days"`
+	QuoteLeadDays int64  `json:"quote_lead_days"`
 	CreatedAt     string `json:"created_at"`
 	UpdatedAt     string `json:"updated_at"`
-	Win           bool `json:"win"`
+	Win           bool   `json:"win"`
 	Status        string `json:"status"`
 	SupplierID    string `json:"supplier_id"`
 	SupplierName  string `json:"supplier_name"`
@@ -318,19 +306,19 @@ type BidView struct {
 
 // SourcingItemView 是 S1 明细快照行。
 type SourcingItemView struct {
-	Category      string `json:"category"`
-	QualityStandard int64 `json:"quality_standard"`
-	Qty           int64 `json:"qty"`
+	Category        string `json:"category"`
+	QualityStandard int64  `json:"quality_standard"`
+	Qty             int64  `json:"qty"`
 }
 
 // SourcingDetailData 是 /api/v1/sourcing/{id} 页面数据。
 type SourcingDetailData struct {
 	SourcingListItem
 	Items        []SourcingItemView `json:"items"`
-	Bids         []BidView `json:"bids"`
-	Top3         []BidView `json:"top3"`
-	Bid          *BidView `json:"bid"`
-	QuoteCount   int64 `json:"quote_count"`
+	Bids         []BidView          `json:"bids"`
+	Top3         []BidView          `json:"top3"`
+	Bid          *BidView           `json:"bid"`
+	QuoteCount   int64              `json:"quote_count"`
 	ManualRoster []SupplierOption
 	InternalView bool
 }
@@ -353,7 +341,7 @@ type AdminProductRow struct {
 	ProductListItem
 	Status      string `json:"status"`
 	Description string `json:"description"`
-	Featured    bool `json:"featured"`
+	Featured    bool   `json:"featured"`
 }
 
 // AdminProductListData 是 /api/v1/admin/products 页面数据。
@@ -366,9 +354,9 @@ type AdminProductListData struct {
 // AdminProductDetailData 是 /api/v1/admin/products/{id} 编辑表单数据。
 type AdminProductDetailData struct {
 	AdminProductRow
-	GalleryImages  []GalleryImage `json:"gallery_images"`
-	DetailImageURL string `json:"detail_image_url"`
-	SKUs           []AdminSKUView `json:"skus"`
+	GalleryImages  []GalleryImage   `json:"gallery_images"`
+	DetailImageURL string           `json:"detail_image_url"`
+	SKUs           []AdminSKUView   `json:"skus"`
 	Categories     []CategoryOption `json:"categories"`
 }
 
@@ -383,7 +371,7 @@ type CustomerRow struct {
 	UserID       string `json:"user_id"`
 	Email        string `json:"email"`
 	Name         string `json:"name"`
-	RegionID     int64 `json:"region_id"`
+	RegionID     int64  `json:"region_id"`
 	Country      string `json:"country"`
 	Language     string `json:"language"`
 	Status       string `json:"status"`
@@ -401,7 +389,7 @@ type CustomerListData struct {
 // OrderStatusCount 是客户详情的十状态分布行（AD52：逐状态调 orders 读 total）。
 type OrderStatusCount struct {
 	Status string `json:"status"`
-	Total  int64 `json:"total"`
+	Total  int64  `json:"total"`
 }
 
 // CustomerDetailData 是 /api/v1/admin/customers/{id} 页面数据。
@@ -413,23 +401,23 @@ type CustomerDetailData struct {
 // SupplierTag 是 U9 能力标签。
 type SupplierTag struct {
 	Category        string `json:"category"`
-	QualityStandard int64 `json:"quality_standard"`
+	QualityStandard int64  `json:"quality_standard"`
 }
 
 // SupplierRow 是 U19 供应商列表项。
 type SupplierRow struct {
-	UserID    string `json:"user_id"`
-	Email     string `json:"email"`
-	Name      string `json:"name"`
-	Country   string `json:"country"`
-	RegionID  int64 `json:"region_id"`
-	Language  string `json:"language"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
-	Tags      []SupplierTag `json:"tags"`
-	TotalBids int64 `json:"total_bids"`
-	Wins      int64 `json:"wins"`
-	WinRate   string `json:"win_rate"`
+	UserID      string        `json:"user_id"`
+	Email       string        `json:"email"`
+	Name        string        `json:"name"`
+	Country     string        `json:"country"`
+	RegionID    int64         `json:"region_id"`
+	Language    string        `json:"language"`
+	Status      string        `json:"status"`
+	CreatedAt   string        `json:"created_at"`
+	Tags        []SupplierTag `json:"tags"`
+	TotalBids   int64         `json:"total_bids"`
+	Wins        int64         `json:"wins"`
+	WinRate     string        `json:"win_rate"`
 	StatsFailed bool
 }
 
@@ -452,12 +440,12 @@ type CouponTemplateRow struct {
 	DiscountRate  string `json:"discount_rate"`
 	CategoryScope string `json:"category_scope"`
 	Pattern       string `json:"pattern"`
-	MinOrderQty   int64 `json:"min_order_qty"`
+	MinOrderQty   int64  `json:"min_order_qty"`
 	RegionScope   string `json:"region_scope"`
 	TargetScope   string `json:"target_scope"`
 	ValidFrom     string `json:"valid_from"`
 	ValidTo       string `json:"valid_to"`
-	Enabled       bool `json:"enabled"`
+	Enabled       bool   `json:"enabled"`
 	ScheduleType  string `json:"schedule_type"`
 	TriggerType   string `json:"trigger_type"`
 	CreatedAt     string `json:"created_at"`
@@ -474,9 +462,9 @@ type CouponTemplateListData struct {
 // CouponStatsRow 是 §9.2 /admin/coupons/stats 行。
 type CouponStatsRow struct {
 	TemplateID   string `json:"template_id"`
-	IssuedCount  int64 `json:"issued_count"`
-	UsedCount    int64 `json:"used_count"`
-	ExpiredCount int64 `json:"expired_count"`
+	IssuedCount  int64  `json:"issued_count"`
+	UsedCount    int64  `json:"used_count"`
+	ExpiredCount int64  `json:"expired_count"`
 }
 
 // CouponUsageRow 是 §9.2 /admin/coupons/usages 行。
@@ -493,11 +481,11 @@ type EmployeeRow struct {
 	Name               string `json:"name"`
 	Role               string `json:"role"`
 	EmployeeNo         string `json:"employee_no"`
-	RegionID           int64 `json:"region_id"`
+	RegionID           int64  `json:"region_id"`
 	Country            string `json:"country"`
 	Language           string `json:"language"`
 	Status             string `json:"status"`
-	MustChangePassword bool `json:"must_change_password"`
+	MustChangePassword bool   `json:"must_change_password"`
 	CreatedAt          string `json:"created_at"`
 }
 
@@ -538,21 +526,21 @@ type OpsRow struct {
 	OrderNo    string `json:"order_no"`
 	Action     string `json:"action"`
 	Reason     string `json:"reason"`
-	RetryCount int64 `json:"retry_count"`
+	RetryCount int64  `json:"retry_count"`
 	EventType  string `json:"event_type"`
 	CreatedAt  string `json:"created_at"`
-	Replayable bool `json:"replayable"`
+	Replayable bool   `json:"replayable"`
 	Degraded   bool
 }
 
 // OpsListData 是 /api/v1/admin/ops/saga-compensations 页面数据（同页加载其余三类）。
 type OpsListData struct {
-	SagaCompensations     []OpsRow
+	SagaCompensations      []OpsRow
 	PaymentReopenExhausted []OpsRow
-	StuckOrders           []OpsRow
-	DeadLetters           map[string][]OpsRow
-	SagaPagination        PaginationView
-	DeadLetterCursor      map[string]string
+	StuckOrders            []OpsRow
+	DeadLetters            map[string][]OpsRow
+	SagaPagination         PaginationView
+	DeadLetterCursor       map[string]string
 }
 
 // AuditRow 是 AD67 七字段。
@@ -568,9 +556,9 @@ type AuditRow struct {
 
 // AuditPageData 是 /api/v1/admin/audit-logs 页面数据。
 type AuditPageData struct {
-	Total    int64 `json:"total"`
-	Page     int `json:"page"`
-	PageSize int `json:"page_size"`
+	Total    int64      `json:"total"`
+	Page     int        `json:"page"`
+	PageSize int        `json:"page_size"`
 	Items    []AuditRow `json:"items"`
 }
 

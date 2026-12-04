@@ -61,7 +61,7 @@ func TestSessionManager_IssueAuthenticateRoundTrip(t *testing.T) {
 	m := newTestManager(t, checker)
 	tok := mintToken(t, "11111111-1111-4111-8111-111111111111", jwtx.RoleCustomer)
 
-	cookie, err := m.Issue(tok)
+	cookie, err := m.Issue(t.Context(), tok)
 	require.NoError(t, err)
 	require.NotNil(t, cookie)
 
@@ -78,7 +78,7 @@ func TestSessionManager_IssueAuthenticateRoundTrip(t *testing.T) {
 func TestSessionManager_CookieAttributes(t *testing.T) {
 	m := newTestManager(t, &fakeChecker{})
 	tok := mintToken(t, "user-attr", jwtx.RoleSales)
-	cookie, err := m.Issue(tok)
+	cookie, err := m.Issue(t.Context(), tok)
 	require.NoError(t, err)
 
 	assert.Equal(t, "ssr_session", cookie.Name)
@@ -114,7 +114,7 @@ func TestSessionManager_CookieAttributes(t *testing.T) {
 func TestSessionManager_MaxAgeMatchesTokenRemaining(t *testing.T) {
 	m := newTestManager(t, &fakeChecker{})
 	tok := mintTokenWithTTL(t, "user-ttl", jwtx.RoleCustomer, 120*time.Second)
-	cookie, err := m.Issue(tok)
+	cookie, err := m.Issue(t.Context(), tok)
 	require.NoError(t, err)
 	assert.InDelta(t, 120, cookie.MaxAge, 1)
 }
@@ -122,7 +122,7 @@ func TestSessionManager_MaxAgeMatchesTokenRemaining(t *testing.T) {
 func TestSessionManager_TamperedCookie(t *testing.T) {
 	m := newTestManager(t, &fakeChecker{})
 	tok := mintToken(t, "user-tamper", jwtx.RoleCustomer)
-	valid, err := m.Issue(tok)
+	valid, err := m.Issue(t.Context(), tok)
 	require.NoError(t, err)
 	parts := partsOf(t, valid.Value)
 
@@ -196,7 +196,7 @@ func TestSessionManager_ExpiredAndMismatchedExp(t *testing.T) {
 
 	t.Run("exp 过去", func(t *testing.T) {
 		expired := mintExpiredToken(t, "user-expired", jwtx.RoleCustomer)
-		_, issueErr := m.Issue(expired)
+		_, issueErr := m.Issue(t.Context(), expired)
 		require.Error(t, issueErr, "过期 token 不得签发 cookie")
 
 		value := signCookieValue(t, key, expired, time.Now().Add(-time.Minute).Unix())
@@ -229,7 +229,7 @@ func TestSessionManager_RevocationBranches(t *testing.T) {
 
 	t.Run("未吊销放行", func(t *testing.T) {
 		m := newTestManager(t, &fakeChecker{})
-		cookie, issueErr := m.Issue(tok)
+		cookie, issueErr := m.Issue(t.Context(), tok)
 		require.NoError(t, issueErr)
 		_, _, _, authErr := m.Authenticate(context.Background(), cookie.Value)
 		assert.NoError(t, authErr)
@@ -237,7 +237,7 @@ func TestSessionManager_RevocationBranches(t *testing.T) {
 
 	t.Run("iat 等于 revoked_at 拒绝", func(t *testing.T) {
 		m := newTestManager(t, &fakeChecker{at: claims.IssuedAt.Time})
-		_, issueErr := m.Issue(tok)
+		_, issueErr := m.Issue(t.Context(), tok)
 		require.Error(t, issueErr)
 		assert.True(t, errors.Is(issueErr, middleware.ErrTokenRevoked))
 	})
@@ -246,7 +246,7 @@ func TestSessionManager_RevocationBranches(t *testing.T) {
 		// M4 降级分支会写 WARN，需先装全局 observer logger。
 		testutil.ObserverLogger(t)
 		m := newTestManager(t, &fakeChecker{err: errors.New("redis: connection refused")})
-		cookie, issueErr := m.Issue(tok)
+		cookie, issueErr := m.Issue(t.Context(), tok)
 		require.NoError(t, issueErr)
 		_, bearer, present, authErr := m.Authenticate(context.Background(), cookie.Value)
 		require.NoError(t, authErr)
@@ -259,7 +259,7 @@ func TestSessionManager_RevocationBranches(t *testing.T) {
 		_, parseErr := time.Parse(time.RFC3339Nano, "not-a-timestamp")
 		require.Error(t, parseErr)
 		m := newTestManager(t, &fakeChecker{err: parseErr})
-		_, issueErr := m.Issue(tok)
+		_, issueErr := m.Issue(t.Context(), tok)
 		require.Error(t, issueErr)
 		assert.True(t, errors.Is(issueErr, middleware.ErrTokenRevoked), "坏时间戳不得走降级")
 	})
@@ -268,7 +268,7 @@ func TestSessionManager_RevocationBranches(t *testing.T) {
 func TestSessionManager_Clear(t *testing.T) {
 	m := newTestManager(t, &fakeChecker{})
 	tok := mintToken(t, "user-clear", jwtx.RoleCustomer)
-	issued, err := m.Issue(tok)
+	issued, err := m.Issue(t.Context(), tok)
 	require.NoError(t, err)
 
 	cleared := m.Clear()
@@ -295,14 +295,13 @@ func TestSessionManager_AuthenticateGinIdentity(t *testing.T) {
 	const uid = "22222222-2222-4222-8222-222222222222"
 	m := newTestManager(t, &fakeChecker{})
 	tok := mintToken(t, uid, jwtx.RoleInspector)
-	cookie, err := m.Issue(tok)
+	cookie, err := m.Issue(t.Context(), tok)
 	require.NoError(t, err)
 
 	t.Run("成功写入身份", func(t *testing.T) {
 		c, _ := ginCtxWithCookie(t, cookie.Value)
-		bearer, present, authErr := m.AuthenticateGin(c)
+		bearer, authErr := m.AuthenticateGin(c)
 		require.NoError(t, authErr)
-		assert.True(t, present)
 		assert.Equal(t, tok, bearer)
 		assert.Equal(t, uid, c.GetString(middleware.CtxKeyUserID))
 		assert.Equal(t, jwtx.RoleInspector, c.GetString(middleware.CtxKeyRole))
@@ -312,9 +311,8 @@ func TestSessionManager_AuthenticateGinIdentity(t *testing.T) {
 
 	t.Run("无效 cookie 不残留身份", func(t *testing.T) {
 		c, _ := ginCtxWithCookie(t, flipChar(cookie.Value, 5))
-		bearer, present, authErr := m.AuthenticateGin(c)
+		bearer, authErr := m.AuthenticateGin(c)
 		require.Error(t, authErr)
-		assert.True(t, present)
 		assert.Empty(t, bearer)
 		assert.Empty(t, middleware.CtxUserID(c))
 		assert.Empty(t, middleware.CtxUserRole(c))
@@ -322,9 +320,8 @@ func TestSessionManager_AuthenticateGinIdentity(t *testing.T) {
 
 	t.Run("无 cookie 匿名不写身份", func(t *testing.T) {
 		c, _ := ginCtxWithCookie(t, "")
-		bearer, present, authErr := m.AuthenticateGin(c)
+		bearer, authErr := m.AuthenticateGin(c)
 		require.NoError(t, authErr)
-		assert.False(t, present)
 		assert.Empty(t, bearer)
 		assert.Empty(t, middleware.CtxUserID(c))
 		assert.Empty(t, middleware.CtxUserRole(c))
@@ -334,9 +331,8 @@ func TestSessionManager_AuthenticateGinIdentity(t *testing.T) {
 		c, _ := ginCtxWithCookie(t, "")
 		c.Request.Header.Set("X-User-ID", "attacker")
 		c.Request.Header.Set("X-User-Role", jwtx.RoleSeniorAdmin)
-		_, present, authErr := m.AuthenticateGin(c)
+		_, authErr := m.AuthenticateGin(c)
 		require.NoError(t, authErr)
-		assert.False(t, present)
 		assert.Empty(t, middleware.CtxUserID(c))
 		assert.Empty(t, middleware.CtxUserRole(c))
 	})

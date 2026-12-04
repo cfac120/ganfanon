@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
+	"github.com/cfac120/ganfanon/services/gateway/internal/urlx"
 	"github.com/gin-gonic/gin"
 )
 
@@ -37,7 +37,8 @@ func (p *Proxy) CORSHeaders() gin.HandlerFunc {
 // 头按与 CORSHeaders 同一规则写入。非预检请求原样放行。
 func (p *Proxy) CORS() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.Method != http.MethodOptions || !p.corsEligible(c) {
+		if c.Request.Method != http.MethodOptions ||
+			!strings.HasPrefix(c.Request.URL.Path, apiV1Prefix) || c.GetHeader("Origin") == "" {
 			c.Next()
 			return
 		}
@@ -64,38 +65,41 @@ func (p *Proxy) corsEligible(c *gin.Context) bool {
 	return p.matchOrigin(c.GetHeader("Origin")) != ""
 }
 
-// producesHTML 复现 GW12② 的 HTML 协商判据，供 CORS 与 Handler 共用同一口径。
+// producesHTML 是 CORS 侧的协商判定：GET 且命中 WantsHTML（未命中路由恒 false）。
 func producesHTML(c *gin.Context) bool {
 	if c.Request.Method != http.MethodGet {
 		return false
 	}
-	route, ok := ResolveRoute(http.MethodGet, c.Request.URL.Path)
+	route, ok := ResolveRouteCtx(c)
 	if !ok {
 		return false
 	}
-	return wantsHTMLFor(route, c)
+	return WantsHTML(route, c)
 }
 
-// wantsHTMLFor 是协商判据的单点实现：页面表路径 + (HX-Request: true 或 Accept 含 text/html)。
-func wantsHTMLFor(route Route, c *gin.Context) bool {
+// WantsHTML 是 GW12② HTML 协商判据的单一实现（CORS 与组合根 localOrProxy 共用）：
+// 页面表路径（Page）且为 HTMX 请求（HX-Request: true）或 Accept 含 text/html。
+// 不判方法，GET 前提由调用方把守。
+func WantsHTML(route Route, c *gin.Context) bool {
 	if !route.Page {
 		return false
 	}
-	return isHXRequest(c) || strings.Contains(c.GetHeader("Accept"), "text/html")
+	return IsHXRequest(c) || strings.Contains(c.GetHeader("Accept"), "text/html")
 }
 
 // validateOrigin 校验 origin 为纯 scheme://host[:port]：禁路径 / query / userinfo /
 // fragment，只允许 http / https。装配期拒绝，避免运行期把畸形值回写进响应头。
 func validateOrigin(raw string) error {
-	u, err := url.Parse(raw)
+	u, err := urlx.ParseHTTPURL(raw)
 	if err != nil {
-		return fmt.Errorf("parse: %w", err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return errors.New("scheme 必须是 http 或 https")
-	}
-	if u.Host == "" {
-		return errors.New("缺少 host")
+		switch {
+		case errors.Is(err, urlx.ErrScheme):
+			return errors.New("scheme 必须是 http 或 https")
+		case errors.Is(err, urlx.ErrNoHost):
+			return errors.New("缺少 host")
+		default:
+			return fmt.Errorf("parse: %w", err)
+		}
 	}
 	if u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.User != nil || u.Fragment != "" {
 		return errors.New("origin 不得含路径 / query / userinfo / fragment")
@@ -113,8 +117,9 @@ func (p *Proxy) matchOrigin(origin string) string {
 	return ""
 }
 
-// writeCORS 幂等写入（一律 Set，不 Add）：显式命中回写该 origin 并开凭据，
-// "*" 不下发 Access-Control-Allow-Credentials。预检额外下发允许方法/头。
+// writeCORS 幂等写入（一律 Set，不 Add）：GW15 明确不启用凭据模式（凭据走
+// Authorization 头而非 cookie），无论显式 origin 或 "*" 均不下发 Access-Control-Allow-Credentials。
+// 预检额外下发允许方法/头。
 func (p *Proxy) writeCORS(c *gin.Context) {
 	if !p.corsEligible(c) {
 		return
@@ -122,11 +127,10 @@ func (p *Proxy) writeCORS(c *gin.Context) {
 	matched := p.matchOrigin(c.GetHeader("Origin"))
 	h := c.Writer.Header()
 	h.Set("Access-Control-Allow-Origin", matched)
-	if matched != "*" {
-		h.Set("Access-Control-Allow-Credentials", "true")
-	}
 	// 回写具体 origin 必须带 Vary，否则共享缓存会把某一 origin 的响应喂给其他 origin。
-	h.Add("Vary", "Origin")
+	if !c.GetBool(ctxKeyCORSApplied) {
+		h.Add("Vary", "Origin")
+	}
 	if c.Request.Method == http.MethodOptions {
 		h.Set("Access-Control-Allow-Methods", corsAllowMethods)
 		h.Set("Access-Control-Allow-Headers", corsAllowHeaders)

@@ -15,9 +15,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-// cardNames 是五个卡片的固定键名，与 CardSet 的 JSON tag 逐字一致。
-var cardNames = []string{"order", "user", "product", "payment", "sourcing"}
-
 // EnrichForSSR 只产出展示增量，**不改写 JSON 原始卡片**（GW6 渲染附带两项取数义务）：
 //
 //	① by_region[].region_id 以上游 uint32 原值做值域校验后取区域名（LO1：禁先窄化 int8，
@@ -27,59 +24,13 @@ var cardNames = []string{"order", "user", "product", "payment", "sourcing"}
 //
 // User 的 region_distribution 上游已按区域名返回，不二次映射。
 func (a *Aggregator) EnrichForSSR(ctx context.Context, bearer string, cards CardSet) AdminView {
-	view := AdminView{Cards: cards, Degraded: make(map[string]bool, len(cardNames))}
-	for i, name := range cardNames {
-		view.Degraded[name] = cardErrorAt(cards, i) != nil
+	view := AdminView{Cards: cards, Degraded: make(map[string]bool, len(CardEntries))}
+	for _, card := range CardEntries {
+		view.Degraded[card.Name] = card.Error(cards) != nil
 	}
 
-	if len(cards.Order) > 0 {
-		var resp orderv1.GetOrderStatsResponse
-		if err := protojson.Unmarshal(cards.Order, &resp); err != nil {
-			logger.LFromContext(ctx).Warn("dashboard: decode order card for SSR failed", zap.Error(err))
-		} else {
-			for _, row := range resp.GetByRegion() {
-				// 先按 int 值域校验 uint32 原值，再取名——绝不先转 int8。
-				id := int(row.GetRegionId())
-				regionName, err := locale.RegionNameInt(id)
-				if err != nil {
-					logger.LFromContext(ctx).Warn("dashboard: skip dirty region_id in order stats",
-						zap.Uint32("region_id", row.GetRegionId()), zap.Error(err))
-					continue
-				}
-				view.Regions = append(view.Regions, RegionRow{
-					RegionID: row.GetRegionId(), RegionName: regionName, OrderCount: row.GetOrderCount(),
-					TotalAmount: row.GetTotalAmount().GetAmount(), CurrencyCode: row.GetTotalAmount().GetCurrencyCode(),
-				})
-			}
-			for _, row := range resp.GetByCategory() {
-				view.OrderCategories = append(view.OrderCategories, CategoryRow{
-					Code: row.GetCategory(), Name: row.GetCategory(), OrderCount: row.GetOrderCount(),
-					TotalAmount: row.GetTotalAmount().GetAmount(), CurrencyCode: row.GetTotalAmount().GetCurrencyCode(),
-				})
-			}
-		}
-	}
-
-	if len(cards.Product) > 0 {
-		var resp productv1.GetProductStatsResponse
-		if err := protojson.Unmarshal(cards.Product, &resp); err != nil {
-			logger.LFromContext(ctx).Warn("dashboard: decode product card for SSR failed", zap.Error(err))
-		} else {
-			for code, count := range resp.GetCategoryDistribution() {
-				view.ProductCategories = append(view.ProductCategories, CategoryCount{Code: code, Name: code, Count: count})
-			}
-			// map 遍历无序：按 code 排序保证 SSR 输出确定。
-			slices.SortFunc(view.ProductCategories, func(x, y CategoryCount) int {
-				if x.Code < y.Code {
-					return -1
-				}
-				if x.Code > y.Code {
-					return 1
-				}
-				return 0
-			})
-		}
-	}
+	view.Regions, view.OrderCategories = enrichOrderCard(ctx, cards.Order)
+	view.ProductCategories = enrichProductCard(ctx, cards.Product)
 
 	names := a.fetchCategoryNames(ctx, bearer)
 	for i := range view.OrderCategories {
@@ -95,9 +46,74 @@ func (a *Aggregator) EnrichForSSR(ctx context.Context, bearer string, cards Card
 	return view
 }
 
-func cardErrorAt(cards CardSet, i int) *CardError {
-	return []*CardError{cards.OrderError, cards.UserError, cards.ProductError, cards.PaymentError, cards.SourcingError}[i]
+// enrichOrderCard 解出订单卡的 by_region 与 by_category 展示行。
+// 空卡或解码失败只 WARN 并返回空行集（不致整卡失败）；region_id 先按 int 值域校验 uint32
+// 原值再取名（LO1：禁先窄化 int8，否则 264 会被截断成 8 而蒙混过关），脏值行 WARN 跳过。
+func enrichOrderCard(ctx context.Context, raw json.RawMessage) ([]RegionRow, []CategoryRow) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var resp orderv1.GetOrderStatsResponse
+	if err := protojson.Unmarshal(raw, &resp); err != nil {
+		logger.LFromContext(ctx).Warn("dashboard: decode order card for SSR failed", zap.Error(err))
+		return nil, nil
+	}
+	var regions []RegionRow
+	for _, row := range resp.GetByRegion() {
+		// 先按 int 值域校验 uint32 原值，再取名——绝不先转 int8。
+		id := int(row.GetRegionId())
+		regionName, err := locale.RegionNameInt(id)
+		if err != nil {
+			logger.LFromContext(ctx).Warn("dashboard: skip dirty region_id in order stats",
+				zap.Uint32("region_id", row.GetRegionId()), zap.Error(err))
+			continue
+		}
+		regions = append(regions, RegionRow{
+			RegionID: row.GetRegionId(), RegionName: regionName, OrderCount: row.GetOrderCount(),
+			TotalAmount: row.GetTotalAmount().GetAmount(), CurrencyCode: row.GetTotalAmount().GetCurrencyCode(),
+		})
+	}
+	var categories []CategoryRow
+	for _, row := range resp.GetByCategory() {
+		categories = append(categories, CategoryRow{
+			Code: row.GetCategory(), Name: row.GetCategory(), OrderCount: row.GetOrderCount(),
+			TotalAmount: row.GetTotalAmount().GetAmount(), CurrencyCode: row.GetTotalAmount().GetCurrencyCode(),
+		})
+	}
+	return regions, categories
 }
+
+// enrichProductCard 解出商品卡的品类分布，并按 code 排序保证 SSR 输出确定（map 遍历无序）。
+// 空卡或解码失败只 WARN 并返回空。
+func enrichProductCard(ctx context.Context, raw json.RawMessage) []CategoryCount {
+	if len(raw) == 0 {
+		return nil
+	}
+	var resp productv1.GetProductStatsResponse
+	if err := protojson.Unmarshal(raw, &resp); err != nil {
+		logger.LFromContext(ctx).Warn("dashboard: decode product card for SSR failed", zap.Error(err))
+		return nil
+	}
+	var counts []CategoryCount
+	for code, count := range resp.GetCategoryDistribution() {
+		counts = append(counts, CategoryCount{Code: code, Name: code, Count: count})
+	}
+	slices.SortFunc(counts, func(x, y CategoryCount) int {
+		if x.Code < y.Code {
+			return -1
+		}
+		if x.Code > y.Code {
+			return 1
+		}
+		return 0
+	})
+	return counts
+}
+
+const (
+	maxDashboardBodyBytes = 16 << 20
+	drainErrorCapBytes    = 4096
+)
 
 // fetchCategoryNames 以终端用户 JWT 调 product-svc 材质名录（该端点 name 按登录者 language 选取）。
 // 失败只 WARN 并返回空表，调用方回退 code——品类名缺失不得让整卡降级。
@@ -108,13 +124,18 @@ func (a *Aggregator) fetchCategoryNames(ctx context.Context, bearer string) map[
 		return nil
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainErrorCapBytes))
+		logger.LFromContext(ctx).Warn("dashboard: categories returned non-2xx", zap.Int("status", resp.StatusCode))
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDashboardBodyBytes+1))
 	if err != nil {
 		logger.LFromContext(ctx).Warn("dashboard: read categories body failed", zap.Error(err))
 		return nil
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		logger.LFromContext(ctx).Warn("dashboard: categories returned non-2xx", zap.Int("status", resp.StatusCode))
+	if int64(len(body)) > maxDashboardBodyBytes {
+		logger.LFromContext(ctx).Warn("dashboard: categories body exceeds limit")
 		return nil
 	}
 	// §9.2：响应为扁平 {id, code, name} 列表，无 children / level。

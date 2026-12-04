@@ -38,7 +38,7 @@ func TestResolveRoute_StaticSegmentsWinOverPlaceholders(t *testing.T) {
 			name: "寻源详情仍命中 {id}", method: http.MethodGet,
 			path: "/api/v1/sourcing/abc", wantPattern: "/api/v1/sourcing/{id}",
 			wantTarget: "sourcing-svc",
-			wantRoles: []string{jwtx.RoleAdmin, jwtx.RoleSeniorAdmin, jwtx.RoleSales, jwtx.RoleSupplier},
+			wantRoles:  []string{jwtx.RoleAdmin, jwtx.RoleSeniorAdmin, jwtx.RoleSales, jwtx.RoleSupplier},
 		},
 		{
 			name: "manual 名录不被 sourcing/{id} 抢占", method: http.MethodGet,
@@ -90,6 +90,19 @@ func TestResolveRoute_DeadLetterDisambiguation(t *testing.T) {
 			r, ok := ResolveRoute(http.MethodGet, "/api/v1/admin/ops/"+svc+"/dead-letters")
 			require.True(t, ok, "dead-letters 形态须命中以便回 400 而非 404")
 			assert.Empty(t, r.Target, "非法 {service} 不得推断归属")
+
+			r2, ok2 := ResolveRoute(http.MethodPost, "/api/v1/admin/ops/"+svc+"/dead-letters/evt-1/replay")
+			require.True(t, ok2, "dead-letters replay 形态须命中以便回 400 而非 404")
+			assert.Empty(t, r2.Target)
+		}
+		// 方法与路径段数不配对必须未命中（404），不得误判为 dead-letters 400。
+		for _, bad := range []struct{ method, path string }{
+			{http.MethodDelete, "/api/v1/admin/ops/ca-svc/dead-letters"},
+			{http.MethodPost, "/api/v1/admin/ops/ca-svc/dead-letters"},
+			{http.MethodGet, "/api/v1/admin/ops/ca-svc/dead-letters/evt-1/replay"},
+		} {
+			_, ok := ResolveRoute(bad.method, bad.path)
+			assert.False(t, ok, "%s %s 不得命中 dead-letters", bad.method, bad.path)
 		}
 	})
 
@@ -115,12 +128,12 @@ func TestResolveRoute_DeadLetterDisambiguation(t *testing.T) {
 
 func TestResolveRoute_RoleClasses(t *testing.T) {
 	tests := []struct {
-		name        string
-		method      string
-		path        string
-		wantAuth    bool
-		wantRoles   []string
-		wantTarget  string
+		name       string
+		method     string
+		path       string
+		wantAuth   bool
+		wantRoles  []string
+		wantTarget string
 	}{
 		{name: "公开产品列表", method: http.MethodGet, path: "/api/v1/products",
 			wantAuth: false, wantRoles: nil, wantTarget: "product-svc"},
@@ -210,28 +223,15 @@ func TestResolveRoute_UnknownPath(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// TestRouteTable_PageAndPartial 逐项核对页面表与 9 条 partial 例外（§9.6 例外表）。
-func TestRouteTable_PageAndPartial(t *testing.T) {
-	wantPartials := map[string]string{
-		"/":                             "auth_blocks",
-		"/api/v1/products":              "product_list",
-		"/api/v1/orders":                "order_list",
-		"/api/v1/sourcing":              "sourcing_list",
-		"/api/v1/sourcing/bids":         "bid_list",
-		"/api/v1/conversations":         "conversation_list",
-		"/api/v1/notifications":         "notification_list",
-		"/api/v1/admin/audit-logs":      "audit_list",
-		"/api/v1/orders/{id}/contract":  PartialContractRaw,
-	}
-	for pattern, want := range wantPartials {
-		r, ok := ResolveRoute(http.MethodGet, concretePath(pattern))
-		require.True(t, ok, pattern)
-		assert.True(t, r.Page, "%s 必须在页面表内", pattern)
-		assert.Equal(t, want, r.Partial, "%s partial", pattern)
-	}
-
-	// 其余页面表路径默认主内容区（Partial 为空）。
-	defaultPages := []string{
+// TestRouteTable_PageFlags 逐项核对页面表（Page 标记）。§9.6 例外表各页的具体 partial 名
+// 由 webrender registry 登记并在该包测试，路由表不再携带。
+func TestRouteTable_PageFlags(t *testing.T) {
+	pages := []string{
+		// §9.6 例外表：HTMX 请求返回专属 partial。
+		"/", "/api/v1/products", "/api/v1/orders", "/api/v1/sourcing", "/api/v1/sourcing/bids",
+		"/api/v1/conversations", "/api/v1/notifications", "/api/v1/admin/audit-logs",
+		"/api/v1/orders/{id}/contract",
+		// 其余页面表路径默认主内容区。
 		"/login", "/register", "/cart", "/supplier",
 		"/api/v1/dashboard", "/api/v1/cashier/{payment_no}",
 		"/api/v1/users/me", "/api/v1/products/{id}", "/api/v1/orders/{id}",
@@ -241,11 +241,10 @@ func TestRouteTable_PageAndPartial(t *testing.T) {
 		"/api/v1/admin/coupon-templates", "/api/v1/admin/employees",
 		"/api/v1/admin/certificates", "/api/v1/admin/ops/saga-compensations",
 	}
-	for _, pattern := range defaultPages {
+	for _, pattern := range pages {
 		r, ok := ResolveRoute(http.MethodGet, concretePath(pattern))
 		require.True(t, ok, pattern)
 		assert.True(t, r.Page, "%s 必须在页面表内", pattern)
-		assert.Empty(t, r.Partial, "%s 默认主内容区", pattern)
 	}
 
 	// 非页面表路径一律 Page=false（角色门禁不挂，由下游判定）。

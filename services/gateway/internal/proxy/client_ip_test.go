@@ -107,6 +107,17 @@ func TestNormalizeClientIP_ForgedXRealIPDoesNotChangeBucketKey(t *testing.T) {
 	assert.NotEqual(t, "203.0.113.66", c.Request.Header.Get("X-Forwarded-For"))
 }
 
+func TestNormalizeClientIP_TrustedProxyMultiHeaderRejected(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	c, w := runNormalize(t, trustedCIDRs(t), "10.0.0.1:4444", "", "/api/v1/products", func(req *http.Request) {
+		req.Header["X-Forwarded-For"] = []string{"198.51.100.7", "10.0.0.2"}
+	})
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotNil(t, c)
+	assert.Equal(t, []string{"10.0.0.1"}, c.Request.Header.Values("X-Forwarded-For"), "受信对端多行 XFF 等价多段，必须丢弃并回退 RemoteAddr")
+	assert.NotEmpty(t, obs.FilterLevelExact(zapcore.WarnLevel).All())
+}
+
 func TestNormalizeClientIP_OverwritesMultiValueHeader(t *testing.T) {
 	testutil.ObserverLogger(t)
 	p, err := NewProxy(ProxyConfig{Targets: restTargets("localhost:8081"), UpstreamTimeout: defaultTestTimeout})

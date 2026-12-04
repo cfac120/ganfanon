@@ -3,7 +3,6 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,8 +12,6 @@ import (
 	"github.com/cfac120/ganfanon/pkg/testutil"
 	"github.com/cfac120/ganfanon/services/gateway/internal/auth"
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus"
-	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,94 +68,6 @@ func TestReadyGate_NilFlagDelegates(t *testing.T) {
 	admin := ReadyGate(nil, NewAdminRouter())
 	w := serveEngine(t, admin, http.MethodGet, "/ready", "10.0.0.1:1")
 	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-// businessEngine 复现 cmd 的业务端口装配：探针不注册，metrics 独立豁免 Group。
-func businessEngine(t *testing.T, cidrs []netip.Prefix) *gin.Engine {
-	t.Helper()
-	gin.SetMode(gin.TestMode)
-	p := newTestProxy(t, ProxyConfig{TrustedCIDRs: cidrs})
-	r := gin.New()
-	r.Use(middleware.HTTPMetrics(), gin.Recovery(), p.NormalizeClientIP())
-	metrics := r.Group("/metrics")
-	metrics.GET("", gin.WrapH(NewBusinessMetricsHandler()))
-	r.NoRoute(p.Handler())
-	return r
-}
-
-func TestBusinessPort_ProbesNotRegistered(t *testing.T) {
-	testutil.ObserverLogger(t)
-	r := businessEngine(t, nil)
-	for _, path := range []string{"/health", "/ready"} {
-		w := serveEngine(t, r, http.MethodGet, path, "203.0.113.9:1")
-		assert.Equal(t, http.StatusNotFound, w.Code, "业务端口禁止注册 %s", path)
-	}
-}
-
-func TestBusinessPort_MetricsDirectAllowedTrustedProxyRejected(t *testing.T) {
-	testutil.ObserverLogger(t)
-	cidrs := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	r := businessEngine(t, cidrs)
-
-	w := serveEngine(t, r, http.MethodGet, "/metrics", "203.0.113.9:1")
-	require.Equal(t, http.StatusOK, w.Code, "直连（Prometheus / kubelet）可达")
-	assert.Contains(t, w.Header().Get("Content-Type"), "text/plain")
-	assert.Contains(t, w.Body.String(), "go_goroutines")
-
-	w = serveEngine(t, r, http.MethodGet, "/metrics", "10.0.0.1:1")
-	require.Equal(t, http.StatusNotFound, w.Code, "受信 Ingress 转入一律 404")
-	assert.JSONEq(t, `{"code":40400,"message":"not found","trace_id":""}`, w.Body.String())
-}
-
-func TestBusinessPort_MetricsNoRateLimitOrAuth(t *testing.T) {
-	testutil.ObserverLogger(t)
-	r := businessEngine(t, nil)
-	for range 60 {
-		w := serveEngine(t, r, http.MethodGet, "/metrics", "203.0.113.9:1")
-		require.Equal(t, http.StatusOK, w.Code, "metrics 豁免 IP 限流与鉴权")
-	}
-}
-
-func TestMetrics_PathLabelBounded(t *testing.T) {
-	testutil.ObserverLogger(t)
-	middleware.HTTPRequestDurationSeconds.Reset()
-	r := businessEngine(t, nil)
-	// 带真实 ID / 付款单号的未命中路径不得形成无界标签。
-	for _, id := range []string{"o1", "o2", "PAY-9", "PAY-10"} {
-		serveEngine(t, r, http.MethodGet, "/api/v1/unknown/"+id, "203.0.113.9:1")
-	}
-	assert.Equal(t, 1, promtest.CollectAndCount(middleware.HTTPRequestDurationSeconds),
-		"四个不同 ID 只形成一个时间序列，标签基数有界")
-	families, err := prometheus.DefaultGatherer.Gather()
-	require.NoError(t, err)
-	var found bool
-	for _, mf := range families {
-		if mf.GetName() != "http_request_duration_seconds" {
-			continue
-		}
-		found = true
-		for _, m := range mf.GetMetric() {
-			for _, lp := range m.GetLabel() {
-				if lp.GetName() == "path" {
-					assert.Equal(t, "-", lp.GetValue(), "未命中路由 path 必须是 -")
-				}
-			}
-		}
-	}
-	assert.True(t, found, "指标未被采集")
-}
-
-func TestObservability_SSRPageViewWritesNoAudit(t *testing.T) {
-	obs := testutil.ObserverLogger(t)
-	r := businessEngine(t, nil)
-	for _, path := range []string{"/", "/login", "/api/v1/products", "/api/v1/orders"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.RemoteAddr = "203.0.113.9:1"
-		req.Header.Set("Accept", "text/html") // 完整导航 → 本地 SSR，不触上游
-		r.ServeHTTP(httptest.NewRecorder(), req)
-	}
-	assert.Empty(t, obs.FilterMessage("audit").All(), "普通 SSR 页面访问严禁写审计")
-	assert.Empty(t, obs.FilterMessage("audit_failure").All())
 }
 
 // newTestAuthDeps 构造真实 M4 装配（fake 吊销检查器）。

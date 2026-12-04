@@ -11,7 +11,7 @@ import (
 // 只拦 /ready；其余路径原样交给 next，避免把 liveness 也拖成非 200 触发重启风暴。
 func ReadyGate(shuttingDown *atomic.Bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ready" && shuttingDown != nil && shuttingDown.Load() {
+		if r.URL.Path == ReadyPath && shuttingDown != nil && shuttingDown.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}

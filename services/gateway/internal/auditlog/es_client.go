@@ -9,6 +9,15 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/cfac120/ganfanon/services/gateway/internal/urlx"
+)
+
+// ES 出站连接池上限：与反代面的 rest 客户端一样只限池大小，空闲连接 90s 回收。
+const (
+	esMaxIdleConns        = 20
+	esMaxIdleConnsPerHost = 10
+	esIdleConnTimeout     = 90 * time.Second
 )
 
 // esHTTPClient 是只读 ES 查询客户端：POST {base}/{index}/_search，
@@ -30,26 +39,30 @@ func NewESSearchClient(esURL, apiKey string) (SearchClient, error) {
 	if !strings.Contains(raw, "://") {
 		return nil, fmt.Errorf("auditlog: ES_URL 必须带 scheme，got %q", raw)
 	}
-	u, err := url.Parse(raw)
+	u, err := urlx.ParseHTTPURL(raw)
 	if err != nil {
-		return nil, fmt.Errorf("auditlog: 解析 ES_URL: %w", err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("auditlog: ES_URL scheme 必须是 http/https，got %q", u.Scheme)
-	}
-	if u.Host == "" {
-		return nil, errors.New("auditlog: ES_URL 缺少 host")
+		switch {
+		case errors.Is(err, urlx.ErrScheme):
+			return nil, fmt.Errorf("auditlog: ES_URL scheme 必须是 http/https，got %q", u.Scheme)
+		case errors.Is(err, urlx.ErrNoHost):
+			return nil, errors.New("auditlog: ES_URL 缺少 host")
+		default:
+			return nil, fmt.Errorf("auditlog: 解析 ES_URL: %w", err)
+		}
 	}
 	if u.Path != "" && u.Path != "/" {
 		return nil, errors.New("auditlog: ES_URL 不得含路径（索引由本包固定为 logs-audit-*）")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return nil, errors.New("auditlog: ES_URL 不得含 userinfo / query / fragment")
 	}
 	return &esHTTPClient{
 		base:   strings.TrimSuffix(raw, "/"),
 		apiKey: apiKey,
 		client: &http.Client{Transport: &http.Transport{
-			MaxIdleConns:        20,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
+			MaxIdleConns:        esMaxIdleConns,
+			MaxIdleConnsPerHost: esMaxIdleConnsPerHost,
+			IdleConnTimeout:     esIdleConnTimeout,
 		}},
 	}, nil
 }
@@ -66,11 +79,15 @@ func (e *esHTTPClient) Search(ctx context.Context, index string, body []byte) (*
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
-		// 不回传 URL 或 key：错误文本只保留分类信息（GC46）。
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("auditlog: ES query deadline exceeded: %w", err)
+		// 剥离 *url.Error，避免把完整 ES URL 拼进错误文本与日志（GC46）。
+		cause := err
+		if ue, ok := errors.AsType[*url.Error](err); ok && ue.Err != nil {
+			cause = ue.Err
 		}
-		return nil, fmt.Errorf("auditlog: ES query failed: %w", err)
+		if errors.Is(cause, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("auditlog: ES query deadline exceeded: %w", cause)
+		}
+		return nil, fmt.Errorf("auditlog: ES query failed: %w", cause)
 	}
 	return resp, nil
 }

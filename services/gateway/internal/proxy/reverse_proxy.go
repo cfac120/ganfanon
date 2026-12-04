@@ -1,3 +1,6 @@
+// Package proxy 承载 gateway 业务端口的反代面：§九 路由表与匹配、REST 反代、客户端 IP 归一、
+// CORS、安全响应头、请求体上限、静态资源、admin 探针路由与本地错误信封出口
+// （GW2 / GW15 / GW17 / GC49 / GC53）。内容协商与 SSR 渲染不在此处，在组合根 internal/router。
 package proxy
 
 import (
@@ -19,9 +22,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// maxUpstreamTimeout 是 GC53 的 WriteTimeout（30s）：单请求上游预算必须严格小于它，
+// MaxUpstreamTimeout 是 GC53 的 WriteTimeout（30s），cmd 的 http.Server.WriteTimeout 与
+// UPSTREAM_TIMEOUT 上界校验都引用它：单请求上游预算必须严格小于 WriteTimeout，
 // 否则 504 envelope 自身会写在已被服务端关闭的连接上。
-const maxUpstreamTimeout = 30 * time.Second
+// maxAuthResponseBytes 限制 login/refresh 响应回程签发 cookie 时的内存缓冲上限（1MiB）。
+const (
+	MaxUpstreamTimeout   = 30 * time.Second
+	maxAuthResponseBytes = 1 << 20
+)
 
 // ProxyConfig 是 cmd 注入的反代装配参数（env 解析归 cmd/config.go，ST8）。
 type ProxyConfig struct {
@@ -35,7 +43,7 @@ type ProxyConfig struct {
 
 // Proxy 承载反代、客户端 IP 归一、CORS 与安全响应头。
 // 不接管静态文件与 API 文档（组件 08 产出、组件 11 在组合根注册），
-// 也不实现 SSR 渲染（组件 07）：本地表示经 c.Next() 交给 cmd 的本地分派器。
+// 也不做内容协商与 SSR 渲染（组件 07）：二者在组合根 internal/router 的本地分派器。
 type Proxy struct {
 	rest            *RESTClient
 	upstreamTimeout time.Duration
@@ -50,8 +58,8 @@ func NewProxy(cfg ProxyConfig) (*Proxy, error) {
 	if cfg.UpstreamTimeout <= 0 {
 		return nil, errors.New("proxy: UPSTREAM_TIMEOUT 必须为正")
 	}
-	if cfg.UpstreamTimeout >= maxUpstreamTimeout {
-		return nil, fmt.Errorf("proxy: UPSTREAM_TIMEOUT 必须小于 %s（GC53 WriteTimeout）", maxUpstreamTimeout)
+	if cfg.UpstreamTimeout >= MaxUpstreamTimeout {
+		return nil, fmt.Errorf("proxy: UPSTREAM_TIMEOUT 必须小于 %s（GC53 WriteTimeout）", MaxUpstreamTimeout)
 	}
 	rest, err := NewRESTClient(cfg.Targets)
 	if err != nil {
@@ -84,78 +92,35 @@ func NewProxy(cfg ProxyConfig) (*Proxy, error) {
 	}, nil
 }
 
-// 本地分派所需的上下文键：Handler 只负责判定与标注，渲染/聚合由后续组件消费。
-const (
-	ctxKeyRoute     = "gateway_route"
-	ctxKeyWantsHTML = "gateway_wants_html"
-	ctxKeyIsPartial = "gateway_is_partial"
-)
+// ctxKeyResolvedRoute 是单请求内路由解析结果的唯一缓存键：
+// ResolveRoute 的线性扫描在 CORS、角色门禁、本地分派等处共用一次结果。
+const ctxKeyResolvedRoute = "gateway_resolved_route"
 
-// CtxRoute 取 Handler 解析出的路由登记；未解析时返回 false。
-func CtxRoute(c *gin.Context) (Route, bool) {
-	v, ok := c.Get(ctxKeyRoute)
-	if !ok {
-		return Route{}, false
+type cachedRoute struct {
+	route Route
+	ok    bool
+}
+
+// ResolveRouteCtx 解析当前请求路由并缓存于 gin.Context，避免单请求热路径重复切分与线性扫描。
+func ResolveRouteCtx(c *gin.Context) (Route, bool) {
+	if v, exists := c.Get(ctxKeyResolvedRoute); exists {
+		if cr, ok := v.(cachedRoute); ok {
+			return cr.route, cr.ok
+		}
 	}
-	r, ok := v.(Route)
-	return r, ok
+	route, ok := ResolveRoute(c.Request.Method, c.Request.URL.Path)
+	c.Set(ctxKeyResolvedRoute, cachedRoute{route: route, ok: ok})
+	return route, ok
 }
 
-// CtxWantsHTML 报告 GW12② 的 HTML 协商是否命中（页面表路径 + HX-Request 或 Accept: text/html）。
-func CtxWantsHTML(c *gin.Context) bool {
-	v, _ := c.Get(ctxKeyWantsHTML)
-	b, _ := v.(bool)
-	return b
-}
-
-// CtxIsPartial 报告请求是否带 HX-Request: true（决定完整页还是登记 partial）。
-func CtxIsPartial(c *gin.Context) bool {
-	v, _ := c.Get(ctxKeyIsPartial)
-	b, _ := v.(bool)
-	return b
-}
-
-// Handler 是业务链的终端：按 GW12 三步内容协商决定反代还是交本地处理。
-//
-//	① 非 GET（CORS 预检已在更外层终结）恒反代，带 HX-Request 也不渲染；
-//	② 页面表路径且协商命中 HTML → 交本地 SSR（c.Next()）；
-//	③ 其余：gateway 自有路由交本地分派器，业务路由反代；未命中路由 404 envelope。
-//
-// 自有外壳页（/ /login /register /cart /supplier）不承诺 JSON 表示，非 HTML 协商 404。
+// Handler 是轮询豁免组与本地分派器共用的反代终端：路由解析得到即原样反代，
+// 解析不到回 404 envelope。GW12 的内容协商（HTML 表示交本地 SSR）与 dead-letters
+// 非法 {service} 的 400 都在组合根 internal/router 的本地分派器，不在此处。
 func (p *Proxy) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		route, ok := ResolveRoute(c.Request.Method, c.Request.URL.Path)
+		route, ok := ResolveRouteCtx(c)
 		if !ok {
-			abortWithEnvelope(c, apperr.ErrNotFound)
-			return
-		}
-		if route.Target == "" {
-			// dead-letters 形态命中但 {service} 不在五服务白名单内（§九 通用约定 ⑥）。
-			abortWithEnvelope(c, *apperr.ErrInvalidParam.WithMessage("invalid dead-letter service"))
-			return
-		}
-		c.Set(ctxKeyRoute, route)
-
-		if c.Request.Method != http.MethodGet {
-			p.serveProxy(c, route)
-			return
-		}
-
-		hx := isHXRequest(c)
-		wantsHTML := wantsHTMLFor(route, c)
-		c.Set(ctxKeyIsPartial, hx)
-		c.Set(ctxKeyWantsHTML, wantsHTML)
-
-		if route.Target == TargetGateway {
-			if route.Page && !wantsHTML && IsShellPage(route.Pattern) {
-				abortWithEnvelope(c, apperr.ErrNotFound)
-				return
-			}
-			c.Next()
-			return
-		}
-		if wantsHTML {
-			c.Next()
+			AbortWithEnvelope(c, apperr.ErrNotFound)
 			return
 		}
 		p.serveProxy(c, route)
@@ -163,18 +128,18 @@ func (p *Proxy) Handler() gin.HandlerFunc {
 }
 
 // Forward 无条件把当前请求反代到 route 的目标服务，不做内容协商：供组合根在页面表路径
-// 对该端无 HTML 表示时输出 JSON（GW12③）。Handler 对页面表路径的 HTML 协商会 c.Next()
-// 交回本地，故此处绕过协商直接转发。
+// 对该端无 HTML 表示时输出 JSON（GW12③），或在未登记 HTML 表示时回退反代。
+// gateway 自有路由与 dead-letters 形态（Target 为空）不在转发范围，回 404 envelope。
 func (p *Proxy) Forward(c *gin.Context, route Route) {
 	if route.Target == "" || route.Target == TargetGateway {
-		abortWithEnvelope(c, apperr.ErrNotFound)
+		AbortWithEnvelope(c, apperr.ErrNotFound)
 		return
 	}
-	c.Set(ctxKeyRoute, route)
 	p.serveProxy(c, route)
 }
 
-func isHXRequest(c *gin.Context) bool {
+// IsHXRequest 报告是否为 HTMX 请求：HX-Request 头为 true（大小写不敏感）。
+func IsHXRequest(c *gin.Context) bool {
 	return strings.EqualFold(c.GetHeader("HX-Request"), "true")
 }
 
@@ -195,12 +160,38 @@ const (
 	cashierUpstreamPrefix = "/api/v1/payments/"
 )
 
+// maxCashierPaymentNoLen 是收银台路径段的长度上限：远宽于 PAY1 登记的 21 字符单号，
+// 只用于挡住超长段，不在此复制 PAY1 的生成格式（格式是否前移校验属需求口径，交 code-review-prompt.md）。
+const maxCashierPaymentNoLen = 64
+
+// validCashierPaymentNo 只放行单段字母数字与 -/_：
+// Go 的 http.Transport 与 gin 都不规范化 URL.Path，链上一旦引入路径规范化中间件，
+// ".." / 编码斜杠等段就可能改变上游请求路径语义（GR108）。在入口显式收紧后，
+// 不再依赖「下游不做路径规范化」这一隐含前提；归属校验仍由 OR19 负责。
+func validCashierPaymentNo(s string) bool {
+	if s == "" || len(s) > maxCashierPaymentNoLen {
+		return false
+	}
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') ||
+			(r >= 'a' && r <= 'z') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // CashierJSON 以反代形态输出收银台页的 JSON 表示（GW12「直接返回 OR19 的取数字段集，不包 HTML」）：
 // 状态码与 body 原样透传（归属拒绝的 404 等由下游决定），上游失败沿用 GW2 的 502 / 504 分流。
 // 角色门禁（C）已由组合根在调用前完成。
 func (p *Proxy) CashierJSON(c *gin.Context) {
-	upstream := cashierUpstreamPrefix + strings.TrimPrefix(c.Request.URL.Path, cashierPagePrefix)
-	p.forward(c, "order-svc", upstream, func(*http.Response) error { return nil })
+	paymentNo := strings.TrimPrefix(c.Request.URL.Path, cashierPagePrefix)
+	if !validCashierPaymentNo(paymentNo) {
+		AbortWithEnvelope(c, apperr.ErrNotFound)
+		return
+	}
+	p.forward(c, "order-svc", cashierUpstreamPrefix+paymentNo, func(*http.Response) error { return nil })
 }
 
 // serveProxy 以 UPSTREAM_TIMEOUT 覆盖整个响应（含 body 复制）转发到目标服务。
@@ -216,7 +207,7 @@ func (p *Proxy) serveProxy(c *gin.Context, route Route) {
 func (p *Proxy) forward(c *gin.Context, service, upstreamPath string, modify func(*http.Response) error) {
 	target := p.rest.base(service)
 	if target == nil {
-		abortWithEnvelope(c, apperr.ErrNotFound)
+		AbortWithEnvelope(c, apperr.ErrNotFound)
 		return
 	}
 	// GW1：转发前剥离客户端伪造的 X-User-*，只在 claims 已验后注入。
@@ -256,7 +247,7 @@ func (p *Proxy) forward(c *gin.Context, service, upstreamPath string, modify fun
 			return nil
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) {
-			p.handleProxyError(c, cw, state, err)
+			p.handleProxyError(c, cw, state, err, ctx)
 		},
 	}
 
@@ -293,7 +284,9 @@ func (t singleXFFTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // handleProxyError 是 GW2 上游失败四分判定表的落点，顺序不可调换。
-func (p *Proxy) handleProxyError(c *gin.Context, cw *committedResponseWriter, state *proxyState, err error) {
+// upstreamCtx 是单次反代派生的预算 ctx：504 只认它的 deadline 到期（或 err 链含
+// context.DeadlineExceeded），不认 net.Error.Timeout() 型阶段超时（2026-12-02 收敛）。
+func (p *Proxy) handleProxyError(c *gin.Context, cw *committedResponseWriter, state *proxyState, err error, upstreamCtx context.Context) {
 	if errors.Is(err, context.Canceled) || errors.Is(c.Request.Context().Err(), context.Canceled) {
 		// ③ 客户端取消：不写响应、不审计。
 		state.canceled = true
@@ -307,18 +300,13 @@ func (p *Proxy) handleProxyError(c *gin.Context, cw *committedResponseWriter, st
 	}
 	state.audited = true
 	auditUpstreamError(c, err)
-	if errors.Is(err, context.DeadlineExceeded) || isTimeoutError(err) {
-		// ② 单请求上游预算到期。
-		abortWithEnvelope(c, apperr.ErrStatusGatewayTimeout)
+	// ② 504 只认整体 UPSTREAM_TIMEOUT 预算到期（GW2）。
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(upstreamCtx.Err(), context.DeadlineExceeded) {
+		AbortWithEnvelope(c, apperr.ErrStatusGatewayTimeout)
 		return
 	}
-	// ① 连接被拒 / DNS / TLS / 响应头前 EOF。
-	abortWithEnvelope(c, apperr.ErrUpstreamUnavailable)
-}
-
-func isTimeoutError(err error) bool {
-	var ne interface{ Timeout() bool }
-	return errors.As(err, &ne) && ne.Timeout()
+	// ① 连接被拒 / DNS / TLS / 响应头前 EOF，以及非预算驱动的阶段超时。
+	AbortWithEnvelope(c, apperr.ErrUpstreamUnavailable)
 }
 
 // applySessionCookie 是 GC55 的响应回程接线，**只**对四个 auth 端点生效：
@@ -333,11 +321,21 @@ func (p *Proxy) applySessionCookie(route Route, res *http.Response) error {
 		if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
 			return nil // 仅成功响应才签发
 		}
-		body, err := io.ReadAll(res.Body)
-		_ = res.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(res.Body, maxAuthResponseBytes+1))
 		if err != nil {
+			_ = res.Body.Close()
 			return fmt.Errorf("proxy: read auth response body: %w", err)
 		}
+		if int64(len(body)) > maxAuthResponseBytes {
+			// 超出缓冲上限时不再继续吞入内存，拼接剩余流原样透传且跳过 cookie 签发。
+			res.Body = struct {
+				io.Reader
+				io.Closer
+			}{Reader: io.MultiReader(bytes.NewReader(body), res.Body), Closer: res.Body}
+			logger.LFromContext(res.Request.Context()).Warn("proxy: auth response body exceeds cookie inspection limit")
+			return nil
+		}
+		_ = res.Body.Close()
 		// 原样恢复：字节与 Content-Length 均不变，客户端拿到的 body 与上游逐字一致。
 		res.Body = io.NopCloser(bytes.NewReader(body))
 		var payload struct {
@@ -346,7 +344,7 @@ func (p *Proxy) applySessionCookie(route Route, res *http.Response) error {
 		if json.Unmarshal(body, &payload) != nil || payload.AccessToken == "" {
 			return nil
 		}
-		cookie, err := p.session.Issue(payload.AccessToken)
+		cookie, err := p.session.Issue(res.Request.Context(), payload.AccessToken)
 		if err != nil {
 			// 签发失败不得改写下游成功响应：记 WARN 后原样透传（GC46 不写 token）。
 			logger.LFromContext(res.Request.Context()).Warn("proxy: issue SSR cookie failed")
@@ -354,7 +352,9 @@ func (p *Proxy) applySessionCookie(route Route, res *http.Response) error {
 		}
 		res.Header.Add("Set-Cookie", cookie.String())
 	case "/api/v1/auth/logout", "/api/v1/auth/change-password":
-		res.Header.Add("Set-Cookie", p.session.Clear().String())
+		if res.StatusCode >= http.StatusOK && res.StatusCode < http.StatusMultipleChoices {
+			res.Header.Add("Set-Cookie", p.session.Clear().String())
+		}
 	}
 	return nil
 }

@@ -3,7 +3,6 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 )
 
@@ -33,25 +31,6 @@ func serve(t *testing.T, req *http.Request, handlers ...gin.HandlerFunc) *httpte
 func authFailures(obs *observer.ObservedLogs) []observer.LoggedEntry {
 	return obs.FilterMessage("audit_failure").
 		FilterField(zap.String("action", "auth_failed")).All()
-}
-
-// fieldOf 取审计字段值的字符串形态（http_status 为 int，统一转字符串便于逐项断言）。
-func fieldOf(t *testing.T, e observer.LoggedEntry, key string) any {
-	t.Helper()
-	for _, f := range e.Context {
-		if f.Key != key {
-			continue
-		}
-		switch f.Type {
-		case zapcore.StringType:
-			return f.String
-		case zapcore.Int64Type, zapcore.Int32Type, zapcore.Int16Type, zapcore.Int8Type:
-			return strconv.FormatInt(f.Integer, 10)
-		default:
-			return f.Interface
-		}
-	}
-	return nil
 }
 
 func TestNewBearerDeps_NilStoreFailFast(t *testing.T) {
@@ -184,108 +163,119 @@ func TestStripAndInjectIdentity(t *testing.T) {
 
 func TestAuditBearer(t *testing.T) {
 	tok := mintToken(t, "33333333-3333-4333-8333-333333333333", jwtx.RoleCustomer)
-
-	t.Run("M4 本层 401 恰一条审计", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer garbage")
-		w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
-
-		require.Equal(t, http.StatusUnauthorized, w.Code)
-		entries := authFailures(obs)
-		require.Len(t, entries, 1, "本层 401 只写一次审计")
-		e := entries[0]
-		assert.Equal(t, zap.WarnLevel, e.Level)
-		assert.Equal(t, "rejected", fieldOf(t, e, "result"))
-		assert.Equal(t, "-", fieldOf(t, e, "resource"))
-		assert.Equal(t, "-", fieldOf(t, e, "user_id"))
-		assert.Equal(t, "401", fieldOf(t, e, "http_status"))
-		assert.NotEmpty(t, fieldOf(t, e, "audit_id"))
-	})
-
-	t.Run("M4 缺头 401 也审计", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
-		require.Equal(t, http.StatusUnauthorized, w.Code)
-		assert.Len(t, authFailures(obs), 1)
-	})
-
-	t.Run("M7 公开路由携带非法 Bearer 同样审计", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer garbage")
-		w := serve(t, req, AuditBearer(deps.Optional), func(c *gin.Context) { c.Status(http.StatusOK) })
-		require.Equal(t, http.StatusUnauthorized, w.Code)
-		assert.Len(t, authFailures(obs), 1)
-	})
-
-	t.Run("M4 通过零审计", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.Empty(t, authFailures(obs))
-	})
-
-	t.Run("M7 匿名放行零审计", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		w := serve(t, req, AuditBearer(deps.Optional), func(c *gin.Context) { c.Status(http.StatusOK) })
-		require.Equal(t, http.StatusOK, w.Code)
-		assert.Empty(t, authFailures(obs))
-	})
-
-	t.Run("下游透传 401 不冒充本层拒绝", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		// 反代形态：原样透传下游状态，不 abort。
-		w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) {
-			c.Data(http.StatusUnauthorized, "application/json", []byte(`{"code":40100}`))
-		})
-		require.Equal(t, http.StatusUnauthorized, w.Code)
-		assert.Empty(t, authFailures(obs))
-	})
-
+	t.Run("M4 本层 401 恰一条审计", testAuditBearerM4LocalReject)
+	t.Run("M4 缺头 401 也审计", testAuditBearerM4MissingToken)
+	t.Run("M7 公开路由携带非法 Bearer 同样审计", testAuditBearerM7InvalidToken)
+	t.Run("M4 通过零审计", func(t *testing.T) { testAuditBearerM4Pass(t, tok) })
+	t.Run("M7 匿名放行零审计", testAuditBearerM7Anonymous)
+	t.Run("下游透传 401 不冒充本层拒绝", func(t *testing.T) { testAuditBearerDownstreamUnauthorized(t, tok) })
 	t.Run("已验签通过后下游 abort 401 不冒充本层拒绝", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 40100})
-		})
-		require.Equal(t, http.StatusUnauthorized, w.Code)
-		assert.Empty(t, authFailures(obs))
+		testAuditBearerDownstreamAbortUnauthorized(t, tok)
 	})
+	t.Run("下游 403 不写 auth_failed", func(t *testing.T) { testAuditBearerDownstreamForbidden(t, tok) })
+	t.Run("普通成功请求不产生任何审计", func(t *testing.T) { testAuditBearerSuccessNoAudit(t, tok) })
+}
 
-	t.Run("下游 403 不写 auth_failed", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 40300})
-		})
-		require.Equal(t, http.StatusForbidden, w.Code)
-		assert.Empty(t, authFailures(obs))
-	})
+func testAuditBearerM4LocalReject(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer garbage")
+	w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
 
-	t.Run("普通成功请求不产生任何审计", func(t *testing.T) {
-		obs := testutil.ObserverLogger(t)
-		deps := NewBearerDeps(testSecret, "", &fakeChecker{})
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
-		assert.Empty(t, obs.FilterMessage("audit").All(), "SSR page-view 严禁写审计")
-		assert.Empty(t, obs.FilterMessage("audit_failure").All())
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	entries := authFailures(obs)
+	require.Len(t, entries, 1, "本层 401 只写一次审计")
+	e := entries[0]
+	assert.Equal(t, zap.WarnLevel, e.Level)
+	assert.Equal(t, "rejected", testutil.AuditField(e, "result"))
+	assert.Equal(t, "-", testutil.AuditField(e, "resource"))
+	assert.Equal(t, "-", testutil.AuditField(e, "user_id"))
+	assert.Equal(t, "401", testutil.AuditField(e, "http_status"))
+	assert.NotEmpty(t, testutil.AuditField(e, "audit_id"))
+}
+
+func testAuditBearerM4MissingToken(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Len(t, authFailures(obs), 1)
+}
+
+func testAuditBearerM7InvalidToken(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer garbage")
+	w := serve(t, req, AuditBearer(deps.Optional), func(c *gin.Context) { c.Status(http.StatusOK) })
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Len(t, authFailures(obs), 1)
+}
+
+func testAuditBearerM4Pass(t *testing.T, tok string) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, authFailures(obs))
+}
+
+func testAuditBearerM7Anonymous(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	w := serve(t, req, AuditBearer(deps.Optional), func(c *gin.Context) { c.Status(http.StatusOK) })
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, authFailures(obs))
+}
+
+func testAuditBearerDownstreamUnauthorized(t *testing.T, tok string) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	// 反代形态：原样透传下游状态，不 abort。
+	w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) {
+		c.Data(http.StatusUnauthorized, "application/json", []byte(`{"code":40100}`))
 	})
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Empty(t, authFailures(obs))
+}
+
+func testAuditBearerDownstreamAbortUnauthorized(t *testing.T, tok string) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 40100})
+	})
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Empty(t, authFailures(obs))
+}
+
+func testAuditBearerDownstreamForbidden(t *testing.T, tok string) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 40300})
+	})
+	require.Equal(t, http.StatusForbidden, w.Code)
+	assert.Empty(t, authFailures(obs))
+}
+
+func testAuditBearerSuccessNoAudit(t *testing.T, tok string) {
+	obs := testutil.ObserverLogger(t)
+	deps := NewBearerDeps(testSecret, "", &fakeChecker{})
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	serve(t, req, AuditBearer(deps.Required), func(c *gin.Context) { c.Status(http.StatusOK) })
+	assert.Empty(t, obs.FilterMessage("audit").All(), "SSR page-view 严禁写审计")
+	assert.Empty(t, obs.FilterMessage("audit_failure").All())
 }

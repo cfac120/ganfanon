@@ -15,20 +15,19 @@ import (
 const ctxKeyPage = "gateway_audit_page"
 
 // Handler 支持三种 PageMode 的审计查询入口。
-// Gate / MarkPassed 由 NewHandler 预建，cmd 应在 Query 之前挂载它们（GW16①）；
-// Query 内另有兜底门禁，即便未挂载也保证非 SA 零 ES 调用。
+// M5 门禁由组合根 buildRoleGates 在 Query 之前挂载（GW16①）；Gate 是 Query 内的
+// 兜底门禁，即便组合根未挂载也保证非 SA 零 ES 调用。
 type Handler struct {
 	service         *Service
 	upstreamTimeout time.Duration
 	Gate            gin.HandlerFunc
-	MarkPassed      gin.HandlerFunc
 }
 
-// NewHandler 由 Service 与 UPSTREAM_TIMEOUT 构造。SA 门禁复用 auth.AuditRoles
+// NewHandler 由 Service 与 UPSTREAM_TIMEOUT 构造。兜底门禁复用 auth.AuditRoles
 // （M5 + 本层拒绝审计单点实现），不另写角色表、不另写第二份审计。
 func NewHandler(service *Service, upstreamTimeout time.Duration) *Handler {
-	gate, markPassed := auth.AuditRoles(jwtx.RoleSeniorAdmin)
-	return &Handler{service: service, upstreamTimeout: upstreamTimeout, Gate: gate, MarkPassed: markPassed}
+	gate, _ := auth.AuditRoles(jwtx.RoleSeniorAdmin)
+	return &Handler{service: service, upstreamTimeout: upstreamTimeout, Gate: gate}
 }
 
 // CtxPage 取 Handler 为 HTML 表示准备好的查询结果，供本地渲染器消费。
@@ -75,7 +74,8 @@ func (h *Handler) Query(c *gin.Context, pageMode PageMode) {
 	c.Next()
 }
 
-// abortEnvelope 是错误响应唯一出口（E5 / E12）。
+// abortEnvelope 是本包错误响应的唯一出口（E5 / E12），与 proxy.AbortWithEnvelope 同形；
+// 本包不依赖 internal/proxy，故保留指针参数的本地版本。
 func abortEnvelope(c *gin.Context, e *apperr.AppError) {
 	resp := apperr.NewErrorResponse(e, apperr.TraceIDFromCtx(c.Request.Context()))
 	c.AbortWithStatusJSON(apperr.HTTPStatus(resp.Code), resp)

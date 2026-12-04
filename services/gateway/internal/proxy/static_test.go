@@ -123,8 +123,27 @@ func TestStaticHandler_NoAuthOrRateLimit(t *testing.T) {
 
 func TestStaticHandler_HeadAndNonGET(t *testing.T) {
 	h := NewStaticHandler(staticFS(), "/static/vendor")
-	req := httptest.NewRequest(http.MethodPost, "/static/vendor/htmx.min.js", strings.NewReader("x"))
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusNotFound, w.Code, "只服务 GET")
+	const path = "/static/vendor/htmx.min.js"
+
+	t.Run("HEAD 返回 200、空 body 与正确 Content-Type", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodHead, path, nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Empty(t, w.Body.String(), "HEAD 不得写响应体")
+		assert.Equal(t, "text/javascript; charset=utf-8", w.Header().Get("Content-Type"))
+		assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	})
+
+	t.Run("GET 仍返回文件本体", func(t *testing.T) {
+		w := getStatic(t, h, path)
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.NotEmpty(t, w.Body.String())
+	})
+
+	t.Run("POST 404", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("x"))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusNotFound, w.Code, "只服务 GET / HEAD")
+	})
 }

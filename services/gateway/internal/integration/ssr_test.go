@@ -110,6 +110,7 @@ func TestFullNavigationRoleRejection(t *testing.T) {
 	req.Header.Set("Accept", "text/html")
 	w := g.do(t, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
+	assert.Contains(t, w.Header().Get("Content-Type"), "text/html", "完整导航 403 错误页必须为 text/html（配合 nosniff）")
 	assert.Contains(t, w.Body.String(), `data-testid="error-page"`)
 	assert.Contains(t, w.Body.String(), "40300")
 	assert.NotEmpty(t, w.Header().Get("Content-Security-Policy"))
@@ -119,8 +120,15 @@ func TestFullNavigationRoleRejection(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, int64(403), entries[0].ContextMap()["http_status"])
 
-	// HTMX 同请求保持标准 JSON envelope。
+	// GC55：HTMX 局部请求走 Authorization，仅带 cookie 不参与鉴权 → 401。
 	req = withCookie(request(http.MethodGet, "/api/v1/admin/employees"), cookie)
+	req.Header.Set("HX-Request", "true")
+	w = g.do(t, req)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Contains(t, w.Body.String(), `"code":40100`)
+
+	// HTMX 携带 Bearer 同请求保持标准 403 JSON envelope。
+	req = withBearer(request(http.MethodGet, "/api/v1/admin/employees"), token(t, "u1", jwtx.RoleCustomer))
 	req.Header.Set("HX-Request", "true")
 	w = g.do(t, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
@@ -189,7 +197,11 @@ func TestCookieLifecycle(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/auth/logout", "/api/v1/auth/change-password"} {
 		g.upstream.handle("POST "+path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-		w := g.do(t, request(http.MethodPost, path))
+		// 受保护写端点仅凭 SSR cookie 不得放行（GC55 / GW1）。
+		wCookie := g.do(t, withCookie(request(http.MethodPost, path), c))
+		require.Equal(t, http.StatusUnauthorized, wCookie.Code, "%s 不得由 SSR cookie 鉴权", path)
+
+		w := g.do(t, withBearer(request(http.MethodPost, path), tok))
 		require.Equal(t, http.StatusNoContent, w.Code)
 		cs := w.Result().Cookies()
 		require.Len(t, cs, 1, path)

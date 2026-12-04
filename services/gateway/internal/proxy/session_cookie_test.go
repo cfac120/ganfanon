@@ -1,14 +1,12 @@
 package proxy
 
 import (
-	"context"
 	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/testutil"
@@ -16,18 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-const (
-	cookieTestSecret = "0123456789abcdef0123456789abcdef"
-	cookieTestKey    = "0123456789abcdef0123456789abcdef"
-)
-
-// noRevocation 是 gateway 侧测试用的吊销检查替身（恒未吊销）。
-type noRevocation struct{}
-
-func (noRevocation) RevokedAt(context.Context, string) (time.Time, error) {
-	return time.Time{}, nil
-}
 
 func newSession(t *testing.T) *auth.SessionManager {
 	t.Helper()
@@ -138,6 +124,14 @@ func TestProxy_LogoutAndChangePasswordClearCookie(t *testing.T) {
 			assert.LessOrEqual(t, c.MaxAge, 0, "清除必须立即过期")
 		})
 	}
+
+	t.Run("改密 400 失败不清除 cookie", func(t *testing.T) {
+		srv := authUpstream(t, http.StatusBadRequest, `{"code":40001,"message":"invalid old password","trace_id":""}`)
+		p := cookieProxy(t, srv.URL)
+		w := postTo(t, p, "/api/v1/auth/change-password")
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Empty(t, w.Result().Cookies(), "改密失败未吊销会话，不得清除 ssr_session cookie")
+	})
 }
 
 func TestProxy_OtherEndpointsNeverTouchCookie(t *testing.T) {
@@ -177,5 +171,53 @@ func TestProxy_CookieAndTokensNeverLogged(t *testing.T) {
 		assert.NotContains(t, line, "ssr_session=", "cookie 值不得入日志")
 		assert.NotContains(t, strings.ToLower(line), "set-cookie")
 		assert.NotContains(t, strings.ToLower(line), "authorization")
+	}
+}
+
+func TestProxy_LoginIssueFailureLogsWarnAndPreservesBody(t *testing.T) {
+	obs := testutil.ObserverLogger(t)
+	const body = `{"access_token":"not-a-valid-jwt","refresh_token":"opaque"}`
+	srv := authUpstream(t, http.StatusOK, body)
+	p := cookieProxy(t, srv.URL)
+
+	w := postTo(t, p, "/api/v1/auth/login")
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, body, w.Body.String(), "cookie 签发失败不得改写上游成功响应")
+	assert.Empty(t, w.Result().Cookies())
+	warns := obs.FilterMessage("proxy: issue SSR cookie failed").All()
+	require.Len(t, warns, 1)
+	assert.NotContains(t, warns[0].Message, "not-a-valid-jwt")
+}
+
+// TestProxy_AuthResponseOverLimitPreservesBody 覆盖 applySessionCookie 的缓冲上限分支：
+// 恰好 1MiB 走正常路径；+1 与「超限且上游仍有剩余流」走 MultiReader 拼接并跳过签发。
+func TestProxy_AuthResponseOverLimitPreservesBody(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		wantWarn bool
+	}{
+		{"恰好上限", maxAuthResponseBytes, false},
+		{"上限加一", maxAuthResponseBytes + 1, true},
+		{"超限且仍有剩余流", maxAuthResponseBytes + 4096, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := testutil.ObserverLogger(t)
+			body := strings.Repeat("x", tc.size)
+			srv := authUpstream(t, http.StatusOK, body)
+			p := cookieProxy(t, srv.URL)
+
+			w := postTo(t, p, "/api/v1/auth/login")
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, body, w.Body.String(), "响应体必须逐字节不变")
+			assert.Len(t, w.Body.String(), tc.size, "长度与上游一致（上游 chunked 时无 Content-Length 头）")
+			assert.Empty(t, w.Result().Cookies(), "超限跳过 cookie 签发；恰好上限时 body 非 JSON 亦不签发")
+			warns := obs.FilterMessage("proxy: auth response body exceeds cookie inspection limit").All()
+			if tc.wantWarn {
+				assert.Len(t, warns, 1)
+			} else {
+				assert.Empty(t, warns)
+			}
+		})
 	}
 }

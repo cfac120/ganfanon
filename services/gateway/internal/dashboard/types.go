@@ -36,6 +36,23 @@ type CardSet struct {
 	SourcingError *CardError `json:"sourcing_error,omitempty"`
 }
 
+// CardEntry 把一张卡片的固定键名与它在 CardSet 中的两个槽位绑在一起，供按卡片遍历的调用方
+// （降级标记、SSR 展示适配）使用，免得各处再抄一份键名 / 下标清单。
+type CardEntry struct {
+	Name  string
+	Raw   func(CardSet) json.RawMessage
+	Error func(CardSet) *CardError
+}
+
+// CardEntries 是五张卡片的有序登记表，顺序即展示顺序；键名与 CardSet 的 JSON tag 逐字一致。只读。
+var CardEntries = []CardEntry{
+	{Name: "order", Raw: func(c CardSet) json.RawMessage { return c.Order }, Error: func(c CardSet) *CardError { return c.OrderError }},
+	{Name: "user", Raw: func(c CardSet) json.RawMessage { return c.User }, Error: func(c CardSet) *CardError { return c.UserError }},
+	{Name: "product", Raw: func(c CardSet) json.RawMessage { return c.Product }, Error: func(c CardSet) *CardError { return c.ProductError }},
+	{Name: "payment", Raw: func(c CardSet) json.RawMessage { return c.Payment }, Error: func(c CardSet) *CardError { return c.PaymentError }},
+	{Name: "sourcing", Raw: func(c CardSet) json.RawMessage { return c.Sourcing }, Error: func(c CardSet) *CardError { return c.SourcingError }},
+}
+
 // RegionRow 是 by_region 的展示行：region_id 保留 uint32 原值，区域名经 LO1 映射。
 // 脏值行在 enrichment 阶段被 WARN 跳过，不进入本切片。
 type RegionRow struct {

@@ -3,6 +3,7 @@ package auditlog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -13,6 +14,14 @@ import (
 	"github.com/cfac120/ganfanon/services/gateway/internal/auth"
 	"go.uber.org/zap"
 )
+
+// maxESResponseBytes 限制单次 ES 查询响应体上限（16MiB），防止异常超大响应耗尽网关堆内存。
+const (
+	maxESResponseBytes = 16 << 20
+	drainErrorCapBytes = 4096
+)
+
+var errESResponseTooLarge = errors.New("auditlog: ES response body exceeds limit")
 
 // Service 只读 logs-audit-*，把白名单 Query 编译为内部 bool filter。
 type Service struct {
@@ -44,12 +53,16 @@ func (s *Service) Query(ctx context.Context, q Query) (Page, *apperr.AppError) {
 		return s.fail(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainErrorCapBytes))
+		return s.fail(ctx, &statusError{status: resp.StatusCode})
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxESResponseBytes+1))
 	if err != nil {
 		return s.fail(ctx, err)
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return s.fail(ctx, &statusError{status: resp.StatusCode})
+	if int64(len(raw)) > maxESResponseBytes {
+		return s.fail(ctx, errESResponseTooLarge)
 	}
 	page, err := decodePage(raw, q)
 	if err != nil {
@@ -65,19 +78,25 @@ func (s *Service) Query(ctx context.Context, q Query) (Page, *apperr.AppError) {
 func (s *Service) fail(ctx context.Context, cause error) (Page, *apperr.AppError) {
 	logger.LFromContext(ctx).Warn("auditlog: audit query failed", zap.Error(cause))
 	logger.AuditFailure(logger.LFromContext(ctx), auth.ActorFromCtx(ctx), ActionAuditQuery, auditResource, ResultFailed)
-	return Page{}, &apperr.ErrServiceUnavailable
+	e := apperr.ErrServiceUnavailable
+	return Page{}, &e
 }
 
 // buildESBody 内部构造 bool filter + range + from/size + 固定排序。
 // 五个筛选字段一律 term 精确匹配（keyword），不用 match / prefix / query_string。
 func buildESBody(q Query) map[string]any {
 	filters := make([]any, 0, 6)
-	for field, value := range map[string]string{
-		"service": q.Service, "action": q.Action, "user_id": q.UserID,
-		"resource": q.Resource, "result": q.Result,
-	} {
-		if value != "" {
-			filters = append(filters, map[string]any{"term": map[string]any{field: value}})
+	// 固定数组保证 filter 顺序确定（提升 ES filter cache 命中率），同时避免每请求分配 map。
+	terms := [5]struct{ field, value string }{
+		{"service", q.Service},
+		{"action", q.Action},
+		{"user_id", q.UserID},
+		{"resource", q.Resource},
+		{"result", q.Result},
+	}
+	for _, t := range terms {
+		if t.value != "" {
+			filters = append(filters, map[string]any{"term": map[string]any{t.field: t.value}})
 		}
 	}
 	if q.TimeFrom != nil || q.TimeTo != nil {
@@ -127,11 +146,9 @@ func decodePage(raw []byte, q Query) (Page, error) {
 	for _, hit := range resp.Hits.Hits {
 		src := hit.Source
 		item := AuditItem{
-			Service: src.Service, UserID: src.UserID, Action: src.Action,
+			Timestamp: time.UnixMilli(src.TS).UTC().Format(time.RFC3339Nano),
+			Service:   src.Service, UserID: src.UserID, Action: src.Action,
 			Resource: src.Resource, Result: src.Result, TraceID: src.TraceID,
-		}
-		if src.TS != 0 {
-			item.Timestamp = time.UnixMilli(src.TS).UTC().Format(time.RFC3339Nano)
 		}
 		items = append(items, item)
 	}

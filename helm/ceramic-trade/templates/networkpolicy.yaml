@@ -66,10 +66,13 @@ spec:
             matchLabels:
               app.kubernetes.io/component: {{ . }}
         {{- end }}
+        {{- if not $svc.adminPort }}
         {{- with $.Values.networkPolicy.kubeletPodCIDR }}
-        # kubelet 探针网段（R420-3）：强制 CNI 下 /health /ready 探针受策略约束
+        # kubelet 探针网段（R420-3）：强制 CNI 下 /health /ready 探针受策略约束；
+        # 独立 adminPort 服务（gateway）探针不在业务端口，仅由下方 adminPort 规则放行（DP1a ①/⑬）。
         - ipBlock:
             cidr: {{ . | quote }}
+        {{- end }}
         {{- end }}
         {{- if and (not $svc.pureGrpc) (not $svc.metricsPort) }}
         - podSelector:

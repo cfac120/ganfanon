@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cfac120/ganfanon/pkg/grpcx"
@@ -22,17 +23,17 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"go.uber.org/zap/zaptest/observer"
 )
 
-// okStats 构造五路全部成功的 StatsClients，并记录每路收到的 ctx / 请求。
+// seenCall 记录单次 Stats 调用收到的 ctx 与请求。
 type seenCall struct {
-	md       metadata.MD
+	md        metadata.MD
 	retryable bool
 	timeRange *commonv1.TimeRange
 	options   *commonv1.StatsOptions
 }
 
+// okStats 构造五路全部成功的 StatsClients，并记录每路收到的 ctx / 请求。
 func okStats() (*StatsClients, *[]seenCall, *sync.Mutex) {
 	var mu sync.Mutex
 	seen := make([]seenCall, 0, 5)
@@ -124,7 +125,13 @@ func TestAggregate_AllSuccess(t *testing.T) {
 	}
 }
 
+// TestAggregate_ParallelStart 用 synctest 假时钟驱动 barrier：
+// 用例内 time.After(3s) 守护在假时钟下瞬时判定，不消耗真实时间（GR106）。
 func TestAggregate_ParallelStart(t *testing.T) {
+	synctest.Test(t, aggregateParallelStart)
+}
+
+func aggregateParallelStart(t *testing.T) {
 	testutil.ObserverLogger(t)
 	const n = 5
 	started := make(chan struct{}, n)
@@ -188,7 +195,13 @@ func TestAggregate_ParallelStart(t *testing.T) {
 	assert.NotNil(t, cards.Sourcing)
 }
 
+// TestAggregate_SingleFailureDoesNotCancelOthers 同样用假时钟推进 80ms 慢调用，
+// 避免 -race 下靠墙上时钟判定「payment 首错不取消其余四路」（GR106）。
 func TestAggregate_SingleFailureDoesNotCancelOthers(t *testing.T) {
+	synctest.Test(t, aggregateSingleFailureDoesNotCancelOthers)
+}
+
+func aggregateSingleFailureDoesNotCancelOthers(t *testing.T) {
 	obs := testutil.ObserverLogger(t)
 	// 其余四路刻意观察 ctx：若用 errgroup.WithContext，payment 首错会取消它们，
 	// 四卡随之变 null——这正是 GW8 禁止的「一个服务故障拖垮整页」。
@@ -295,9 +308,9 @@ func TestAggregate_ErrorMappingAndFallbackAudit(t *testing.T) {
 			entries := obs.FilterField(zap.String("action", "stats_fallback")).All()
 			if tt.wantFallback {
 				require.Len(t, entries, 1)
-				assert.Equal(t, "failed", auditStr(entries[0], "result"))
-				assert.Equal(t, "-", auditStr(entries[0], "resource"))
-				assert.Equal(t, "-", auditStr(entries[0], "user_id"))
+				assert.Equal(t, "failed", testutil.AuditField(entries[0], "result"))
+				assert.Equal(t, "-", testutil.AuditField(entries[0], "resource"))
+				assert.Equal(t, "-", testutil.AuditField(entries[0], "user_id"))
 				assert.NotEmpty(t, entries[0].ContextMap()["error"], "必须附原始 error")
 			} else {
 				assert.Empty(t, entries)
@@ -355,10 +368,4 @@ func TestAggregate_CanceledContext(t *testing.T) {
 	cards := a.Aggregate(ctx, "tok", Query{})
 	assert.Nil(t, cards.Order)
 	require.NotNil(t, cards.OrderError)
-}
-
-// auditStr 取审计字段字符串值。
-func auditStr(e observer.LoggedEntry, key string) string {
-	v, _ := e.ContextMap()[key].(string)
-	return v
 }

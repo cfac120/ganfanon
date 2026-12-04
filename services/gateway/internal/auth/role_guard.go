@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 私有门禁标记：只在本包内读写，供 cmd 的完整导航适配器区分「本层 M5 拒绝」与
+// 私有门禁标记：只在本包内读写，供 internal/router 的完整导航适配器区分「本层 M5 拒绝」与
 // 「下游/业务 handler 的 403」。绝不复用 middleware.CtxKeyRole 等身份键。
 const (
 	roleGatePassedKey   = "gateway_role_gate_passed"
@@ -46,7 +46,7 @@ func AuditRoles(roles ...string) (gate, markPassed gin.HandlerFunc) {
 }
 
 // RoleRejected 报告本层 M5 是否拒绝了该请求。下游反代或业务 handler 的 403 一律 false，
-// 供 cmd 的完整导航适配器只把本层拒绝转成 403 HTML 错误页。
+// 供 internal/router 的完整导航适配器只把本层拒绝转成 403 HTML 错误页。
 func RoleRejected(c *gin.Context) bool {
 	v, _ := c.Get(roleGateRejectedKey)
 	rejected, _ := v.(bool)
