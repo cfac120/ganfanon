@@ -897,3 +897,150 @@ jobs:
       - name: Run e2e tests
         if: steps.check.outputs.exists == 'true'
         run: go test ./e2e/... -v -count=1
+
+  # ==================== CI 结果报告（供无浏览器环境经 git 读取） ====================
+  # 把各 job 结论 + 失败 job 的步骤清单与日志尾部写到专用分支 `ci-report`。
+  # 用途：本地 / IDE 侧无需 GitHub token、无需浏览器登录，直接
+  #   git fetch origin ci-report && git show origin/ci-report:ci-report.md
+  # 即可读到本次 CI 结论与失败原因。
+  # · `ci-report` 分支不在 on.push.branches（[main, develop]）内，故本 job 的 push 不会递归触发 CI，
+  #   也不会触发 CD（CD 的 workflow_run 过滤 branches: [main]）。
+  # · 需要 contents: write（写分支）与 actions: read（gh api 拉失败 job 日志）；
+  #   workflow 级为 contents: read，故本 job 单独申请。
+  # · 只取失败 job 日志的最后 300 行、单行截断 2000 字符以控制体积；Actions 已对 secrets.* 与
+  #   ::add-mask:: 声明的值自动脱敏（E2E 的随机密钥 / 管理员口令均已 add-mask）。
+  # · if: always() 保证上游任意 job 失败 / 跳过时本 job 仍产出报告。
+  ci-report:
+    name: CI Report
+    runs-on: ubuntu-latest
+    needs: [unit-test, lint, proto-check, config-check, integration-test, docker-build, e2e]
+    if: always()
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Collect results and failed job logs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          # 各 job 结论经 env 传入（避免在 run 内直接插值表达式）
+          R_UNIT_TEST: ${{ needs.unit-test.result }}
+          R_LINT: ${{ needs.lint.result }}
+          R_PROTO_CHECK: ${{ needs.proto-check.result }}
+          R_CONFIG_CHECK: ${{ needs.config-check.result }}
+          R_INTEGRATION_TEST: ${{ needs.integration-test.result }}
+          R_DOCKER_BUILD: ${{ needs.docker-build.result }}
+          R_E2E: ${{ needs.e2e.result }}
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/ci-report
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > /tmp/ci-report/jobs.json 2>/tmp/ci-report/jobs.err \
+            || echo "WARN: 拉取 job 列表失败：$(cat /tmp/ci-report/jobs.err)" >&2
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ['REPO']
+          run_id = os.environ['RUN_ID']
+          results = [
+              ('unit-test', os.environ['R_UNIT_TEST']),
+              ('lint', os.environ['R_LINT']),
+              ('proto-check', os.environ['R_PROTO_CHECK']),
+              ('config-check', os.environ['R_CONFIG_CHECK']),
+              ('integration-test', os.environ['R_INTEGRATION_TEST']),
+              ('docker-build', os.environ['R_DOCKER_BUILD']),
+              ('e2e', os.environ['R_E2E']),
+          ]
+          out = [
+              '# CI 运行报告',
+              '',
+              f'- 仓库：`{repo}`',
+              f'- 运行 ID：`{run_id}`',
+              f'- 提交：`{os.environ["SHA"]}`',
+              f'- 分支：`{os.environ["REF_NAME"]}`',
+              f'- 事件：`{os.environ["EVENT"]}`',
+              '- 生成时间（UTC）：`'
+              + datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+              + '`',
+              '',
+              '## 各 job 结论',
+              '',
+              '| job | 结论 |',
+              '| --- | --- |',
+          ]
+          for name, res in results:
+              out.append(f'| {name} | {res} |')
+          out.append('')
+
+          jobs = []
+          try:
+              jobs = json.load(open('/tmp/ci-report/jobs.json', encoding='utf-8')).get('jobs', [])
+          except Exception as exc:  # noqa: BLE001
+              out.append(f'> WARN: 解析 job 列表失败：{exc}')
+              out.append('')
+          by_name = {j.get('name'): j for j in jobs}
+
+          failed = [n for n, r in results if r == 'failure']
+          if not failed:
+              out += ['## 失败 job', '', '本次无失败 job。', '']
+          else:
+              out += ['## 失败 job 的步骤与日志尾部', '']
+              for name in failed:
+                  job = by_name.get(name) or {}
+                  out.append(f'### {name}（job id `{job.get("id", "unknown")}`）')
+                  out.append('')
+                  steps = job.get('steps') or []
+                  if steps:
+                      out += ['| 步骤 | 结论 |', '| --- | --- |']
+                      for s in steps:
+                          out.append(f'| {s.get("name")} | {s.get("conclusion")} |')
+                      out.append('')
+                  log = ''
+                  jid = job.get('id')
+                  if jid:
+                      try:
+                          log = subprocess.run(
+                              ['gh', 'api', f'repos/{repo}/actions/jobs/{jid}/logs'],
+                              capture_output=True, text=True, timeout=180, check=False,
+                          ).stdout
+                      except Exception as exc:  # noqa: BLE001
+                          log = f'（拉取日志失败：{exc}）'
+                  if log:
+                      lines = [ln[:2000] for ln in log.splitlines()[-300:]]
+                      out += [
+                          '<details><summary>日志尾部（最后 300 行，单行截断 2000 字符）</summary>',
+                          '',
+                          '```',
+                      ]
+                      out += lines
+                      out += ['```', '', '</details>', '']
+                  else:
+                      out += ['（无日志内容）', '']
+
+          open('/tmp/ci-report/ci-report.md', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          print(f'  report 已生成：{len(out)} 行')
+          PY
+
+      - name: Publish report to ci-report branch
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-report
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/ci-report/ci-report.md ./ci-report.md
+          git add ci-report.md
+          git commit -q -m "ci: report for run ${RUN_ID} @ ${SHA:0:7}"
+          git push -f origin ci-report
+          echo "  已发布到 origin/ci-report（git fetch origin ci-report && git show origin/ci-report:ci-report.md）"
