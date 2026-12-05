@@ -10,7 +10,12 @@ env:
   # proto 工具链版本集中固定于本段（与本地开发保持一致；勿用 latest，保证可复现）
   BUF_VERSION: v1.71.0
   PROTOC_GEN_GO_VERSION: v1.36.11
-  PROTOC_GEN_GO_GRPC_VERSION: v1.5.1
+  # protoc-gen-go-grpc 统一到 v1.6.2（原 v1.5.1）：v1.5.1 生成的 Unimplemented 桩用**无格式串的**
+  # `status.Errorf(codes.Unimplemented, "method X not implemented")`，v1.6.2 起改为 `status.Error`，
+  # 另有一处注释 typo（panics → pancis）。两者生成物不同会让 CI 与本地出现差异（本地插件为 v1.6.2），
+  # 故以本地为准统一；生成物仍用 `grpc.SupportPackageIsVersion9`，与 proto/go.mod 的 grpc v1.82.1 兼容
+  # （本地已用 v1.6.2 生成物跑通 8 服务 `go test ./... -race -cover`）。
+  PROTOC_GEN_GO_GRPC_VERSION: v1.6.2
   # 迁移 CLI（G1b：integration-test 必须真正执行迁移，不能空跑）与 Helm（配置门禁）版本
   MIGRATE_VERSION: v4.20.1
   HELM_VERSION: v3.16.4
