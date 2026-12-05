@@ -161,7 +161,20 @@ compose-up-wait:
 	      if [ "$$ec" != "0" ]; then echo "  $$nm: exited $$ec"; bad=1; fi; \
 	    else pending=1; fi; \
 	  done; \
-	  if [ $$bad -eq 1 ]; then echo "ERROR: 存在失败服务（unhealthy 或非 0 退出）"; exit 1; fi; \
+	  if [ $$bad -eq 1 ]; then \
+	    echo "ERROR: 存在失败服务（unhealthy 或非 0 退出），逐个打印状态与日志尾部："; \
+	    for c in $$(docker compose -f $(FILE) ps -aq); do \
+	      st=$$(docker inspect -f '{{.State.Status}}' $$c); \
+	      hs=$$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' $$c); \
+	      ec=$$(docker inspect -f '{{.State.ExitCode}}' $$c); \
+	      nm=$$(docker inspect -f '{{.Name}}' $$c | sed 's|^/||'); \
+	      if { [ "$$st" = "running" ] && [ "$$hs" = "unhealthy" ]; } || { [ "$$st" = "exited" ] && [ "$$ec" != "0" ]; }; then \
+	        echo "===== $$nm (state=$$st health=$$hs exit=$$ec) ====="; \
+	        docker logs --tail 60 "$$nm" 2>&1 | tail -60 || true; \
+	      fi; \
+	    done; \
+	    exit 1; \
+	  fi; \
 	  if [ $$pending -eq 0 ]; then echo "  全部服务就绪（$(FILE)）"; exit 0; fi; \
 	  if [ $$(date +%s) -ge $$deadline ]; then \
 	    echo "ERROR: $(TIMEOUT)s 内未全部就绪，当前状态："; \

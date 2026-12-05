@@ -751,22 +751,14 @@ jobs:
 
       # `docker compose up --wait` 失败时只报「service X didn't complete successfully: exit N」，
       # **不显示一次性 init 容器自己的 stdout**（本次 es-init exit 22 = curl -f 遇 HTTP ≥400，
-      # 但看不到 ES 返回的具体错误）。失败时 dump 全部容器状态 + 日志尾部，避免下次再盲猜
-      # （compose v5.0.2 的 `--wait` 还会在最后一个 init 容器退出时立即评估、失败且不打印原因）。
-      # · `ps -a` 放**最前**：它只有十几行，放最后会被容器日志挤掉（曾因此看不到失败服务）。
-      # · 用 `docker logs <容器>` 而非 `docker compose logs`：崩溃循环（restarting）的容器
-      #   用后者取不到上一轮日志（曾因此看不到 filebeat 的报错）。
-      - name: Dump container logs on failure
+      # 但看不到 ES 返回的具体错误）。失败时 dump 容器状态即可：失败容器的名字 + 状态 + 日志尾部
+      # 由 `make compose-up-wait` 自己打印（只 dump 失败的那几个，输出能进报告的 300 行窗口）；
+      # 本步骤只补 `ps -a` 全景（曾因 dump 全部 15 个容器 × 120 行把状态表与失败日志挤出窗口）。
+      - name: Dump container status on failure
         if: failure()
         run: |
           echo "===== 容器状态 ====="
           docker compose -f docker-compose.infra.yml ps -a || true
-          echo "===== 各容器日志尾部（含崩溃循环的上一轮）====="
-          for c in $(docker compose -f docker-compose.infra.yml ps -aq); do
-            nm=$(docker inspect -f '{{.Name}}' "$c" 2>/dev/null | sed 's|^/||')
-            echo "===== $nm ====="
-            docker logs --tail 120 "$c" 2>&1 | tail -120 || true
-          done
 
       - name: Wait for MySQL
         run: |
