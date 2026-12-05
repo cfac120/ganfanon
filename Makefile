@@ -159,16 +159,20 @@ compose-up-wait:
 	      elif [ "$$hs" = "starting" ]; then pending=1; fi; \
 	    elif [ "$$st" = "exited" ]; then \
 	      if [ "$$ec" != "0" ]; then echo "  $$nm: exited $$ec"; bad=1; fi; \
+	    elif [ "$$st" = "restarting" ] || [ "$$st" = "dead" ]; then \
+	      echo "  $$nm: $$st（崩溃循环 / 已停止，不空等超时）"; bad=1; \
 	    else pending=1; fi; \
 	  done; \
 	  if [ $$bad -eq 1 ]; then \
-	    echo "ERROR: 存在失败服务（unhealthy 或非 0 退出），逐个打印状态与日志尾部："; \
+	    echo "ERROR: 存在失败服务（unhealthy / 非 0 退出 / restarting / dead），逐个打印状态与日志尾部："; \
 	    for c in $$(docker compose -f $(FILE) ps -aq); do \
 	      st=$$(docker inspect -f '{{.State.Status}}' $$c); \
 	      hs=$$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' $$c); \
 	      ec=$$(docker inspect -f '{{.State.ExitCode}}' $$c); \
 	      nm=$$(docker inspect -f '{{.Name}}' $$c | sed 's|^/||'); \
-	      if { [ "$$st" = "running" ] && [ "$$hs" = "unhealthy" ]; } || { [ "$$st" = "exited" ] && [ "$$ec" != "0" ]; }; then \
+	      if { [ "$$st" = "running" ] && [ "$$hs" = "unhealthy" ]; } \
+	         || { [ "$$st" = "exited" ] && [ "$$ec" != "0" ]; } \
+	         || [ "$$st" = "restarting" ] || [ "$$st" = "dead" ]; then \
 	        echo "===== $$nm (state=$$st health=$$hs exit=$$ec) ====="; \
 	        docker logs --tail 60 "$$nm" 2>&1 | tail -60 || true; \
 	      fi; \

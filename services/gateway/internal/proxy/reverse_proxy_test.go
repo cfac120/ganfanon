@@ -156,6 +156,9 @@ func TestProxy_ClientCancelNoResponseNoAudit(t *testing.T) {
 func TestProxy_HeadersThenUpstreamBreakTruncates(t *testing.T) {
 	obs := testutil.ObserverLogger(t)
 	addr := rawServer(t, func(conn net.Conn) {
+		// 先排空请求：conn.Close() 时接收缓冲若留未读数据，Linux 发 RST 而非 FIN，
+		// 反代读到 connection reset by peer → 502（期望 200 + 截断 body）。
+		drainRequest(conn)
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nContent-Type: application/json\r\n\r\n{\"partial\":")
 		_ = conn.Close()
 	})

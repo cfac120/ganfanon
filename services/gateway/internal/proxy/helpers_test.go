@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,20 +32,15 @@ func newTestProxy(t *testing.T, cfg ProxyConfig) *Proxy {
 	return p
 }
 
-// disableKeepAlives 关闭测试客户端的 keep-alive（flaky 修复，2026-12-05 实测）。
+// disableKeepAlives 关闭测试客户端的 keep-alive（2026-12-05 实测）。
 //
-// 背景：rawServer 只 Accept 一条连接（本文件下方），而 newRESTTransport() 带空闲连接池
-// （restMaxIdleConns / restMaxIdleConnsPerHost / restIdleConnTimeout）。一旦 Transport 在同一
-// host:port 上留有空闲连接（或发起第二条连接），裸服务会把响应写到「不该写」的那条连接上，
-// 被 Go 的 http.Transport 判为 unsolicited 丢弃 —— CI 日志实证：
+// 背景：newRESTTransport() 带空闲连接池（restMaxIdleConns / restMaxIdleConnsPerHost /
+// restIdleConnTimeout），而 rawServer 只 Accept 一条连接；关闭 keep-alive 让每次请求独立建连，
+// 消除「裸服务把响应写到 Transport 复用的空闲连接上」的干扰（CI 日志曾出现
+// `Unsolicited response received on idle HTTP channel starting with "HTTP/1.1 200 OK ..."`）。
 //
-//	Unsolicited response received on idle HTTP channel starting with
-//	"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n...\r\n{\"partial\":"
-//
-// 反代随即看到连接错误并改写 502 envelope，使 TestProxy_HeadersThenUpstreamBreakTruncates
-// 在 CI（-race + 2 vCPU）下随机失败（本地连跑 5 次全过）。
-//
-// 只改测试辅助：**生产路径的 newRESTTransport() 连接池配置保持原样**。
+// ⚠️ 它**不是** TestProxy_HeadersThenUpstreamBreakTruncates 的根因修复——真正的根因是
+// rawServer 不读请求导致 conn.Close() 发 RST（见 drainRequest）；本项作为连接隔离保留。
 func disableKeepAlives(c *RESTClient) {
 	if tr, ok := c.httpClient.Transport.(*http.Transport); ok {
 		tr.DisableKeepAlives = true
@@ -68,6 +65,24 @@ func closedLocalAddr(t *testing.T) string {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 	return addr
+}
+
+// drainRequest 读完一个 HTTP 请求（头 + body），避免 conn.Close() 时接收缓冲留有未读数据
+// 导致 Linux 发 **RST** 而非 FIN —— 已写出的响应会被丢弃，客户端读到
+// `read tcp ...: read: connection reset by peer`，使「响应头后断开」的用例退化成 502。
+//
+// 同源防护已有先例：rest_client_test.go 的 testRESTClientEOFAfterHeaders 注释
+// 「接收缓冲留有未读数据时 Close 会发 RST，可能丢弃已写出的响应头」。
+//
+// **不在 rawServer 内统一调用**：testRESTClientEOFAfterHeaders 的 fn 自己要读请求头，
+// 统一 drain 会让它读不到；故由需要「响应头后断开」语义的用例显式调用。
+func drainRequest(conn net.Conn) {
+	req, err := http.ReadRequest(bufio.NewReader(conn))
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, req.Body)
+	_ = req.Body.Close()
 }
 
 // rawServer 起一个只处理一条连接的裸 TCP 服务，由 fn 决定写什么字节。
