@@ -1013,14 +1013,40 @@ jobs:
                   jid = job.get('id')
                   if jid:
                       try:
-                          log = subprocess.run(
-                              ['gh', 'api', f'repos/{repo}/actions/jobs/{jid}/logs'],
-                              capture_output=True, text=True, timeout=180, check=False,
-                          ).stdout
+                          # job 级 /logs 返回 302 → blob，必须 -L 跟随重定向。`gh api` 在本 runner 上
+                          # 对该端点未输出正文（首次实测为空），故改用 curl -L，并在正文为空时把
+                          # returncode / stderr 尾部写进报告，便于区分「拉取失败」与「日志真为空」。
+                          proc = subprocess.run(
+                              [
+                                  'curl', '-sSL', '--max-time', '180',
+                                  '-H', f'Authorization: Bearer {os.environ["GH_TOKEN"]}',
+                                  '-H', 'Accept: application/vnd.github+json',
+                                  '-H', 'X-GitHub-Api-Version: 2022-11-28',
+                                  f'https://api.github.com/repos/{repo}/actions/jobs/{jid}/logs',
+                              ],
+                              capture_output=True, text=True, timeout=200, check=False,
+                          )
+                          log = proc.stdout
+                          if not log.strip():
+                              err = (proc.stderr or '').strip()[-500:]
+                              log = (f'（日志拉取返回空：rc={proc.returncode} '
+                                     f'stderr={err or "无"}）')
                       except Exception as exc:  # noqa: BLE001
                           log = f'（拉取日志失败：{exc}）'
                   if log:
-                      lines = [ln[:2000] for ln in log.splitlines()[-300:]]
+                      all_lines = log.splitlines()
+                      # 关键错误行：含 FAIL / panic / Error 的行（最多 80 行），避免尾部被截断时丢失根因
+                      key = [ln[:2000] for ln in all_lines
+                             if any(k in ln for k in ('FAIL', 'panic:', 'Error', 'error:', '--- FAIL'))]
+                      if key:
+                          out += [
+                              '<details><summary>关键错误行（含 FAIL / panic / Error，最多 80 行）</summary>',
+                              '',
+                              '```',
+                          ]
+                          out += key[:80]
+                          out += ['```', '', '</details>', '']
+                      lines = [ln[:2000] for ln in all_lines[-300:]]
                       out += [
                           '<details><summary>日志尾部（最后 300 行，单行截断 2000 字符）</summary>',
                           '',
