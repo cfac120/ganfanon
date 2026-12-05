@@ -986,15 +986,21 @@ jobs:
           except Exception as exc:  # noqa: BLE001
               out.append(f'> WARN: 解析 job 列表失败：{exc}')
               out.append('')
-          by_name = {j.get('name'): j for j in jobs}
-
-          failed = [n for n, r in results if r == 'failure']
-          if not failed:
+          # 失败 job 的步骤与日志：直接遍历 API 返回的 jobs —— 其 `name` 是 job 的**显示名**
+          # （如 "Unit Tests" / "Config Gates"），与 workflow 里的 job key（unit-test / config-check）
+          # 不是一回事，故不能用 key 查表（早期版本据此查表导致 job id 恒为 unknown、拿不到日志）。
+          # 取 conclusion == 'failure' 即可同时拿到 job id、步骤清单与日志。
+          failed_jobs = [j for j in jobs if j.get('conclusion') == 'failure']
+          failed_keys = [n for n, r in results if r == 'failure']
+          if not failed_jobs and not failed_keys:
               out += ['## 失败 job', '', '本次无失败 job。', '']
           else:
               out += ['## 失败 job 的步骤与日志尾部', '']
-              for name in failed:
-                  job = by_name.get(name) or {}
+              out.append('> 按 GitHub API 的 job **显示名**列出（与上方结论表的 job key 一一对应，'
+                         '如 `unit-test` ↔ `Unit Tests`、`config-check` ↔ `Config Gates`）。')
+              out.append('')
+              for job in failed_jobs:
+                  name = job.get('name', 'unknown')
                   out.append(f'### {name}（job id `{job.get("id", "unknown")}`）')
                   out.append('')
                   steps = job.get('steps') or []
@@ -1024,6 +1030,10 @@ jobs:
                       out += ['```', '', '</details>', '']
                   else:
                       out += ['（无日志内容）', '']
+              if not failed_jobs and failed_keys:
+                  out.append(f'> 结论表显示失败但未取到 job 详情（job 列表拉取失败或该 job 未进入队列）：'
+                             f'{", ".join(failed_keys)}')
+                  out.append('')
 
           open('/tmp/ci-report/ci-report.md', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
           print(f'  report 已生成：{len(out)} 行')
