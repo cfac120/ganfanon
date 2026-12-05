@@ -24,9 +24,19 @@ func newSession(t *testing.T) *auth.SessionManager {
 }
 
 // authUpstream 返回一个按 path 决定状态与 body 的 user-svc 替身。
+//
+// **handler 必须读完请求体**（2026-12-05 实测修 flaky）：`postTo` 发的 POST 带 body，而本替身原先
+// 忽略请求（`func(w, _ *http.Request)`）→ 连接关闭时接收缓冲仍有未读数据 → Linux 发 **RST** 而非
+// FIN，客户端（反代）正在读的 1 MiB 响应被丢弃，报
+// `read tcp ...: read: connection reset by peer` → `applySessionCookie` 的 `io.ReadAll` 返回 error
+// → ReverseProxy 写 502，使 `TestProxy_AuthResponseOverLimitPreservesBody` 的「恰好上限」与
+// 「超限且仍有剩余流」随机失败（CI -race 下稳定复现，本地偶发通过）。
+// 同源防护已有先例：`rest_client_test.go` 的 `testRESTClientEOFAfterHeaders` 注释
+// 「接收缓冲留有未读数据时 Close 会发 RST，可能丢弃已写出的响应头」。
 func authUpstream(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // 排空请求体：避免关闭连接时因未读数据发 RST
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
