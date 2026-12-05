@@ -738,6 +738,17 @@ jobs:
       - name: Start infrastructure
         run: make dev-up
 
+      # `docker compose up --wait` 失败时只报「service X didn't complete successfully: exit N」，
+      # **不显示一次性 init 容器自己的 stdout**（本次 es-init exit 22 = curl -f 遇 HTTP ≥400，
+      # 但看不到 ES 返回的具体错误）。失败时 dump init 与对应基础设施容器日志，避免下次再盲猜。
+      - name: Dump container logs on failure
+        if: failure()
+        run: |
+          for svc in es-init kafka-init rustfs-init elasticsearch kafka rustfs; do
+            echo "===== $svc ====="
+            docker compose -f docker-compose.infra.yml logs --tail 80 "$svc" 2>&1 || true
+          done
+
       - name: Wait for MySQL
         run: |
           # 循环耗尽必须红灯：假等待会把失败推迟到 migrate-up（其重试窗口更小，且报因更难定位）
