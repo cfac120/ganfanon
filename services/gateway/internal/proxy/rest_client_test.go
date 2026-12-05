@@ -175,6 +175,7 @@ func testRESTClientEOFBeforeHeaders(t *testing.T) {
 	addr := rawServer(t, func(conn net.Conn) { _ = conn.Close() })
 	c, err := NewRESTClient(restTargets(addr))
 	require.NoError(t, err)
+	disableKeepAlives(c) // rawServer 只 Accept 一条连接，禁 keep-alive 避免空闲连接干扰
 	_, err = c.Fetch(context.Background(), "sourcing-svc", http.MethodGet, "/api/v1/sourcing", "", nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, apperr.ErrUpstreamUnavailable), "got %v", err)
@@ -202,6 +203,7 @@ func testRESTClientEOFAfterHeaders(t *testing.T) {
 	})
 	c, err := NewRESTClient(restTargets(addr))
 	require.NoError(t, err)
+	disableKeepAlives(c) // rawServer 只 Accept 一条连接，禁 keep-alive 避免空闲连接干扰
 	resp, err := c.Fetch(context.Background(), "notify-svc", http.MethodGet, "/api/v1/notifications", "", nil)
 	require.NoError(t, err, "已收到响应头即视为成功取数")
 	require.NotNil(t, resp)

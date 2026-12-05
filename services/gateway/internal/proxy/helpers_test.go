@@ -26,7 +26,28 @@ func newTestProxy(t *testing.T, cfg ProxyConfig) *Proxy {
 	}
 	p, err := NewProxy(cfg)
 	require.NoError(t, err)
+	disableKeepAlives(p.rest)
 	return p
+}
+
+// disableKeepAlives 关闭测试客户端的 keep-alive（flaky 修复，2026-12-05 实测）。
+//
+// 背景：rawServer 只 Accept 一条连接（本文件下方），而 newRESTTransport() 带空闲连接池
+// （restMaxIdleConns / restMaxIdleConnsPerHost / restIdleConnTimeout）。一旦 Transport 在同一
+// host:port 上留有空闲连接（或发起第二条连接），裸服务会把响应写到「不该写」的那条连接上，
+// 被 Go 的 http.Transport 判为 unsolicited 丢弃 —— CI 日志实证：
+//
+//	Unsolicited response received on idle HTTP channel starting with
+//	"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n...\r\n{\"partial\":"
+//
+// 反代随即看到连接错误并改写 502 envelope，使 TestProxy_HeadersThenUpstreamBreakTruncates
+// 在 CI（-race + 2 vCPU）下随机失败（本地连跑 5 次全过）。
+//
+// 只改测试辅助：**生产路径的 newRESTTransport() 连接池配置保持原样**。
+func disableKeepAlives(c *RESTClient) {
+	if tr, ok := c.httpClient.Transport.(*http.Transport); ok {
+		tr.DisableKeepAlives = true
+	}
 }
 
 // restTargets 构造五个合法 REST 目标（键取自 RESTServices），供各用例按需覆写单个键。
