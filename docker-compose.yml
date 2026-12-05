@@ -1,7 +1,8 @@
 # docker-compose.yml — 本地全栈联调（8 微服务 + 基础设施）
-# 用法：docker compose up -d
-# 说明：各服务镜像在 Phase 2+ 逐步补充，当前为骨架占位。
-# 基础设施请使用：docker compose -f docker-compose.infra.yml up -d
+# 用法：make setup && make dev-up && make migrate-up && make mongo-init && docker compose up -d --build --wait
+# 说明：8 个服务代码均已落地；基础设施也可单独经 docker-compose.infra.yml 启动。
+# 根 .env 用于 Compose 变量插值与宿主机迁移，不再经 env_file 全量注入业务容器；
+# 业务容器仅经 services/<svc>/.env 与下方 environment 白名单取得各自消费的共享键（GC43 / INF10）。
 #
 # 地址覆盖约定（方案 §13.9 / 需求 DP8）：.env 中的连接地址为宿主机物理机调试值（localhost），
 # 容器内服务经 Docker DNS 互访，因此各服务的 environment 字段覆盖为容器名（environment 优先级高于 env_file）。
@@ -15,7 +16,7 @@ include:
 
 services:
   # ============================================================
-  # API Gateway — 入口（Phase 2）
+  # API Gateway — 入口
   # ============================================================
   gateway:
     build:
@@ -27,20 +28,34 @@ services:
     ports:
       - "8080:8080"
     env_file:
-      - .env
       - services/gateway/.env
     environment:
       SERVICE_NAME: gateway
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug        # GC43-A：6 个 REST 服务注入（本地 debug / 集群 release）
       ADMIN_PORT: 9080       # GC43 / GW17：/health /ready 仅监听独立 admin 端口
       # 容器内地址覆盖（§13.9）：吊销检查读 user:revoked_at:*（GC55）；限流是进程内令牌桶、不走 Redis（GW3）
       REDIS_ADDR: redis:6379
-      # 受信代理来源网段（GW2）：本地 compose 没有 Ingress，留空 = 不信任任何代理、客户端 IP 取 RemoteAddr；
-      # 需要模拟 Ingress 时经 GATEWAY_TRUSTED_PROXY_CIDRS 注入来源网段
+      # 受信代理来源网段（GW2）：本地 compose 没有 Ingress，留空 = 不信任任何代理、客户端 IP 取 RemoteAddr。
+      # 宿主经发布端口直连时该地址通常是网桥网关，宿主流量共享 GW3a 的 IP 限流桶；
+      # 仅在真实本地代理会写入单段 XFF 时，经 GATEWAY_TRUSTED_PROXY_CIDRS 配置其精确来源网段。
       TRUSTED_PROXY_CIDRS: ${GATEWAY_TRUSTED_PROXY_CIDRS:-}
       # ES 代理查询（GW5 审计日志）；生产为 https + 只读账号（GC41）
       ES_URL: http://elasticsearch:9200
+      # gateway 仅派生 S3 origin 写入 CSP，不持对象存储密钥（GC47）
+      S3_ENDPOINT: "${S3_ENDPOINT}"
+      S3_PUBLIC_ENDPOINT: "${S3_PUBLIC_ENDPOINT}"
       # 下游 REST（反向代理与 SSR，GC43 主表 `*_SVC_ADDR` 行）+ gRPC（Dashboard Get*Stats，§2.5）——R400-4
       USER_SVC_ADDR: user-svc:8081
       PRODUCT_SVC_ADDR: product-svc:8082
@@ -66,6 +81,8 @@ services:
         condition: service_healthy
       elasticsearch:
         condition: service_healthy
+      es-init:
+        condition: service_completed_successfully
       user-svc:
         condition: service_healthy
       product-svc:
@@ -80,7 +97,7 @@ services:
         condition: service_healthy
 
   # ============================================================
-  # user-svc — 用户与权限（Phase 2）
+  # user-svc — 用户与权限
   # ============================================================
   user-svc:
     build:
@@ -90,15 +107,26 @@ services:
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
-      - .env
       - services/user-svc/.env
     environment:
       SERVICE_NAME: user-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
       TRUSTED_PROXY_CIDRS: ${USER_TRUSTED_PROXY_CIDRS:-172.16.0.0/12}   # 仅登录限流 IP；覆盖为 gateway 实际来源网段
       # 容器内地址覆盖（§13.9）
       MYSQL_HOST: mysql
+      MYSQL_PORT: "${MYSQL_PORT}"
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
       CA_SVC_GRPC_ADDR: ca-svc:8086   # GC43 附表规范名（禁 CA_ADDRESS 别名）
@@ -119,13 +147,15 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       ca-svc:
         condition: service_healthy
       mailpit:
         condition: service_healthy
 
   # ============================================================
-  # product-svc — 产品服务（Phase 2）
+  # product-svc — 产品服务
   # ============================================================
   product-svc:
     build:
@@ -135,17 +165,33 @@ services:
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
-      - .env
       - services/product-svc/.env
     environment:
       SERVICE_NAME: product-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；product-media 预签名直传走 S3（§13.13）
       MYSQL_HOST: mysql
+      MYSQL_PORT: "${MYSQL_PORT}"
       REDIS_ADDR: redis:6379   # GC17 附表 A：coupon:* / upload:presign* / leader 锁 + user:revoked_at 校验（GC37）
       KAFKA_BROKERS: kafka:9092
       S3_ENDPOINT: rustfs:9000
+      S3_PUBLIC_ENDPOINT: "${S3_PUBLIC_ENDPOINT}"
+      S3_REGION: "${S3_REGION}"
+      S3_ACCESS_KEY: "${S3_ACCESS_KEY}"
+      S3_SECRET_KEY: "${S3_SECRET_KEY}"
+      S3_BUCKET_PREFIX: "${S3_BUCKET_PREFIX:-}"
       USER_SVC_GRPC_ADDR: user-svc:8081   # 下游 gRPC（§2.5 / PR15 ①）——R400-4
     volumes:
       - ./logs:/app/logs
@@ -163,11 +209,15 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
       user-svc:
         condition: service_healthy
 
   # ============================================================
-  # order-svc — 订单编排（Phase 3）
+  # order-svc — 订单编排
   # ============================================================
   order-svc:
     build:
@@ -177,17 +227,33 @@ services:
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
-      - .env
       - services/order-svc/.env
     environment:
       SERVICE_NAME: order-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
       TRUSTED_PROXY_CIDRS: ${ORDER_TRUSTED_PROXY_CIDRS:-172.16.0.0/12}   # 仅签章 client_ip；覆盖为 gateway 实际来源网段
       # 容器内地址覆盖（§13.9）；order-media（质检/提单）私有桶预签名走 S3（§13.13）
       MYSQL_HOST: mysql
+      MYSQL_PORT: "${MYSQL_PORT}"
       KAFKA_BROKERS: kafka:9092
       S3_ENDPOINT: rustfs:9000
+      S3_PUBLIC_ENDPOINT: "${S3_PUBLIC_ENDPOINT}"
+      S3_REGION: "${S3_REGION}"
+      S3_ACCESS_KEY: "${S3_ACCESS_KEY}"
+      S3_SECRET_KEY: "${S3_SECRET_KEY}"
+      S3_BUCKET_PREFIX: "${S3_BUCKET_PREFIX:-}"
       # 下游 gRPC（§2.5：payment / ca / product / user）——R400-4
       PAYMENT_SVC_GRPC_ADDR: payment-svc:8085
       CA_SVC_GRPC_ADDR: ca-svc:8086
@@ -210,6 +276,10 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
       payment-svc:
         condition: service_healthy
       ca-svc:
@@ -220,7 +290,7 @@ services:
         condition: service_healthy
 
   # ============================================================
-  # sourcing-svc — 采购寻源竞价（Phase 3）
+  # sourcing-svc — 采购寻源竞价
   # ============================================================
   sourcing-svc:
     build:
@@ -230,14 +300,25 @@ services:
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
-      - .env
       - services/sourcing-svc/.env
     environment:
       SERVICE_NAME: sourcing-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；报价截止定时器需 Redis SETNX leader 选举（S7 lock:cron-leader-sourcing）
       MYSQL_HOST: mysql
+      MYSQL_PORT: "${MYSQL_PORT}"
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
     volumes:
@@ -256,11 +337,13 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       user-svc:
         condition: service_healthy
 
   # ============================================================
-  # payment-svc — 模拟支付（Phase 3）
+  # payment-svc — 模拟支付
   # ============================================================
   payment-svc:
     build:
@@ -270,13 +353,24 @@ services:
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
-      - .env
       - services/payment-svc/.env
     environment:
       SERVICE_NAME: payment-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       # 容器内地址覆盖（§13.9）；支付幂等加速层与在飞占位在 Redis（GC17 pay:idem:*），权威判据仍是 MySQL UNIQUE（PAY5）
       MYSQL_HOST: mysql
+      MYSQL_PORT: "${MYSQL_PORT}"
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
     volumes:
@@ -295,9 +389,11 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
 
   # ============================================================
-  # ca-svc — CA 证书（Phase 3）
+  # ca-svc — CA 证书
   # ============================================================
   ca-svc:
     build:
@@ -307,13 +403,24 @@ services:
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     env_file:
-      - .env
       - services/ca-svc/.env
     environment:
       SERVICE_NAME: ca-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       # 容器内地址覆盖（§13.9）；CRL 吊销集合在 Redis（GC17 ca:crl）
       MYSQL_HOST: mysql
+      MYSQL_PORT: "${MYSQL_PORT}"
       REDIS_ADDR: redis:6379
     volumes:
       - ./logs:/app/logs
@@ -327,9 +434,15 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      # RQ1（裁决：覆盖）：INF2 要求长生命周期依赖一律以 service_healthy 表达，而 ca-svc 读 Redis
+      # （GC17 附表 B 的 ca:crl，compose 上方已注入 REDIS_ADDR），故补上 redis 就绪门。
+      # 运行时 Redis 故障仍按 CA5 降级为纯 MySQL status 检查（WARN + ca_crl_fallback_total），
+      # readiness 亦不纳入 Redis（services/ca-svc/cmd/main.go 的 gRPC Health 只挂 MySQLChecker）。
+      redis:
+        condition: service_healthy
 
   # ============================================================
-  # notify-svc — 通知与实时通信（Phase 4）
+  # notify-svc — 通知与实时通信
   # ============================================================
   notify-svc:
     build:
@@ -343,10 +456,20 @@ services:
     ports:
       - "8089:8089"
     env_file:
-      - .env
       - services/notify-svc/.env
     environment:
       SERVICE_NAME: notify-svc
+      LOG_MODE: "${LOG_MODE}"
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      LOG_DIR: "${LOG_DIR}"
+      LOG_MAX_SIZE_MB: "${LOG_MAX_SIZE_MB}"
+      LOG_MAX_BACKUPS: "${LOG_MAX_BACKUPS}"
+      LOG_MAX_AGE_DAYS: "${LOG_MAX_AGE_DAYS}"
+      LOG_AUDIT_MAX_SIZE_MB: "${LOG_AUDIT_MAX_SIZE_MB:-}"
+      LOG_AUDIT_MAX_BACKUPS: "${LOG_AUDIT_MAX_BACKUPS:-}"
+      LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
+      SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；MONGO_URI 是应用侧唯一入口（GC43 主表 MONGO_URI 行），
@@ -375,6 +498,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       user-svc:
         condition: service_healthy
       mailpit:

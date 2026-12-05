@@ -12,51 +12,26 @@ metadata:
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
 data:
-  # 主机类字段经 tpl 渲染：dev 指向集群内 infra（<release>-*），prod 由 values-prod 覆盖为外部地址
-  # MySQL 连接 — 各服务通过 DB_NAME 选择自己的 Database（见 deployments.yaml）
-  MYSQL_HOST: {{ tpl .Values.global.mysql.host . | quote }}
-  MYSQL_PORT: "{{ .Values.global.mysql.port }}"      # 默认 3306
-  # Redis 连接 — GC43 附表规范名单值 REDIS_ADDR（禁 REDIS_HOST / REDIS_PORT 别名）；密码在 Secret
+  # 本 ConfigMap 经 envFrom 注入全部 8 个业务 Pod，**只放「8 个服务全部消费」的键**：
+  # 4 个共享基线（REDIS_ADDR / OTEL_EXPORTER_OTLP_ENDPOINT / LOG_MODE / SHUTDOWN_GRACE）
+  # + R540-1 登记的 9 项应用可调参数（下方「应用可调参数」段）。
+  #
+  # 连接地址 / 下游地址 / SMTP / ES / S3 端点**已改为 deployments.yaml 逐服务 env 注入**（与
+  # KAFKA_BROKERS / KAFKA_TOPIC_* 同款口径）：本 ConfigMap 经 envFrom 下发全部 8 个 Pod，而
+  # GC43 主表归属列限定了各键的消费方（如 `*_SVC_ADDR` 仅 gateway、`<下游>_SVC_GRPC_ADDR` 仅各调用方、
+  # `SMTP_*` 仅 user-svc / notify-svc、`ES_URL` 仅 gateway、`S3_*` 仅 product / order / gateway），
+  # 全量下发会让 ca-svc / payment-svc / sourcing-svc 等收到 21 个不消费的键（违 C11「注入而不消费即视为缺陷」）。
+  # 主机类字段仍经 tpl 渲染：dev 指向集群内 infra（<release>-*），prod 由 values-prod 覆盖为外部地址。
+  #
+  # Redis 连接 — GC43 附表规范名单值 REDIS_ADDR（禁 REDIS_HOST / REDIS_PORT 别名）；密码在 Secret。
+  # 8 个服务全部消费（DP1a ⑦），故留在共享 ConfigMap。
   REDIS_ADDR: "{{ tpl .Values.global.redis.host . }}:{{ .Values.global.redis.port }}"
-  # Kafka（KAFKA_BROKERS / KAFKA_TOPIC_*）不在本共享 configmap：本 configmap 经 envFrom
-  # 注入全部 8 服务，而 ca-svc / gateway 不接 Kafka（CT9 / GC43）——含 Kafka 键即构成
-  # 「注入而不消费」（C11）。Kafka 键由 deployments.yaml 按 services.<name>.kafka 逐服务注入、
+  # Kafka（KAFKA_BROKERS / KAFKA_TOPIC_*）不在本共享 configmap：ca-svc / gateway 不接 Kafka（CT9 / GC43）——
+  # 含 Kafka 键即构成「注入而不消费」（C11）。Kafka 键由 deployments.yaml 按 services.<name>.kafka 逐服务注入、
   # topic 键再按 services.<name>.kafkaTopics 逐服务裁剪到本服务发布 / 消费的那几个（GC43 主表归属列）。
   # MongoDB — 仅 notify-svc 使用；连接串 MONGO_URI 含凭证，放在 Secret（GC43 主表 MONGO_URI 行唯一入口）
-  # S3/RustFS 端点 — 媒体上传（产品图/评价图/质检报告/合同）
-  S3_ENDPOINT: {{ tpl .Values.global.rustfs.endpoint . | quote }} # host:port 格式（SDK 出站）
-  # 预签名 URL 对外端点（GC47 双端点）：dev 由集群内端点派生；生产经 values 覆盖为 https://s3.<domain>（DP1b）
-  S3_PUBLIC_ENDPOINT: {{ if .Values.global.rustfs.publicEndpoint }}{{ tpl .Values.global.rustfs.publicEndpoint . | quote }}{{ else }}"http://{{ tpl .Values.global.rustfs.endpoint . }}"{{ end }}
-  S3_REGION: "us-east-1"                                     # aws-sdk-go-v2 必填；RustFS 不校验取值
-  S3_BUCKET_PREFIX: "{{ .Values.global.rustfs.bucketPrefix }}"  # 桶名前缀：自建 RustFS 无前缀（§13.13）；二期切云 OSS 时设置（<prefix>-<bucket>）
   # OpenTelemetry OTLP 端点（pkg/otelx 用 OTLP/HTTP，须为 Jaeger 4318；4317 是 gRPC 端点，不可用）
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ tpl .Values.global.otel.endpoint . | quote }}
-  # Elasticsearch（gateway 审计查询 GW5 + Filebeat）；生产须 https + API Key（GC41 / E4）：
-  # ES_URL 非敏感留在此处；ES_API_KEY（gateway 只读）/ ES_WRITER_API_KEY（Filebeat 只写）在 Secret，
-  # 且 9200 仅放行 Filebeat 与 gateway（infra-elasticsearch-netpol.yaml）
-  ES_URL: {{ tpl .Values.global.elasticsearch.url . | quote }}
-  # CA 服务拨号地址 — GC43 附表规范名 CA_SVC_GRPC_ADDR（禁 CA_ADDRESS 别名）；
-  # user-svc/order-svc 经 dns:// + headless Service 客户端负载均衡；
-  # port 取 values.yaml services.ca-svc.port 单一事实源，namespace 经模板渲染不硬编码；
-  # 经 envFrom 注入全部 Pod（非敏感，仅地址）
-  CA_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "ca-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "ca-svc" "port" }}"
-  # 其余下游地址（R400-1）：gRPC 目标经 dns:// + headless Service（客户端负载均衡，values `headless: true` 的 6 个服务）；
-  # REST 目标用常规 Service DNS（notify-svc 无 headless）；port 取 values.yaml services.<name>.port 单一事实源；
-  # 经 envFrom 注入全部 Pod（非敏感，仅地址），各服务只读自己需要的键
-  USER_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "user-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "user-svc" "port" }}"
-  PRODUCT_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "product-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "product-svc" "port" }}"
-  ORDER_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "order-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "order-svc" "port" }}"
-  SOURCING_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "sourcing-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "sourcing-svc" "port" }}"
-  PAYMENT_SVC_GRPC_ADDR: "dns://{{ include "ceramic.serviceName" (dict "Release" .Release "name" "payment-svc") }}-headless.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "payment-svc" "port" }}"
-  USER_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "user-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "user-svc" "port" }}"
-  PRODUCT_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "product-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "product-svc" "port" }}"
-  ORDER_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "order-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "order-svc" "port" }}"
-  SOURCING_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "sourcing-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "sourcing-svc" "port" }}"
-  NOTIFY_SVC_ADDR: "{{ include "ceramic.serviceName" (dict "Release" .Release "name" "notify-svc") }}.{{ .Release.Namespace }}.svc.cluster.local:{{ index .Values.services "notify-svc" "port" }}"
-  # SMTP 非敏感连接配置（凭证分离到 Secret）：user-svc OTP 直发（U2）+ notify-svc 纯邮件事件（N19）
-  SMTP_HOST: "{{ .Values.global.smtp.host }}"
-  SMTP_PORT: "{{ .Values.global.smtp.port }}"
-  SMTP_FROM: "{{ .Values.global.smtp.from }}"
   # Logger — 共享基线；SERVICE_NAME 和 LOG_LEVEL 由 deployments.yaml 逐服务注入。
   # L7：K8s 侧 production 落点 = JSON 单流 stdout（kubelet 落 /var/log/pods，Filebeat 采集容器日志），
   # 不再写应用日志文件 → LOG_DIR / LOG_MAX_*(/LOG_AUDIT_*) 是本地开发（compose）专用键，集群不注入。

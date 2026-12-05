@@ -36,14 +36,15 @@ services:
     image: redis:8.4-alpine
     container_name: ceramic-redis
     restart: unless-stopped
-    # GC41：requirepass + ACL 分账号；GC17 附表 B：maxmemory 256mb + noeviction
+    # GC41 / GC17 附表 B：ACL 分账号 + maxmemory 256mb + noeviction
     # （宁可报错也不静默驱逐幂等键 / CRL / leader 锁）
     # 账号文件：configs/redis/users.acl 为本地权威源（8 账号 = ca/user/payment/product/
     # sourcing/order/gateway/notify，key 前缀见附表 B）；服务端用 REDIS_USERNAME 选择账号。
+    # **不传 --requirepass**（IN111）：aclfile 已为 default 账号设同一密码，requirepass 冗余且会把密码
+    # 写进 compose command（docker inspect 可读）。Redis 启动顺序为「先解析 requirepass、再加载 aclfile」，
+    # aclfile 优先，故删除后行为不变；healthcheck 的 redis-cli -a 仍用同一密码（default 账号）。
     command:
       - redis-server
-      - --requirepass
-      - ${REDIS_PASSWORD}
       - --aclfile
       - /etc/redis/users.acl
       - --maxmemory
@@ -248,8 +249,8 @@ services:
     container_name: ceramic-filebeat
     restart: unless-stopped
     depends_on:
-      elasticsearch:
-        condition: service_healthy
+      es-init:
+        condition: service_completed_successfully
     volumes:
       - ./logs:/var/log/ceramic:ro
       - ./configs/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro

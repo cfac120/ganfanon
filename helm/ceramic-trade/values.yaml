@@ -83,6 +83,9 @@ global:
     accessKey: ceramic-dev-s3
     secretKey: ceramic-dev-s3-secret
     bucketPrefix: ""   # 桶名前缀：自建 RustFS 桶无前缀（product-media 等，§13.13 与 scripts/init-rustfs.sh）；二期切云 OSS 时设置
+    # S3 区域（aws-sdk-go-v2 必填；RustFS 不校验取值）。此前在 configmap.yaml 硬编码为 us-east-1，
+    # 现移入 values 以便二期切云 OSS 时按环境覆盖（GC47）。本地 compose 侧取根 .env 的 S3_REGION。
+    region: us-east-1
 
   # Elasticsearch（gateway 审计查询 GW5 + Filebeat 输出；GC41 / E4）
   # 生产：https + **API Key**（不用账号密码）——gateway 只读 Key / Filebeat 只写 Key，
@@ -145,6 +148,13 @@ services:
     redis: true       # user:revoked_at:* 只读（GC55 吊销检查）；ratelimit:* 为 GC17 预留键（GW3 进程内令牌桶，当前不写）
     kafka: false
     grpc: false
+    # GC43 主表归属列：下游地址按调用方逐服务注入，**不进共享 ConfigMap**（C11 注入而不消费即缺陷；
+    # 与 KAFKA_BROKERS / KAFKA_TOPIC_* 同款口径）。键名由模板派生：<下游>_SVC_ADDR（REST，走常规
+    # ClusterIP Service）/ <下游>_SVC_GRPC_ADDR（gRPC，走 dns:// + headless Service 客户端负载均衡）。
+    # 集合须与 services/gateway/cmd/config.go 的读取点一致：REST 5 个（proxy/routes.go:168）+
+    # gRPC 5 个（dashboard/grpc_clients.go:31-39，Get*Stats；无 ca-svc）。
+    restAddrs: [user-svc, product-svc, order-svc, sourcing-svc, notify-svc]
+    grpcAddrs: [order-svc, user-svc, product-svc, payment-svc, sourcing-svc]
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -161,6 +171,9 @@ services:
     kafkaTopics: [user]
     grpc: true
     headless: true    # gRPC 被调方（notify-svc/gateway 拨号）：渲染 {name}-headless Service 供 dns:// 客户端负载均衡
+    # GC43 归属列：本服务只调 ca-svc（注册签发，CA8 白名单 [order-svc, user-svc] 的 user-svc 侧）；
+    # 与 services/user-svc/cmd/config.go 的 CA_SVC_GRPC_ADDR 读取点一致。
+    grpcAddrs: [ca-svc]
     # GW2 / U5：仅登录限流 IP 信任这些来源的单 IP XFF；dev 为 k3s 默认 PodCIDR。
     # staging/prod 必须在环境 values 覆盖为 gateway 实际来源网段；空值渲染失败。
     trustedProxyCIDRs: "10.42.0.0/16"
@@ -181,6 +194,9 @@ services:
     kafkaTopics: [coupon, order]   # 发布 coupon-events（PR10）+ 消费 order-events（PR14 ② 行为发券）
     grpc: true
     headless: true    # gRPC 被调方（order-svc/gateway 拨号）
+    # GC43 归属列：本服务只调 user-svc（PR3 ListUsersByIDs / PR14 ListUserIDsByRole / PR15 GetUser）；
+    # 与 services/product-svc/cmd/config.go 的 USER_SVC_GRPC_ADDR 读取点一致。
+    grpcAddrs: [user-svc]
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -194,6 +210,9 @@ services:
     kafkaTopics: [order, sourcing, payment]   # 发布 order-events；消费 sourcing-events 与 payment-events（GC19 附表消费组）
     grpc: true
     headless: true    # gRPC 被调方（gateway 拨号）
+    # GC43 归属列：编排闸门调 payment / ca / product / user（§2.1）；与
+    # services/order-svc/cmd/config.go 的四个 <下游>_SVC_GRPC_ADDR 读取点一致。
+    grpcAddrs: [payment-svc, ca-svc, product-svc, user-svc]
     # GW2 / CT4：仅签章 client_ip 信任这些来源的单 IP XFF；dev 为 k3s 默认 PodCIDR。
     # staging/prod 必须在环境 values 覆盖为 gateway 实际来源网段；空值渲染失败。
     trustedProxyCIDRs: "10.42.0.0/16"
@@ -254,6 +273,9 @@ services:
     kafka: true
     kafkaTopics: [order, sourcing, user, coupon]   # 消费四个 topic 的 18 条通知事件（§2.2）；**payment-events 不消费（PAY13 / GC19 附表消费组无 notify 组），故不注入该键**
     grpc: false      # 无 gRPC server、仅 gRPC 调用方（§2.5 / 4.8）：Service 端口名走 http 而非 grpc
+    # GC43 归属列：本服务只调 user-svc（N5 GetUser / N21 ListUserIDsByRole 解析 target_roles）；
+    # 与 services/notify-svc/cmd/config.go 的 USER_SVC_GRPC_ADDR 读取点一致。
+    grpcAddrs: [user-svc]
     replicaCount: 2
     resources:
       requests: { cpu: 100m, memory: 128Mi }
@@ -291,11 +313,16 @@ networkPolicy:
 migration:
   enabled: true
   image: migrate/migrate:v4.20.1   # 与 CI 安装版本一致（CI2）；勿用浮动 v4 tag
+  # 迁移 / 初始化 / 引导类短任务的资源（成对）：迁移 Job、wait-for-migrations init container、
+  # seedadmin Job 与 infra-init-jobs.yaml 的三个初始化 Job 共用本组。
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 200m, memory: 128Mi }
   # DP3a 就绪门：各持库服务的 schema_migrations 期望版本 —— deployments.yaml 仅在值 > 0 时
   # 为该服务渲染 wait-for-migrations init container（轮询到 version ≥ 期望值才放行应用容器）。
   # 新增迁移文件后必须同步上调（取值 = helm/migrations/<svc>/ 的最大序号）。
   # 取值 = services/<svc>/migrations/ 的最大序号（chart 内副本由 make helm-sync-migrations 同步，
-  # CI 有漂移门禁）；当前只有 user-svc / ca-svc 有迁移，其余服务待有迁移后再上调。
+  # CI 有漂移门禁）；6 个 MySQL 持库服务均已有迁移，新增迁移文件后必须同步上调本值。
   # 序号不要求连续（缺号封存不复用，golang-migrate 按文件名排序应用）。
   expectedVersions:
     user-svc: 3      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox（未上线合并，历史序号 5-8 已回并 create）
@@ -360,51 +387,93 @@ infra:
     enabled: false
     image: mysql:8.4
     storage: 20Gi
+    # 资源请求 / 上限（成对；集群内基础设施此前未声明，命名空间配额下会落入 BestEffort）
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 1000m, memory: 1Gi }
     # 按服务 mysqldump 备份（GC42 / DP7）：仅集群内 MySQL 时渲染；生产为外部托管时由托管方负责
-    # ⚠️ 备份 PVC 为 RWO：6 个 CronJob 同刻（02:00）调度时必须落在同一节点（单节点集群天然满足）；
-    #    多节点集群须改用 RWX 存储类，或将 6 个 CronJob 的 schedule 错峰（backup-cronjobs.yaml 同注释）
+    # ⚠️ 备份 PVC 默认 RWO：6 个 CronJob 同刻（02:00）调度时必须落在同一节点（单节点集群天然满足）；
+    #    多节点集群须把 accessModes 改为 ReadWriteMany 并指定支持 RWX 的 storageClassName。
+    #    GC42 登记「每持库服务一个 CronJob」，故不合并为单 CronJob（否则与需求口径不符）。
     backup:
       enabled: true
       schedule: "0 2 * * *"   # 每日 02:00（Asia/Shanghai，见 GC28 ④ / GC42）
       storage: 20Gi           # 备份 PVC 容量（Velero 快照最低集之一：见 GC42）
       retentionDays: 7        # 各库 dump 文件的保留天数
+      accessModes: ["ReadWriteOnce"]   # 多节点集群改 ["ReadWriteMany"]
+      storageClassName: ""             # 空 = 集群默认 StorageClass；RWX 时须指定支持 RWX 的类
+      resources:
+        requests: { cpu: 50m, memory: 64Mi }
+        limits: { cpu: 500m, memory: 512Mi }   # mysqldump + gzip 的峰值
   redis:
     enabled: false
     image: redis:8.4-alpine
     storage: 5Gi
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }   # 与 maxmemory 256mb 对齐（GC17 附表 B）
   kafka:
     enabled: false
     image: apache/kafka:4.2.0
     storage: 20Gi
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits: { cpu: 1000m, memory: 1Gi }   # KAFKA_HEAP_OPTS 固定 256m，留足页缓存与 JVM 开销
   mongodb:
     enabled: false
     image: mongo:8.0
     storage: 10Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 1000m, memory: 1Gi }
   rustfs:
     enabled: false
     image: rustfs/rustfs:latest
     storage: 20Gi
+    # bucket 初始化 Job 的客户端镜像（与 docker-compose.infra.yml 的 rustfs-init 同值）；
+    # 此前硬编码在 infra-init-jobs.yaml，移入 values 以便随 infra.* 统一升级（INF1 两侧同步）
+    initImage: amazon/aws-cli:2.34.7
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }
   elasticsearch:
-    # in-cluster ES 仅允许 dev：非 dev 必须改用外部托管 ES（enabled=false + global.elasticsearch.*），
-    # 否则 xpack.security.enabled=false = K8s 内明文 ES，违反 INF5（模板内有 fail 硬门，见 infra-statefulsets.yaml）
+    # in-cluster ES 仅允许 dev：非 dev 必须改用外部托管 ES（enabled=false + global.elasticsearch.*）——
+    # 模板对「非 dev 且 infra.elasticsearch.enabled=true」直接 fail（infra-statefulsets.yaml）：
+    # 集群内 ES 开认证所需的 http/transport TLS 与 CA 分发路径未在本 chart 实现（§13.8 / E4-B），
+    # 且 GC40 登记「生产外部托管六件」含 ES。若将来确需非 dev 集群内 ES，须先补齐 TLS/CA 路径再放宽本硬门。
     enabled: false
     security:
-      enabled: false   # dev 唯一豁免（INF5）；置 true 需同时配置 http/transport TLS 证书（§13.8 / E4-B）
+      enabled: false   # dev 唯一豁免（INF5）；仅 dev 可达该分支
     image: docker.elastic.co/elasticsearch/elasticsearch:9.3.4
     storage: 20Gi
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { cpu: 2000m, memory: 2Gi }   # ES_JAVA_OPTS 固定 512m 堆，留足 JVM 开销
   jaeger:
     enabled: false
     image: jaegertracing/jaeger:2.17.0
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }
   prometheus:
     enabled: false
     image: prom/prometheus:v3.9.0
     storage: 10Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 1000m, memory: 1Gi }
   grafana:
     enabled: false
     image: grafana/grafana:13.0.1
     # GC41「Grafana 开登录」：注入 GF_SECURITY_ADMIN_PASSWORD；空 = Grafana 默认 admin/admin（首登强制改密）。
     # 数据源 provisioning 见 infra-observability.yaml 的 grafana-datasources ConfigMap（副本权威源 configs/grafana/）
     adminPassword: ""
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }
   filebeat:
     enabled: false
     image: docker.elastic.co/beats/filebeat:9.3.4
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }

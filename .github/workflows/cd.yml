@@ -1,9 +1,19 @@
 # cd.yml — 持续部署：CI 通过后触发 ArgoCD 同步到 K8s 集群（DP4：GitOps 部署策略）
-# CI 成功后自动同步，无需手动干预；依赖 ARGOCD_SERVER 和 ARGOCD_TOKEN secrets
 #
-# 说明：sync 的内容（chart / values）由 ArgoCD 自行从 Git 拉取，本 workflow 不读仓库文件
-#（无需 checkout）；ArgoCD Application `ceramic-trade` 的仓库 / targetRevision / 自动同步策略
-# 由集群侧的 Application 清单定义（运维管理，不入本仓库）。
+# 环境与 promotion 纪律（RQ3 / CI4 / DP4）：
+#   · dev —— main push 且 CI 成功即自动同步。镜像用 CI 产出的 `:latest`（values-dev 的
+#     `global.image.tag: latest`；CI4：CI 只产 `:<sha>` + `:latest`，`:latest` 仅 dev 用）。
+#   · staging / prod —— **不自动同步**。CI4 规定 `:staging` / `:stable` 属手动 promotion、
+#     「不得依赖未被 promotion 过的 tag」；若沿用「main push 即自动 sync」，prod 会拉到从未
+#     promotion 过的 `stable` 而 ImagePullBackOff。故这两个环境只经 `workflow_dispatch` 触发，
+#     且 sync 前先校验 8 个服务镜像的对应 tag 已存在于 GHCR（promotion 已完成）。
+#   · Application 命名约定：dev = `ceramic-trade`（沿用现状）、staging = `ceramic-trade-staging`、
+#     prod = `ceramic-trade-prod`；prod 的 ArgoCD `automated` 自动同步建议关闭（只由本 workflow 触发）。
+#     sync 的内容（chart / values）由 ArgoCD 自行从 Git 拉取，本 workflow 不读仓库文件
+#     （无需 checkout）；各 Application 的仓库 / targetRevision / 自动同步策略由集群侧清单定义
+#     （运维管理，不入本仓库）。
+#   · tag 取值与 values-staging.yaml / values-prod.yaml 的 `global.image.tag` 同源
+#     （staging → `staging`、prod → `stable`），本 workflow 不接受任意 tag，避免与 values 脱钩。
 
 name: CD
 
@@ -11,29 +21,38 @@ on:
   workflow_run:
     workflows: [CI]          # 仅 CI 工作流成功后才触发
     types: [completed]
-    branches: [main]         # 仅 main 分支合入后自动部署
+    branches: [main]         # 仅 main 分支合入后自动部署（dev）
+  workflow_dispatch:          # staging / prod 的手动 promotion 入口
+    inputs:
+      environment:
+        description: 目标环境（staging / prod；dev 走自动同步，不经本入口）
+        required: true
+        type: choice
+        options: [staging, prod]
 
 env:
   # ArgoCD CLI 固定版本（勿用 releases/latest —— 同 ci.yml 工具链「勿用 latest，保证可复现」口径）
   ARGOCD_VERSION: v3.5.2
+  # 8 个服务的镜像名清单（与 ci.yml docker-build 的 matrix、CI4 的 ghcr.io/cfac120/<service> 同源）
+  SERVICES: gateway user-svc product-svc order-svc sourcing-svc payment-svc ca-svc notify-svc
 
-# 本工作流不读仓库、不调用 GitHub API，禁用全部默认令牌权限
+# 默认禁用全部默认令牌权限；各 job 按需单独申请（promotion job 需 packages: read 校验 GHCR 镜像）
 permissions: {}
 
 # 连续 push 时只保留最新一次 sync：ArgoCD sync 幂等，取消进行中的旧 sync 无副作用，
-# 且最终一定同步到最新 commit
+# 且最终一定同步到最新 commit。dev 与各 promotion 环境分组，互不取消。
 concurrency:
-  group: argocd-sync
+  group: argocd-sync-${{ inputs.environment || 'dev' }}
   cancel-in-progress: true
 
 jobs:
   # ────────────────────────────────────────────
-  # 触发 ArgoCD 同步
+  # dev：main push 且 CI 成功 → 自动同步（沿用现状的 Application 名）
   # ────────────────────────────────────────────
-  argocd-sync:
-    name: ArgoCD Sync
+  argocd-sync-dev:
+    name: ArgoCD Sync (dev)
     runs-on: ubuntu-latest
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' }}
     steps:
       - name: Install ArgoCD CLI
         run: |
@@ -43,11 +62,67 @@ jobs:
           chmod +x argocd
           sudo mv argocd /usr/local/bin/
 
-      - name: Sync ArgoCD Applications
+      - name: Sync ArgoCD Application (dev)
         env:
           ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
           ARGOCD_TOKEN: ${{ secrets.ARGOCD_TOKEN }}
         run: |
+          set -euo pipefail
           argocd app sync ceramic-trade --auth-token "$ARGOCD_TOKEN" --server "$ARGOCD_SERVER" --grpc-web
           # sync 返回成功 ≠ 部署成功：等待应用健康（Deployment 就绪），失败则 CD 红灯
           argocd app wait ceramic-trade --auth-token "$ARGOCD_TOKEN" --server "$ARGOCD_SERVER" --grpc-web --health --timeout 300
+
+  # ────────────────────────────────────────────
+  # staging / prod：手动 promotion（CI4）——先校验镜像 tag 已存在，再同步
+  # ────────────────────────────────────────────
+  argocd-promote:
+    name: ArgoCD Promote (staging / prod)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    permissions:
+      contents: read
+      packages: read     # 校验 GHCR 镜像 tag 是否已 promotion
+    steps:
+      - name: Install ArgoCD CLI
+        run: |
+          curl -fsSL -o argocd "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          curl -fsSL -o cli_checksums.txt "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/cli_checksums.txt"
+          grep ' argocd-linux-amd64$' cli_checksums.txt | sha256sum -c -
+          chmod +x argocd
+          sudo mv argocd /usr/local/bin/
+
+      # CI4：`:staging` / `:stable` 属手动 promotion，CD 不得依赖未被 promotion 过的 tag。
+      # 任一服务的对应 tag 不存在即红灯，不进入 sync。
+      - name: Verify promoted images exist in GHCR
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$ENVIRONMENT" in
+            staging) tag=staging ;;
+            prod)    tag=stable ;;
+            *) echo "ERROR: environment 须为 staging 或 prod（实际：$ENVIRONMENT）" >&2; exit 1 ;;
+          esac
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+          for svc in $SERVICES; do
+            img="ghcr.io/cfac120/${svc}:${tag}"
+            if ! docker manifest inspect "$img" >/dev/null 2>&1; then
+              echo "ERROR: 镜像未 promotion 或不存在：$img（CI4：staging / prod 不得依赖未被 promotion 过的 tag）" >&2
+              exit 1
+            fi
+            echo "  OK $img"
+          done
+
+      - name: Sync ArgoCD Application (promotion)
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+          ARGOCD_TOKEN: ${{ secrets.ARGOCD_TOKEN }}
+        run: |
+          set -euo pipefail
+          app="ceramic-trade-${ENVIRONMENT}"
+          argocd app sync "$app" --auth-token "$ARGOCD_TOKEN" --server "$ARGOCD_SERVER" --grpc-web
+          # sync 返回成功 ≠ 部署成功：等待应用健康（Deployment 就绪），失败则 CD 红灯
+          argocd app wait "$app" --auth-token "$ARGOCD_TOKEN" --server "$ARGOCD_SERVER" --grpc-web --health --timeout 300

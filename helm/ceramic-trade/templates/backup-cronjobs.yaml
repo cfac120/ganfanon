@@ -16,11 +16,19 @@ metadata:
   name: {{ .Release.Name }}-mysql-backup
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
+    # RQ2 / GC42：Velero 快照最低集按标签选择时用 component=mysql-backup（与 6 个 StatefulSet 的
+    # volumeClaimTemplates 同一套 chart labels + component 标签口径）
+    app.kubernetes.io/component: mysql-backup
 spec:
   # 单节点集群（in-cluster MySQL 的典型部署形态）下 6 个 CronJob 共享同一卷；
-  # 多节点集群须改用 RWX 存储类，或按节点分片（values 注释已说明）
+  # 多节点集群须把 accessModes 改为 ReadWriteMany 并指定支持 RWX 的 storageClassName
+  # （values.infra.mysql.backup.accessModes / storageClassName）。GC42 登记「每持库服务一个 CronJob」，
+  # 故不合并为单 CronJob。
   accessModes:
-    - ReadWriteOnce
+    {{- toYaml .Values.infra.mysql.backup.accessModes | nindent 4 }}
+  {{- with .Values.infra.mysql.backup.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
   resources:
     requests:
       storage: {{ .Values.infra.mysql.backup.storage }}
@@ -37,6 +45,7 @@ spec:
   schedule: "{{ $.Values.infra.mysql.backup.schedule }}"
   timeZone: "Asia/Shanghai"        # GC28 ④：内部调度统一 Asia/Shanghai（需 K8s ≥1.27）
   concurrencyPolicy: Forbid          # 上一次未跑完则不叠加（避免同名卷并发写）
+  startingDeadlineSeconds: 600       # 错过调度窗口 10min 内仍补跑；超过则跳过本次（避免控制器恢复后突发堆积）
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
   jobTemplate:
@@ -74,11 +83,18 @@ spec:
                 # GC41：账号名 = 服务名下划线形式（与 deployments/migration-hook 同口径）
                 - name: MYSQL_USER
                   value: "{{ $svc | replace "-" "_" }}"
+                # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+                - name: MYSQL_HOST
+                  value: {{ tpl $.Values.global.mysql.host $ | quote }}
+                - name: MYSQL_PORT
+                  value: "{{ $.Values.global.mysql.port }}"
               envFrom:
-                - configMapRef:
-                    name: {{ $.Release.Name }}-config      # MYSQL_HOST / MYSQL_PORT
                 - secretRef:
                     name: {{ $.Release.Name }}-{{ $svc }}-secrets   # MYSQL_PASSWORD（GC43 每服务一个 Secret）
+              resources:
+                {{- toYaml $.Values.infra.mysql.backup.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
               volumeMounts:
                 - name: backup
                   mountPath: /backup

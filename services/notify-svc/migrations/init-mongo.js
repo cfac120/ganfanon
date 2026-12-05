@@ -1,7 +1,7 @@
 // init-mongo.js — MongoDB 容器首次启动初始化（notify_db 用户 / 集合 / 索引）
 //
 // ⚠️ 单一事实源（INF4）：scripts/init-mongo.js 为权威源；services/notify-svc/migrations/init-mongo.js（ST1）
-//    与 helm 内嵌副本 infra-initdb-configmaps.yaml 的 init-mongo.js 块均须同步（三份；CI2 门禁 scripts↔service 漂移）。
+//    与 helm 内嵌副本 infra-initdb-configmaps.yaml 的 init-mongo.js 块均须同步（三份；CI2 门禁三副本漂移）。
 // 口径来源（requirements/4.8-notify-svc.md）：
 //   N16 — 三套集合（**集合名以 N16 为唯一源**）：messages / conversations / notifications
 //   N17 — 索引清单（含 N32 的 inbox 幂等唯一索引、inbox 游标排序与类型筛选索引、

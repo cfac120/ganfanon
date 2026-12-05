@@ -19,8 +19,11 @@
 #   - DSN 从仓库根 .env 读取：MIGRATE_DSN_<SERVICE>（服务名大写、连字符换下划线）
 #
 # 两类跳过都会打印原因（避免"看着跑了、其实没跑"）：
-#   1) services/<svc>/migrations/ 无 *.sql —— 骨架期正常；golang-migrate 对空目录会直接报错，
-#      故在此前置跳过（否则本地/CI 都会因"no migration files found"失败）
+#   1) services/<svc>/migrations/ 无 *.sql —— 该服务暂无迁移（本地可按需只跑部分服务；6 个持库服务
+#      当前均有迁移）；golang-migrate 对空目录会直接报错，故在此前置跳过。CI 侧由
+#      MIGRATE_REQUIRE_DSN=1 + 「Verify migrations applied」的 `check <db> N` 兜底（缺迁移即红灯）。
+#      注：K8s 侧的迁移 hook Job（helm migration-hook.yaml）**不**跳过——chart 副本缺 SQL 属配置
+#      错误，让 Job 失败而非静默 exit 0（否则「chart 副本缺失」会伪装成迁移成功）。
 #   2) MIGRATE_DSN_<SERVICE> 未设置 —— 本地只跑部分服务时正常
 #
 # 环境变量：

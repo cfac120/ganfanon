@@ -61,38 +61,38 @@ ensure-golangci-lint:
 		go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION); \
 	fi
 
-lint: ensure-golangci-lint ## 运行 lint（各服务在自身模块上下文执行——根目录 ./... 在 go.work 布局下仅 golangci-lint v2 支持）
+lint: ensure-golangci-lint ## 运行 lint（全部 Go module；各服务在自身模块上下文执行）
 	@set -e; \
 	for svc in services/*/; do \
-		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
-			echo "Skipping $$svc (no Go code yet)"; continue; \
-		fi; \
 		echo "Linting $$svc..."; \
 		(cd $$svc && golangci-lint run ./...) || exit 1; \
 	done
 	@echo "Linting pkg/..."
 	cd pkg && golangci-lint run ./...
+	@echo "Linting proto/..."
+	cd proto && golangci-lint run ./...
+	@echo "Linting web/..."
+	cd web && golangci-lint run ./...
 
-test: ## 运行所有测试（各服务在自身模块上下文执行；无 Go 代码的服务自动跳过）
+test: ## 运行全部 Go module 测试（各服务在自身模块上下文执行）
 	@set -e; \
 	for svc in services/*/; do \
-		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
-			echo "Skipping $$svc (no Go code yet)"; continue; \
-		fi; \
 		echo "Testing $$svc..."; \
 		(cd $$svc && go test ./... -count=1 -short -race) || exit 1; \
 	done
 	@echo "Testing pkg/..."
 	go test ./pkg/... -count=1 -short -race
+	@echo "Testing proto/..."
+	go test ./proto/... -count=1 -short -race
+	@echo "Testing web/..."
+	go test ./web/... -count=1 -short -race
 
-# 本地 Go 编译（生成 services/<svc>/<svc> 可执行文件，供本地 `go run`/调试）
+# 本地 Go 编译检查（-o /dev/null，不留可执行文件）。
 # 注意：与 docker-build 不同 —— `build` 不产出 Docker 镜像，仅生成二进制；
 #  CI 构建请用 docker-build（产出 ghcr.io/cfac120/<svc> 镜像供 K8s 部署）。
-build: ## 构建所有服务（本地 Go 编译；cmd/ 尚无 Go 代码的服务自动跳过）
-	@for svc in services/*/; do \
-		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
-			echo "Skipping $$svc (no Go code in cmd/ yet)"; continue; \
-		fi; \
+build: ## 构建所有服务（本地 Go 编译）
+	@set -e; \
+	for svc in services/*/; do \
 		echo "Building $$svc..."; \
 		(cd $$svc && go build -o /dev/null ./cmd/...) || exit 1; \
 	done
@@ -111,12 +111,25 @@ setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已�
 		if [ ! -f "$$dir/.env" ]; then cp "$$svc" "$$dir/.env" && echo "Created $$dir/.env"; \
 		else echo "$$dir/.env already exists, skipping"; fi; \
 	done
+	@# GC43-B 必填密钥：ca-svc / payment-svc 的 .env.example 刻意留空（GC43「无默认值」），照 docker-compose.yml
+	@# 头部的用法链直接 `docker compose up` 会在这两个服务启动失败（cmd/config.go 空值即 fail-fast）。
+	@# 故首次 setup 生成一次性随机值（仅落本地 .env，不入库）；已有非空值则跳过。
+	@if [ -f services/ca-svc/.env ] && grep -q '^CA_MASTER_KEY=$$' services/ca-svc/.env; then \
+		key=$$(openssl rand -base64 32); \
+		sed -i.bak "s|^CA_MASTER_KEY=$$|CA_MASTER_KEY=$$key|" services/ca-svc/.env && rm -f services/ca-svc/.env.bak; \
+		echo "Generated one-off CA_MASTER_KEY (base64 32B) in services/ca-svc/.env"; \
+	else echo "services/ca-svc/.env: CA_MASTER_KEY 已设置或文件不存在，跳过"; fi
+	@if [ -f services/payment-svc/.env ] && grep -q '^PAYMENT_HMAC_KEY=$$' services/payment-svc/.env; then \
+		key=$$(openssl rand -hex 32); \
+		sed -i.bak "s|^PAYMENT_HMAC_KEY=$$|PAYMENT_HMAC_KEY=$$key|" services/payment-svc/.env && rm -f services/payment-svc/.env.bak; \
+		echo "Generated one-off PAYMENT_HMAC_KEY (原始字节 64 ≥32B) in services/payment-svc/.env"; \
+	else echo "services/payment-svc/.env: PAYMENT_HMAC_KEY 已设置或文件不存在，跳过"; fi
 	@echo "Setup complete. Edit .env files for secrets before running docker compose up."
 
 # === 基础设施（docker-compose.infra.yml） ===
 
-dev-up: ## 启动基础设施栈（MySQL/Redis/Kafka/MongoDB/RustFS/ES/Filebeat/Jaeger/Prometheus/Grafana）
-	docker compose -f docker-compose.infra.yml up -d
+dev-up: ## 启动基础设施并有界等待健康（含一次性初始化容器）
+	docker compose -f docker-compose.infra.yml up -d --wait --wait-timeout 300
 
 dev-down: ## 停止基础设施栈
 	docker compose -f docker-compose.infra.yml down
@@ -129,7 +142,7 @@ dev-down: ## 停止基础设施栈
 MIGRATE_SERVICES := user-svc product-svc payment-svc ca-svc sourcing-svc order-svc
 
 # DSN 从 .env 读取（MIGRATE_DSN_<SERVICE>，见 .env.example），脚本内按变量名间接取值；
-# 未设置对应 DSN 的服务自动跳过（骨架期 migrations/ 为空属正常）
+# 未设置对应 DSN 时本地可按需跳过；CI 以 MIGRATE_REQUIRE_DSN=1 禁止有 SQL 却空跑。
 migrate-up: ## 本地分批执行数据库迁移（batch1 并行 -> batch2 串行，带重试）
 	@scripts/migrate.sh up
 
@@ -155,12 +168,10 @@ mongo-init: ## 幂等重放 MongoDB 索引初始化脚本（notify-svc；等价 
 # registry 与 values.yaml global.image.registry / CI push 保持一致（ghcr.io/cfac120）
 
 # 构建前必须先生成 proto 代码与 OpenAPI 文档（生成物均不提交 git）。
-docker-build: proto swag ## 构建所有服务镜像（ghcr.io/cfac120/<service>:$(TAG)；cmd/ 无代码的服务自动跳过）
-	@for svc in services/*/; do \
+docker-build: proto swag ## 构建所有服务镜像（ghcr.io/cfac120/<service>:$(TAG)）
+	@set -e; \
+	for svc in services/*/; do \
 		name=$$(basename $$svc); \
-		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
-			echo "Skipping $$name (no Go code in cmd/ yet)"; continue; \
-		fi; \
 		echo "Building $$name..."; \
 		docker build --build-arg GOPROXY=$$(go env GOPROXY) -t ghcr.io/cfac120/$$name:$(TAG) -f $$svc/Dockerfile . || exit 1; \
 	done
@@ -176,11 +187,9 @@ helm-sync-migrations: ## 同步 services/<svc>/migrations/*.sql 到 helm/ceramic
 	@echo "Migrations synced to helm/ceramic-trade/migrations/"
 
 docker-push: ## 推送所有服务镜像到 GHCR（ghcr.io/cfac120/<service>:$(TAG)；TAG=stable 即 promotion）
-	@for svc in services/*/; do \
+	@set -e; \
+	for svc in services/*/; do \
 		name=$$(basename $$svc); \
-		if ! find $$svc/cmd -name '*.go' -print -quit 2>/dev/null | grep -q .; then \
-			echo "Skipping $$name (no Go code in cmd/ yet)"; continue; \
-		fi; \
 		echo "Pushing $$name..."; \
 		docker push ghcr.io/cfac120/$$name:$(TAG) || exit 1; \
 	done

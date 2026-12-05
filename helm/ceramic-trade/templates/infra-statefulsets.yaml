@@ -3,6 +3,15 @@
 #   1. StatefulSet 要求 serviceName 指向的 Service 提供稳定的网络标识
 #   2. 单副本无状态发现需求，headless 避免分配虚拟 ClusterIP（减少 IP 消耗，直连 Pod IP）
 #   3. 通过 <release>-<component>:<port> DNS 直接解析到 Pod IP，无负载均衡中间层
+#
+# ⚠️ volumeClaimTemplates 的 labels（RQ2 / GC42 快照最低集按标签选择）——升级注意：
+#   `spec.volumeClaimTemplates` 属 StatefulSet 的**不可变字段**（K8s 仅允许改 replicas / template /
+#   updateStrategy / persistentVolumeClaimRetentionPolicy / minReadySeconds）。对**已部署**的集群，
+#   `helm upgrade` 会因该字段变更被 API 拒绝（Forbidden: updates to statefulset spec for fields
+#   other than 'replicas', 'template', ... are forbidden）。此时须先
+#   `kubectl delete sts <release>-<component> --cascade=orphan` 再重新 apply——PVC 默认 Retain
+#   （未设 persistentVolumeClaimRetentionPolicy 时），重建后同名 PVC（<release>-<component>-data-0）
+#   被复用、数据不丢。新装集群无此问题。
 # ============================================================
 
 {{- if .Values.infra.mysql.enabled }}
@@ -54,6 +63,13 @@ spec:
             # 首次启动（空数据卷）创建 6 个业务库与每服务独立账号（infra-initdb-configmaps.yaml；GC20 / GC41）
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
+          resources:
+            {{- toYaml .Values.infra.mysql.resources | nindent 12 }}
+          # 实践层（IN107，需求未明文规定）：只禁特权提升，**不 drop capabilities**——
+          # MySQL / Redis / MongoDB 官方镜像的 entrypoint 依赖 CAP_SETUID / CAP_SETGID / CAP_CHOWN
+          # 完成 root → 服务用户的降权，drop ALL 会使 entrypoint 失败。
+          securityContext:
+            allowPrivilegeEscalation: false
       volumes:
         - name: initdb
           secret:
@@ -61,6 +77,11 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
+        # RQ2 / GC42：Velero 快照最低集按标签选择时用（chart labels + component）——生成的 PVC 名为
+        # <release>-mysql-data-0，此前 volumeClaimTemplates 无 labels，Velero 只能按 PVC 名硬编码选择。
+        labels:
+          {{- include "ceramic.labels" $ | nindent 10 }}
+          app.kubernetes.io/component: mysql
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:
@@ -101,12 +122,12 @@ spec:
       containers:
         - name: redis
           image: {{ .Values.infra.redis.image }}
-          # GC41：requirepass（密码来自 Secret）；GC17 附表 B：maxmemory 256mb + noeviction
-          # （宁可写报错也不静默驱逐幂等键 / CRL / leader 锁）。
-          # ACL 分账号来自 Secret <release>-redis-acl（GC17 附表 B；与 configs/redis/users.acl 同步）。
+          # GC41 / GC17 附表 B：ACL 分账号（Secret <release>-redis-acl，与 configs/redis/users.acl 同步）+
+          # maxmemory 256mb + noeviction（宁可写报错也不静默驱逐幂等键 / CRL / leader 锁）。
+          # **不传 --requirepass**（IN111）：aclfile 已为 default 账号设同一密码（secrets.yaml 末尾 users.acl
+          # 的首行），requirepass 冗余且会把密码展开进 Pod spec（kubectl get pod -o yaml 可读）。
+          # Redis 启动顺序为「先解析 requirepass、再加载 aclfile」，aclfile 优先，故删除后行为不变。
           args:
-            - --requirepass
-            - $(REDIS_PASSWORD)
             - --aclfile
             - /etc/redis/users.acl
             - --maxmemory
@@ -136,6 +157,11 @@ spec:
               command: ["sh", "-c", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
             initialDelaySeconds: 5
             periodSeconds: 5
+          resources:
+            {{- toYaml .Values.infra.redis.resources | nindent 12 }}
+          # 同 MySQL：只禁特权提升，不 drop capabilities（官方 entrypoint 依赖降权相关 cap）
+          securityContext:
+            allowPrivilegeEscalation: false
       volumes:
         - name: acl
           secret:
@@ -143,6 +169,9 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
+        labels:
+          {{- include "ceramic.labels" $ | nindent 10 }}
+          app.kubernetes.io/component: redis
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:
@@ -215,9 +244,16 @@ spec:
                 - --list
             initialDelaySeconds: 30
             periodSeconds: 10
+          resources:
+            {{- toYaml .Values.infra.kafka.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
   volumeClaimTemplates:
     - metadata:
         name: data
+        labels:
+          {{- include "ceramic.labels" $ | nindent 10 }}
+          app.kubernetes.io/component: kafka
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:
@@ -297,6 +333,11 @@ spec:
             # 首次启动创建 notify_db 用户/集合/索引（infra-initdb-configmaps.yaml）
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
+          resources:
+            {{- toYaml .Values.infra.mongodb.resources | nindent 12 }}
+          # 同 MySQL：只禁特权提升，不 drop capabilities（官方 entrypoint 依赖降权相关 cap）
+          securityContext:
+            allowPrivilegeEscalation: false
       volumes:
         - name: initdb
           configMap:
@@ -304,6 +345,9 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
+        labels:
+          {{- include "ceramic.labels" $ | nindent 10 }}
+          app.kubernetes.io/component: mongodb
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:
@@ -383,9 +427,16 @@ spec:
               port: 9000
             initialDelaySeconds: 10
             periodSeconds: 10
+          resources:
+            {{- toYaml .Values.infra.rustfs.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
   volumeClaimTemplates:
     - metadata:
         name: data
+        labels:
+          {{- include "ceramic.labels" $ | nindent 10 }}
+          app.kubernetes.io/component: rustfs
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:
@@ -427,8 +478,8 @@ spec:
 {{- end }}
 
 {{- if .Values.infra.elasticsearch.enabled }}
-{{- if and (ne (.Values.environment | default "dev") "dev") (not .Values.infra.elasticsearch.security.enabled) }}
-{{- fail "非 dev 环境不得以 xpack.security.enabled=false 部署集群内 ES（INF5）：请改用外部托管 ES（infra.elasticsearch.enabled=false + global.elasticsearch.url/apiKey/writerApiKey）或开启 infra.elasticsearch.security（§13.8 / E4-B）" }}
+{{- if ne (.Values.environment | default "dev") "dev" }}
+{{- fail "非 dev 环境不得部署集群内 ES（GC40 生产外部托管六件 / INF5）：请改用外部托管 ES（infra.elasticsearch.enabled=false + global.elasticsearch.url/apiKey/writerApiKey）。集群内 ES 开认证所需的 http/transport TLS 与 CA 分发路径未在本 chart 实现（§13.8 / E4-B），如需非 dev 集群内 ES 须先补齐该路径再放宽本硬门" }}
 {{- end }}
 # ES 安全基线（§13.8）：集群内 infra 仅 dev 启用（单节点、xpack=false 的开发豁免，INF5）。
 # 非 dev 使用外部托管 ES：https + API Key（gateway 只读 / Filebeat 只写），
@@ -473,9 +524,16 @@ spec:
                 - "curl -s http://localhost:9200/_cluster/health | grep -qE 'green|yellow'"
             initialDelaySeconds: 30
             periodSeconds: 10
+          resources:
+            {{- toYaml .Values.infra.elasticsearch.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
   volumeClaimTemplates:
     - metadata:
         name: data
+        labels:
+          {{- include "ceramic.labels" $ | nindent 10 }}
+          app.kubernetes.io/component: elasticsearch
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:

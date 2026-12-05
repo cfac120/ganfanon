@@ -14,6 +14,8 @@ env:
   # 迁移 CLI（G1b：integration-test 必须真正执行迁移，不能空跑）与 Helm（配置门禁）版本
   MIGRATE_VERSION: v4.20.1
   HELM_VERSION: v3.16.4
+  # 渲染产物 Kubernetes API schema 校验（helm lint 不校验 Probe 等字段名与类型）
+  KUBECONFORM_VERSION: v0.7.0
   # golangci-lint（lint job，action v8 配套 v2；Makefile 的 GOLANGCI_LINT_VERSION 与之同步维护）
   GOLANGCI_LINT_VERSION: v2.12.2
   # swaggo v2（OpenAPI 3.1；与 Makefile 的 SWAG_VERSION 同步维护）
@@ -56,17 +58,18 @@ jobs:
           set -e
           for svc in services/*/; do
             name=$(basename "$svc")
-            # 骨架阶段 cmd/ 无 Go 代码的服务自动跳过
-            if ! find "$svc/cmd" -name '*.go' -print -quit 2>/dev/null | grep -q .; then
-              echo "Skipping $name (no Go code in cmd/ yet)"
-              continue
-            fi
             echo "Testing $name..."
             (cd "$svc" && go test ./... -race -cover -count=1)
           done
 
       - name: Run tests (shared packages)
         run: go test ./pkg/... -race -cover -count=1
+
+      - name: Run tests (web module)
+        run: go test ./web/... -race -cover -count=1
+
+      - name: Run tests (generated proto module)
+        run: go test ./proto/... -race -cover -count=1
 
   # ==================== 静态检查（CI2：golangci-lint） ====================
   lint:
@@ -207,16 +210,74 @@ jobs:
   config-check:
     name: Config Gates
     runs-on: ubuntu-latest
+    # CI 专用随仓测试占位（非真实密钥）：secrets.yaml 的非 dev 硬门要求这些键非空、非随仓占位值
+    # （CHANGE_ME / change-me-in-production / change-me）且满足长度口径（base64 解码后 ≥32B / =32B，
+    # 或原始字符串字节 ≥32B），故 CI 必须显式传入；真实部署仍须由部署 overlay / 外部 Secret Manager
+    # 提供实际值。kubeletPodCIDR 同理为 CI 专用 RFC1918 测试网段（真实网段由部署 overlay 注入）。
+    # 本段被下方「Helm lint & template」「kubeconform」「Hard gate regression」三处复用，
+    # 新增非 dev 硬门键时须同步在此登记测试占位（否则 CI 恒红）。
+    env:
+      CI_HELM_SETS: >-
+        --set networkPolicy.kubeletPodCIDR=10.0.0.0/24
+        --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        --set services.gateway.ssrCookieKey=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        --set services.ca-svc.masterKey=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        --set services.payment-svc.hmacKey=ci-test-raw-secret-0123456789abcdefghij
+        --set services.user-svc.auditPseudoPepper=ci-test-raw-secret-0123456789abcdefghij
+        --set global.elasticsearch.apiKey=ci-test-es-read-key
+        --set global.elasticsearch.writerApiKey=ci-test-es-write-key
+        --set global.mysql.password=ci-test-mysql-pw
+        --set global.redis.password=ci-test-redis-pw
+        --set global.mongodb.password=ci-test-mongo-pw
+        --set global.rustfs.accessKey=ci-test-s3-ak
+        --set global.rustfs.secretKey=ci-test-s3-sk
+        --set global.smtp.password=ci-test-smtp-pw
+        --set infra.grafana.adminPassword=ci-test-grafana-pw
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.3"
+          cache: true
 
       - name: Set up Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           # 注意：with 上下文不做 shell 环境变量展开（裸 ${VAR} 是字面量），必须用 GH 表达式
           version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform
+        run: go install github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}
+
+      - name: Chart version bump regression
+        if: github.event_name == 'pull_request'
+        run: |
+          set -e
+          base="${{ github.event.pull_request.base.sha }}"
+          if git diff --quiet "$base" HEAD -- helm/ceramic-trade; then
+            echo "Chart 未变更，无需 bump"
+            exit 0
+          fi
+          old_version="$(git show "$base:helm/ceramic-trade/Chart.yaml" | awk '/^version:/{print $2}')"
+          new_version="$(awk '/^version:/{print $2}' helm/ceramic-trade/Chart.yaml)"
+          python3 - "$old_version" "$new_version" <<'PY'
+          import re
+          import sys
+
+          def version(value):
+              if not re.fullmatch(r'\d+\.\d+\.\d+', value):
+                  raise SystemExit(f'Chart version 须为 x.y.z: {value!r}')
+              return tuple(map(int, value.split('.')))
+
+          old, new = map(version, sys.argv[1:])
+          if new <= old:
+              raise SystemExit(f'Chart 内容变更时 version 必须递增（{sys.argv[1]} → {sys.argv[2]}）')
+          print(f'Chart version bump OK（{sys.argv[1]} → {sys.argv[2]}）')
+          PY
 
       # 两份 compose 必须可解析（.env 由 .env.example 提供，与本地 make setup 同源）
       - name: Compose config
@@ -228,6 +289,75 @@ jobs:
           docker compose -f docker-compose.infra.yml config -q
           docker compose config -q
 
+      - name: Compose 最小注入与初始化顺序回归
+        run: |
+          docker compose config --format json > /tmp/ceramic-compose.json
+          python3 - <<'PY'
+          import json
+
+          with open('/tmp/ceramic-compose.json', encoding='utf-8') as f:
+              services = json.load(f)['services']
+          business = ('gateway', 'user-svc', 'product-svc', 'order-svc', 'sourcing-svc', 'payment-svc', 'ca-svc', 'notify-svc')
+          forbidden = {
+              'MYSQL_ROOT_PASSWORD', 'MONGO_ROOT_USER', 'MONGO_ROOT_PASSWORD',
+              'MONGO_DATABASE', 'MONGO_USER', 'MONGO_PASSWORD',
+              'RUSTFS_ACCESS_KEY', 'RUSTFS_SECRET_KEY', 'ES_WRITER_API_KEY',
+              'HOST_UID', 'HOST_GID', 'MIGRATE_REQUIRE_DSN',
+          }
+          errors = []
+          required_common = (
+              'LOG_MODE', 'LOG_DIR', 'LOG_MAX_SIZE_MB', 'LOG_MAX_BACKUPS',
+              'LOG_MAX_AGE_DAYS', 'SHUTDOWN_GRACE', 'REDIS_ADDR',
+              'REDIS_PASSWORD', 'OTEL_EXPORTER_OTLP_ENDPOINT',
+          )
+          mysql_services = ('user-svc', 'product-svc', 'order-svc', 'sourcing-svc', 'payment-svc', 'ca-svc')
+          for name in business:
+              env = services[name].get('environment', {})
+              for key in required_common:
+                  if not env.get(key):
+                      errors.append(f'{name}: {key} 缺失或为空')
+              if name in mysql_services:
+                  for key in ('MYSQL_HOST', 'MYSQL_PORT'):
+                      if not env.get(key):
+                          errors.append(f'{name}: {key} 缺失或为空')
+              leaked = sorted(k for k in env if k in forbidden or k.startswith('MIGRATE_DSN_'))
+              if leaked:
+                  errors.append(f"{name}: 禁止注入 {', '.join(leaked)}")
+              for key in ('S3_ACCESS_KEY', 'S3_SECRET_KEY'):
+                  allowed = name in ('product-svc', 'order-svc')
+                  if allowed != (key in env):
+                      errors.append(f"{name}: {key} 注入面错误")
+              if name in ('product-svc', 'order-svc'):
+                  for key in ('S3_ENDPOINT', 'S3_PUBLIC_ENDPOINT', 'S3_REGION'):
+                      if not env.get(key):
+                          errors.append(f'{name}: {key} 缺失或为空')
+              if name == 'gateway':
+                  for key in ('S3_ENDPOINT', 'S3_PUBLIC_ENDPOINT', 'ES_URL'):
+                      if not env.get(key):
+                          errors.append(f'{name}: {key} 缺失或为空')
+              if name == 'notify-svc' and not env.get('MONGO_URI'):
+                  errors.append('notify-svc: MONGO_URI 缺失或为空')
+          expected = {
+              'user-svc': ('kafka-init',),
+              'product-svc': ('kafka-init', 'rustfs-init'),
+              'order-svc': ('kafka-init', 'rustfs-init'),
+              'sourcing-svc': ('kafka-init',),
+              'payment-svc': ('kafka-init',),
+              'notify-svc': ('kafka-init',),
+              'gateway': ('es-init',),
+              'filebeat': ('es-init',),
+          }
+          for name, initializers in expected.items():
+              depends = services[name].get('depends_on', {})
+              for initializer in initializers:
+                  condition = depends.get(initializer, {}).get('condition')
+                  if condition != 'service_completed_successfully':
+                      errors.append(f"{name}: {initializer} 依赖条件={condition!r}")
+          if errors:
+              raise SystemExit('\n'.join(errors))
+          print('Compose 最小注入与初始化顺序 OK')
+          PY
+
       - name: Helm lint & template（dev / staging / prod）
         run: |
           set -e
@@ -236,75 +366,124 @@ jobs:
             if [ "$v" = "dev" ]; then
               helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml > /dev/null
             else
-              # CI 专用 RFC1918 测试网段；真实部署仍须由部署 overlay（--set / CD 参数）提供实际节点网段，环境 values 不填
+              # 非 dev：注入 CI 专用测试占位（见本 job 的 env.CI_HELM_SETS——含 RFC1918 探针网段 +
+              # secrets.yaml 非 dev 硬门要求的全部必填密钥 / 凭据）；真实部署仍须由部署 overlay
+              # （--set / CD 参数 / 外部 Secret Manager）提供实际值，环境 values 不填。
               helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
-                --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
-                --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= > /dev/null
+                $CI_HELM_SETS > /dev/null
             fi
             echo "  helm template $v OK"
           done
 
-      # 回归门（INF5）：非 dev 不得以 xpack.security.enabled=false 部署集群内 ES
-      - name: Hard gate regression（非 dev 集群内 ES 必须渲染失败）
+      # 本机复跑提示：kubeconform 默认从 raw.githubusercontent.com 下载 schema；若该域不可达
+      # （如国内网络），可加 -schema-location 指向 jsdelivr 镜像（与上游同一仓库同一分支，内容同源）：
+      #   -schema-location 'https://cdn.jsdelivr.net/gh/yannh/kubernetes-json-schema@master/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json'
+      # CI runner（GitHub Actions）访问 raw.githubusercontent.com 正常，故本步骤保持默认源。
+      - name: Kubernetes API schema validation（kubeconform strict）
+        timeout-minutes: 10
         run: |
-          if helm template ceramic helm/ceramic-trade \
-               -f helm/ceramic-trade/values-staging.yaml \
-               --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
-               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
-               --set infra.elasticsearch.enabled=true > /dev/null 2>&1; then
-            echo "ERROR: 该组合必须渲染失败（INF5 硬门失效）" >&2
-            exit 1
-          fi
-          echo "  硬门生效 OK"
-
-      # 回归门（GC43「生产必须显式列表」）：非 dev 空 CORS_ORIGINS 必须渲染失败（configmap.yaml 硬门）
-      - name: Hard gate regression（非 dev CORS 白名单必须显式）
-        run: |
-          if helm template ceramic helm/ceramic-trade \
-               -f helm/ceramic-trade/values-staging.yaml \
-               --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
-               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
-               --set global.config.corsOrigins="" > /dev/null 2>&1; then
-            echo "ERROR: 非 dev 空 CORS_ORIGINS 必须渲染失败（CORS 硬门失效）" >&2
-            exit 1
-          fi
-          echo "  CORS 硬门生效 OK"
-
-      # 回归门（DP1a：非 dev 探针来源网段必须显式）
-      - name: Hard gate regression（非 dev kubelet 探针来源网段必须显式）
-        run: |
-          if helm template ceramic helm/ceramic-trade \
-               -f helm/ceramic-trade/values-staging.yaml \
-               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
-               --set networkPolicy.kubeletPodCIDR="" > /dev/null 2>&1; then
-            echo "ERROR: 非 dev 空 kubeletPodCIDR 必须渲染失败（DP1a 硬门失效）" >&2
-            exit 1
-          fi
-          echo "  kubelet 探针网段硬门生效 OK"
-
-      # 回归门（M6：GC43/GC55 必填密钥硬门）：空值、占位值与非 ≥32B base64 JWT 均须失败
-      - name: Hard gate regression（非 dev 必填密钥：JWT / SSR_COOKIE_KEY / CA_MASTER_KEY / PAYMENT_HMAC_KEY）
-        run: |
-          for override in \
-            "global.jwt.secret=" \
-            "global.jwt.secret=change-me-in-production" \
-            "global.jwt.secret=CHANGE_ME" \
-            "global.jwt.secret=c2hvcnQ=" \
-            "services.gateway.ssrCookieKey=" \
-            "services.ca-svc.masterKey=" \
-            "services.payment-svc.hmacKey=" \
-            "global.elasticsearch.apiKey=" \
-            "global.elasticsearch.writerApiKey="; do
-            if helm template ceramic helm/ceramic-trade \
-                 -f helm/ceramic-trade/values-staging.yaml \
-                 --set networkPolicy.kubeletPodCIDR=10.0.0.0/24 \
-               --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY= \
-                 --set "$override" > /dev/null 2>&1; then
-              echo "ERROR: 必填密钥硬门失效 —— --set $override 应渲染失败（secrets.yaml M6）" >&2
-              exit 1
+          set -e
+          for v in dev staging prod; do
+            if [ "$v" = "dev" ]; then
+              helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml > "/tmp/ceramic-$v.yaml"
+            else
+              helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
+                $CI_HELM_SETS > "/tmp/ceramic-$v.yaml"
             fi
+            kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.27.0 "/tmp/ceramic-$v.yaml"
           done
-          echo "  必填密钥硬门生效 OK"
+
+      # 回归门（模板内渲染期 fail 的反向验证）：每条 override 必须使 helm template 失败。
+      # 覆盖面 = 模板内全部 6 文件 13 处 fail（configmap.yaml / secrets.yaml / networkpolicy.yaml /
+      # deployments.yaml / ingress-controller-configmap.yaml / infra-statefulsets.yaml）；
+      # 新增模板 fail 时须同步在此登记，否则删除该 fail 后 CI 不报错（IN110(a)）。
+      # 两条 override 用 `--set a --set b` 形式（不加引号，交给 shell 分词）。
+      - name: Hard gate regression（网络 / Ingress / 集群内 ES 硬门）
+        run: |
+          set -e
+          for v in staging prod; do
+            for override in \
+              "infra.elasticsearch.enabled=true" \
+              "infra.elasticsearch.enabled=true --set infra.elasticsearch.security.enabled=true" \
+              "global.config.corsOrigins=" \
+              "networkPolicy.kubeletPodCIDR=" \
+              "services.gateway.trustedProxyCIDRs=" \
+              "services.user-svc.trustedProxyCIDRs=" \
+              "services.order-svc.trustedProxyCIDRs=" \
+              "services.notify-svc.kafkaTopics=null" \
+              "ingress.controllerConfigMapName=" \
+              "ingress.useForwardedHeaders=true"; do
+              if helm template ceramic helm/ceramic-trade \
+                   -f helm/ceramic-trade/values-$v.yaml \
+                   $CI_HELM_SETS --set $override > /dev/null 2>&1; then
+                echo "ERROR: 硬门失效 —— values-$v + --set $override 应渲染失败" >&2
+                exit 1
+              fi
+              echo "  [$v] 硬门生效：$override"
+            done
+          done
+          # 正向对照：useForwardedHeaders=true 必须同时给出 proxyRealIPCIDR（DP1b），该组合须渲染成功
+          for v in staging prod; do
+            helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
+              $CI_HELM_SETS --set ingress.useForwardedHeaders=true \
+              --set ingress.proxyRealIPCIDR=10.0.0.0/8 > /dev/null
+            echo "  [$v] 正向对照 OK：useForwardedHeaders=true + proxyRealIPCIDR"
+          done
+
+      # 回归门（secrets.yaml 的非 dev 必填密钥 / 凭据硬门）：空值、随仓占位值与长度不足均须失败。
+      # 长度口径与各服务 cmd/config.go 的自校验一致：SSR_COOKIE_KEY / JWT_SECRET = base64 解码后 ≥32B、
+      # CA_MASTER_KEY = base64 解码后恰 32B、PAYMENT_HMAC_KEY / AUDIT_PSEUDO_PEPPER = 原始字节 ≥32B；
+      # 其余凭据（MySQL / Redis / MongoDB / S3 / SMTP / ES API Key / Grafana）只拒空与随仓占位值。
+      - name: Hard gate regression（非 dev 必填密钥与凭据）
+        run: |
+          set -e
+          for v in staging prod; do
+            for override in \
+              "global.jwt.secret=" \
+              "global.jwt.secret=change-me-in-production" \
+              "global.jwt.secret=CHANGE_ME" \
+              "global.jwt.secret=c2hvcnQ=" \
+              "services.gateway.ssrCookieKey=" \
+              "services.gateway.ssrCookieKey=CHANGE_ME" \
+              "services.gateway.ssrCookieKey=c2hvcnQ=" \
+              "services.ca-svc.masterKey=" \
+              "services.ca-svc.masterKey=CHANGE_ME" \
+              "services.ca-svc.masterKey=c2hvcnQ=" \
+              "services.payment-svc.hmacKey=" \
+              "services.payment-svc.hmacKey=CHANGE_ME" \
+              "services.payment-svc.hmacKey=tooshort" \
+              "services.user-svc.auditPseudoPepper=" \
+              "services.user-svc.auditPseudoPepper=CHANGE_ME" \
+              "services.user-svc.auditPseudoPepper=tooshort" \
+              "global.elasticsearch.apiKey=" \
+              "global.elasticsearch.apiKey=CHANGE_ME" \
+              "global.elasticsearch.writerApiKey=" \
+              "global.elasticsearch.writerApiKey=CHANGE_ME" \
+              "global.mysql.password=" \
+              "global.mysql.password=CHANGE_ME" \
+              "global.redis.password=" \
+              "global.redis.password=CHANGE_ME" \
+              "global.mongodb.password=" \
+              "global.mongodb.password=CHANGE_ME" \
+              "global.rustfs.accessKey=" \
+              "global.rustfs.accessKey=CHANGE_ME" \
+              "global.rustfs.secretKey=" \
+              "global.rustfs.secretKey=CHANGE_ME" \
+              "global.smtp.password=" \
+              "global.smtp.password=CHANGE_ME" \
+              "global.smtp.password=change-me-in-production" \
+              "infra.grafana.adminPassword=" \
+              "infra.grafana.adminPassword=CHANGE_ME" \
+              "bootstrapAdmin.enabled=true --set bootstrapAdmin.email="; do
+              if helm template ceramic helm/ceramic-trade \
+                   -f helm/ceramic-trade/values-$v.yaml \
+                   $CI_HELM_SETS --set $override > /dev/null 2>&1; then
+                echo "ERROR: 必填密钥 / 凭据硬门失效 —— values-$v + --set $override 应渲染失败（secrets.yaml）" >&2
+                exit 1
+              fi
+              echo "  [$v] 硬门生效：$override"
+            done
+          done
 
       # 迁移 SQL 单一事实源 = services/<svc>/migrations/；chart 内副本必须与之一致
       # （用 git status 而非 git diff：未跟踪的新副本同样属于漂移，git diff 看不见）
@@ -318,14 +497,138 @@ jobs:
           fi
           echo "  迁移副本无漂移 OK"
 
-      - name: Notify MongoDB 初始化脚本漂移检查
-        run: diff -u scripts/init-mongo.js services/notify-svc/migrations/init-mongo.js
+      - name: Notify MongoDB 初始化脚本三副本漂移检查
+        run: |
+          diff -u scripts/init-mongo.js services/notify-svc/migrations/init-mongo.js
+          helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-dev.yaml \
+            | awk '/^  init-mongo\.js: \|/{f=1;next} f&&/^[^ ]/{f=0} f{print}' \
+            | sed -E 's/^    //' \
+            | diff -u scripts/init-mongo.js -
 
       - name: 基础设施初始化脚本漂移检查
         run: |
           for script in init-kafka-topics.sh init-rustfs.sh init-es.sh; do
             diff -u "scripts/$script" "helm/ceramic-trade/files/$script"
           done
+
+      # INF4 / INF5 / INF8 登记的其余「两侧同步」点（IN100）：init-databases.sql 内嵌块、
+      # configs/redis/users.acl ↔ secrets.yaml 内嵌 aclfile、configs/filebeat.yml ↔ helm 内嵌副本的
+      # 「两版必须一致部分」、configs/grafana/datasources/prometheus.yml ↔ helm 内嵌副本。
+      # 此前只有迁移副本 / init-mongo 三副本 / 3 个初始化脚本有门禁，这些同步点漂移会静默进 K8s
+      # （ILM 保留期、ACL key 前缀、索引路由、库 / 账号 / 授权结构）。
+      # 注：configs/prometheus.yml 与 helm 内嵌 prometheus-config 按 INF8 本就不同（本地静态抓取 vs
+      # K8s kubernetes_sd_configs），无可比的一致部分，故不纳入。
+      - name: 基础设施配置副本漂移检查（INF4 / INF5 / INF8）
+        run: |
+          set -euo pipefail
+          helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-dev.yaml > /tmp/ceramic-drift.yaml
+          python3 - <<'PY'
+          import re
+          import sys
+          import yaml
+
+          docs = [d for d in yaml.safe_load_all(open('/tmp/ceramic-drift.yaml', encoding='utf-8')) if d]
+          errors = []
+
+          def pick(kind, name, key):
+              for d in docs:
+                  if d.get('kind') == kind and d.get('metadata', {}).get('name') == name:
+                      return (d.get('stringData') or d.get('data') or {}).get(key, '')
+              return ''
+
+          def sql_norm(text):
+              # 只比 DDL / GRANT 结构：去掉纯注释行与空行；口令归一化（helm 侧经模板插值）
+              rows = []
+              for line in text.split('\n'):
+                  s = line.strip()
+                  if not s or s.startswith('--'):
+                      continue
+                  rows.append(re.sub(r"IDENTIFIED BY '[^']*'", "IDENTIFIED BY '<PWD>'", s))
+              return rows
+
+          def acl_norm(text, drop_default_flush):
+              # 口令归一化；生产版对 default 账号多禁 FLUSHDB / FLUSHALL（INF5 登记的唯一差异）
+              rows = []
+              for line in text.split('\n'):
+                  s = line.strip()
+                  if not s:
+                      continue
+                  s = re.sub(r'>[^ ]+', '><PWD>', s)
+                  if drop_default_flush and s.startswith('user default '):
+                      s = s.replace(' -flushdb', '').replace(' -flushall', '')
+                  rows.append(s)
+              return rows
+
+          def fb_indices(text):
+              # output.elasticsearch.indices 段 = msg 分流判据 + 索引路由（INF8 要求两版一致）
+              out, on, indent = [], False, None
+              for line in text.split('\n'):
+                  s = line.strip()
+                  if s == 'indices:':
+                      on, indent = True, len(line) - len(line.lstrip())
+                      continue
+                  if on:
+                      if not s:
+                          continue
+                      if len(line) - len(line.lstrip()) <= indent:
+                          break
+                      out.append(s)
+              return out
+
+          def fb_flags(text):
+              # setup.template / setup.ilm / monitoring 三个开关：语义为集合（两版书写顺序可不同）→ 排序后比较
+              return sorted(l.strip() for l in text.split('\n')
+                            if l.strip().startswith(('setup.template', 'setup.ilm', 'monitoring.')))
+
+          def fb_gsub(text):
+              # WS URL 脱敏 processors（N2 ②）：只取 gsub 的 field / pattern / replace_with；顺序无关 → 排序
+              lines = text.split('\n')
+              return sorted(tuple(x.strip() for x in lines[i + 1:i + 4])
+                            for i, l in enumerate(lines) if l.strip() == 'gsub:')
+
+          def ds_norm(text):
+              return [re.sub(r'url: .*', 'url: <URL>', l.strip())
+                      for l in text.split('\n') if l.strip() and not l.strip().startswith('#')]
+
+          # 1) init-databases.sql（INF4）：scripts 权威源 ↔ <release>-mysql-initdb Secret 内嵌块
+          inline = pick('Secret', 'ceramic-mysql-initdb', 'init-databases.sql')
+          if not inline:
+              errors.append('helm 内嵌 init-databases.sql 块未找到')
+          elif sql_norm(open('scripts/init-databases.sql', encoding='utf-8').read()) != sql_norm(inline):
+              errors.append('scripts/init-databases.sql 与 helm 内嵌块结构漂移（INF4）')
+
+          # 2) Redis ACL（INF5）：configs/redis/users.acl ↔ <release>-redis-acl Secret 内嵌 users.acl
+          inline = pick('Secret', 'ceramic-redis-acl', 'users.acl')
+          if not inline:
+              errors.append('helm 内嵌 users.acl 块未找到')
+          elif acl_norm(open('configs/redis/users.acl', encoding='utf-8').read(), False) != acl_norm(inline, True):
+              errors.append('configs/redis/users.acl 与 helm 内嵌 users.acl 漂移（INF5）')
+
+          # 3) Filebeat（INF8）：两版必须一致的部分（input 段与 K8s 元数据富化按环境不同，不比）
+          inline = pick('ConfigMap', 'ceramic-filebeat-config', 'filebeat.yml')
+          if not inline:
+              errors.append('helm 内嵌 filebeat.yml 块未找到')
+          else:
+              src = open('configs/filebeat.yml', encoding='utf-8').read()
+              for label, a, b in (
+                  ('indices 分流 / 索引路由', fb_indices(src), fb_indices(inline)),
+                  ('setup.template / setup.ilm / monitoring 开关', fb_flags(src), fb_flags(inline)),
+                  ('WS URL 脱敏 gsub', fb_gsub(src), fb_gsub(inline)),
+              ):
+                  if a != b:
+                      errors.append(f'configs/filebeat.yml 与 helm 内嵌副本的「{label}」漂移（INF8）')
+
+          # 4) Grafana 数据源（INF8）：仅 URL 不同（本地 prometheus / 集群内 <release>-prometheus）
+          inline = pick('ConfigMap', 'ceramic-grafana-datasources', 'prometheus.yml')
+          if not inline:
+              errors.append('helm 内嵌 grafana-datasources.prometheus.yml 块未找到')
+          elif ds_norm(open('configs/grafana/datasources/prometheus.yml', encoding='utf-8').read()) != ds_norm(inline):
+              errors.append('configs/grafana/datasources/prometheus.yml 与 helm 内嵌副本漂移（INF8）')
+
+          if errors:
+              raise SystemExit('\n'.join(errors))
+          print('基础设施配置副本无漂移 OK（init-databases.sql / redis acl / filebeat / grafana datasources）')
+          PY
 
       - name: doclint（需求文档机械检查）
         run: python3 scripts/review/doclint.py --out /tmp/doclint.md
@@ -335,7 +638,8 @@ jobs:
     name: Build & Push Images
     runs-on: ubuntu-latest
     # CI2 顺序「配置门禁 → 集成测试 → docker build → push GHCR」：push 有外部副作用（镜像供 CD 消费），
-    # 必须等全部检查与集成测试通过；PR 阶段本 job 不触发（CI3 的 E2E 在 PR 阶段把守合并）
+    # 必须等全部检查与集成测试通过；E2E 只在 PR → main 运行，须由 main 分支保护将其设为必需状态检查，
+    # 合并后的 main push 不重复执行 E2E，因此本 job 不跨事件依赖 e2e job。
     needs: [unit-test, lint, proto-check, config-check, integration-test]
     # 仅推送到 main 分支时执行
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -375,23 +679,10 @@ jobs:
       - name: Generate OpenAPI 3.1
         run: make swag
 
-      # 服务骨架阶段（cmd/ 无 Go 代码）跳过构建，保持 CI 绿灯；Phase 2 落地后自动生效
-      - name: Check service has Go code
-        id: check
-        run: |
-          if find services/${{ matrix.service }}/cmd -name '*.go' -print -quit | grep -q .; then
-            echo "has_code=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_code=false" >> "$GITHUB_OUTPUT"
-            echo "services/${{ matrix.service }}/cmd has no Go files yet, skipping image build"
-          fi
-
       - name: Set up Docker Buildx
-        if: steps.check.outputs.has_code == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GHCR
-        if: steps.check.outputs.has_code == 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -400,7 +691,6 @@ jobs:
 
       # 同时推 :<sha>（不可变，CD 部署用）与 :latest（values-dev 默认 tag）
       - name: Build and push
-        if: steps.check.outputs.has_code == 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -486,10 +776,6 @@ jobs:
           set -e
           for svc in services/*/; do
             name=$(basename "$svc")
-            if ! find "$svc/cmd" -name '*.go' -print -quit 2>/dev/null | grep -q .; then
-              echo "Skipping $name (no Go code in cmd/ yet)"
-              continue
-            fi
             echo "Integration testing $name..."
             (cd "$svc" && go test ./... -tags=integration -count=1)
           done
@@ -497,7 +783,7 @@ jobs:
       - name: Run integration tests (shared packages)
         run: go test ./pkg/... -tags=integration -count=1
 
-  # ==================== E2E 测试（骨架，Phase 4 实现后自动生效） ====================
+  # ==================== E2E 测试（CI3：PR → main 必需状态检查；e2e/ 尚未落地时跳过） ====================
   e2e:
     name: E2E Tests
     runs-on: ubuntu-latest
@@ -537,7 +823,14 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         run: cd proto && buf generate
 
-      # .env 由 .env.example 提供，与本地 make setup 同源（compose 含多个无默认值的必填变量）
+      # gateway Dockerfile COPY docs/api/；干净 checkout 必须先生成，不能依赖本地生成物。
+      - name: Generate OpenAPI 3.1
+        if: steps.check.outputs.exists == 'true'
+        run: make swag
+
+      # .env 由 .env.example 提供，与本地 make setup 同源（compose 含多个无默认值的必填变量）。
+      # 业务容器以 runner 实际 uid/gid 写 ./logs，不能沿用开发机常见的 1000；
+      # payment / CA 的模板刻意将必填密钥留空，E2E 在临时 checkout 内生成一次性随机值。
       - name: Create .env from template
         if: steps.check.outputs.exists == 'true'
         run: |
@@ -545,28 +838,61 @@ jobs:
           for env_example in services/*/.env.example; do
             cp "$env_example" "$(dirname "$env_example")/.env"
           done
+          mkdir -p logs
+          payment_key="E2e$(openssl rand -hex 32)"
+          ca_key="$(openssl rand -base64 32)"
+          echo "::add-mask::${payment_key}"
+          echo "::add-mask::${ca_key}"
+          sed -i "s|^PAYMENT_HMAC_KEY=.*|PAYMENT_HMAC_KEY=${payment_key}|" services/payment-svc/.env
+          sed -i "s|^CA_MASTER_KEY=.*|CA_MASTER_KEY=${ca_key}|" services/ca-svc/.env
+          echo "HOST_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "HOST_GID=$(id -g)" >> "$GITHUB_ENV"
 
-      - name: Start full stack
+      # 首个 senior_admin 由 U18a 独立二进制创建；随机口令仅存在于本次隔离 runner，
+      # 同时经 GITHUB_ENV 供 E2E 登录/首改密流程使用，不落仓库、不写日志。
+      - name: Generate ephemeral E2E admin credentials
         if: steps.check.outputs.exists == 'true'
         run: |
-          # 骨架期 cmd/ 无 Go 代码的服务 Dockerfile 构建必失败——只启动有代码的业务服务
-          # （与 docker-build job 的 has_code 跳过同款；全服务落地后可简化为全量 up）
-          svc_list=""
-          for svc in gateway user-svc product-svc order-svc sourcing-svc payment-svc ca-svc notify-svc; do
-            if find "services/$svc/cmd" -name '*.go' -print -quit 2>/dev/null | grep -q .; then
-              svc_list="$svc_list $svc"
-            else
-              echo "Skipping $svc (no Go code in cmd/ yet)"
-            fi
-          done
-          make dev-up
-          docker compose up -d --build $svc_list
+          password="E2e$(openssl rand -hex 24)"
+          echo "::add-mask::${password}"
+          {
+            echo "BOOTSTRAP_ADMIN_EMAIL=e2e-admin@example.invalid"
+            echo "BOOTSTRAP_ADMIN_PASSWORD=${password}"
+            echo "BOOTSTRAP_ADMIN_NAME=E2E Admin"
+            echo "BOOTSTRAP_ADMIN_EMPLOYEE_NO=E2E001"
+            echo "BOOTSTRAP_ADMIN_REGION_ID=1"
+            echo "BOOTSTRAP_ADMIN_COUNTRY=CN"
+            echo "BOOTSTRAP_ADMIN_LANGUAGE=en"
+          } >> "$GITHUB_ENV"
 
+      - name: Start infrastructure and wait for health
+        if: steps.check.outputs.exists == 'true'
+        run: make dev-up
+
+      # schema 与 Mongo 索引必须先于业务消费者启动；migrate.sh 不含 mongo-init（CI1 / INF4）。
       - name: Run migrations
         if: steps.check.outputs.exists == 'true'
         env:
           MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
+
+      - name: Initialize MongoDB indexes
+        if: steps.check.outputs.exists == 'true'
+        run: make mongo-init
+
+      - name: Start full stack and wait for health
+        if: steps.check.outputs.exists == 'true'
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Bootstrap first senior admin
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          timeout 90s docker compose exec -T \
+            -e BOOTSTRAP_ADMIN_EMAIL -e BOOTSTRAP_ADMIN_PASSWORD \
+            -e BOOTSTRAP_ADMIN_NAME -e BOOTSTRAP_ADMIN_EMPLOYEE_NO \
+            -e BOOTSTRAP_ADMIN_REGION_ID -e BOOTSTRAP_ADMIN_COUNTRY \
+            -e BOOTSTRAP_ADMIN_LANGUAGE \
+            user-svc user-svc-seedadmin
 
       - name: Run e2e tests
         if: steps.check.outputs.exists == 'true'

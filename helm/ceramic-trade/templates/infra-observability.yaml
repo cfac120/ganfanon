@@ -43,6 +43,10 @@ spec:
               port: 13133
             initialDelaySeconds: 5
             periodSeconds: 10
+          resources:
+            {{- toYaml .Values.infra.jaeger.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
 ---
 apiVersion: v1
 kind: Service
@@ -128,6 +132,10 @@ spec:
               port: 9090
             initialDelaySeconds: 10
             periodSeconds: 10
+          resources:
+            {{- toYaml .Values.infra.prometheus.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: data
               mountPath: /prometheus
@@ -186,6 +194,11 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ .Release.Name }}-prometheus-data
+  labels:
+    {{- include "ceramic.labels" . | nindent 4 }}
+    # RQ2：与 6 个 StatefulSet 的 volumeClaimTemplates 同一套标签口径（chart labels + component），
+    # 便于 Velero / 成本归属 / 生命周期策略按标签选择（此前该 PVC 无任何 labels）
+    app.kubernetes.io/component: prometheus
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
@@ -242,6 +255,10 @@ spec:
               port: 3000
             initialDelaySeconds: 10
             periodSeconds: 10
+          resources:
+            {{- toYaml .Values.infra.grafana.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             # 数据源 provisioning（GC52：Grafana 数据源只有 Prometheus）——
             # 副本权威源 = configs/grafana/datasources/（INF8：改动须两侧同步，URL 换集群内 Service DNS）
@@ -351,9 +368,15 @@ spec:
             exec:
               command: ["sh", "-c", "filebeat test output"]
             initialDelaySeconds: 30
-            periodSeconds: 30s
-            timeout: 10s
+            periodSeconds: 30
+            timeoutSeconds: 10
             failureThreshold: 5
+          resources:
+            {{- toYaml .Values.infra.filebeat.resources | nindent 12 }}
+          # Filebeat 官方镜像以 root 运行（需读 hostPath /var/log/pods），故不加 runAsNonRoot；
+          # 仅禁特权提升（IN107）
+          securityContext:
+            allowPrivilegeEscalation: false
       volumes:
         - name: containers
           hostPath:

@@ -25,6 +25,15 @@ Service full name
 {{- end }}
 
 {{/*
+S3 预签名对外端点（GC47 双端点）：显式配置则用之，空则按 GC47 由 S3_ENDPOINT 派生 `http://…`。
+原先在共享 configmap.yaml 内联；改为逐服务注入后（IN102）由 deployments.yaml 与
+backup / init 类模板复用，避免两处派生逻辑漂移。
+*/}}
+{{- define "ceramic.s3PublicEndpoint" -}}
+{{- if .Values.global.rustfs.publicEndpoint }}{{ tpl .Values.global.rustfs.publicEndpoint . | quote }}{{ else }}"http://{{ tpl .Values.global.rustfs.endpoint . }}"{{ end }}
+{{- end }}
+
+{{/*
 Health check probe (REST) — 用于暴露 /health 和 /ready 端点的服务（除 payment-svc/ca-svc 外的所有服务）。
 readiness 显式 timeoutSeconds 2：对齐 H4 的每 checker 2s 预算（GC1）——K8s 默认 1s 会让探针先超时，
 判决权落到探针上、慢而健康的依赖被误摘流量；liveness 走 /health（瞬时返回，保持默认 1s）。

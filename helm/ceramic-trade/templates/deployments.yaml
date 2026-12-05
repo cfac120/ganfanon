@@ -28,6 +28,10 @@ spec:
         prometheus.io/path: "/metrics"
         prometheus.io/port: "{{ if $svc.metricsPort }}{{ $svc.metricsPort }}{{ else }}{{ $svc.port }}{{ end }}"
     spec:
+      # 实践层（IN107，需求未明文规定）：pod 级 seccomp 用 RuntimeDefault，收敛容器可用的系统调用面。
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       {{- $expected := int (index $.Values.migration.expectedVersions $name | default 0) }}
       {{- if gt $expected 0 }}
       # L7 / INF7：K8s 侧不再写应用日志文件（production = JSON stdout → kubelet /var/log/pods → Filebeat），
@@ -52,15 +56,23 @@ spec:
             # GC41：每服务独立账号（账号名 = 服务名下划线形式）
             - name: MYSQL_USER
               value: "{{ $name | replace "-" "_" }}"
+            # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+            - name: MYSQL_HOST
+              value: {{ tpl $.Values.global.mysql.host $ | quote }}
+            - name: MYSQL_PORT
+              value: "{{ $.Values.global.mysql.port }}"
             # DP3a 就绪门期望版本（GC43 主表 MIGRATION_EXPECTED_VERSION 行；与 values.migration.expectedVersions 同源）
             - name: MIGRATION_EXPECTED_VERSION
               value: "{{ $expected }}"
           envFrom:
-            - configMapRef:
-                name: {{ $.Release.Name }}-config
             - secretRef:
-                # GC43：每服务一个 Secret（不共享 envFrom）
+                # GC43：每服务一个 Secret（不共享 envFrom）。本 init container 只需 MYSQL_PASSWORD，
+                # 不再 envFrom 共享 ConfigMap（IN102：共享 ConfigMap 已无本容器需要的键）。
                 name: {{ $.Release.Name }}-{{ $name }}-secrets
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
       {{- end }}
       # GC53：Pod grace 必须 > preStop（5s）+ HTTP 排空（grace+5s）+ Outbox worker 排空（grace）
       terminationGracePeriodSeconds: {{ $.Values.global.terminationGracePeriodSeconds }}
@@ -68,11 +80,19 @@ spec:
         - name: {{ $name }}
           image: "{{ $.Values.global.image.registry }}/{{ $name }}:{{ $.Values.global.image.tag }}"
           imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
-          # GC40：非 root（UID/GID 10001，镜像 USER app）——K8s 层显式声明作深度防御（镜像被覆盖时兜底）
+          # GC40：非 root（UID/GID 10001，镜像 USER app）——K8s 层显式声明作深度防御（镜像被覆盖时兜底）。
+          # 另三项按实践层补齐（IN107，需求未明文规定）：禁止特权提升、丢弃全部 capabilities、只读根文件系统。
+          # readOnlyRootFilesystem 的前提已核：K8s 侧 LOG_MODE=production 走 stdout，pkg/logger 的日志目录
+          # 创建与写权限探针只在 development 分支执行（pkg/logger/logger.go:128-132），8 个服务在
+          # production 下无任何写盘调用（os.Create / WriteFile / MkdirAll / OpenFile / CreateTemp 全仓仅 pkg/logger）。
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: {{ $svc.port }}
               protocol: TCP
@@ -165,6 +185,69 @@ spec:
             - name: KAFKA_TOPIC_{{ $topic | upper }}
               value: {{ index $.Values.global.config.kafkaTopics $topic | quote }}
             {{- end }}
+            {{- end }}
+            # ===== 连接地址 / 下游地址（IN102：按 GC43 主表归属列逐服务注入，不进共享 ConfigMap）=====
+            # 共享 ConfigMap 经 envFrom 下发全部 8 个 Pod，故只保留「8 个服务全部消费」的键
+            # （REDIS_ADDR / OTEL_* / LOG_MODE / SHUTDOWN_GRACE + R540-1 的 9 项可调参数）；
+            # 归属列限定消费方的连接 / 下游 / SMTP / ES / S3 端点一律在此逐服务注入，
+            # 与 KAFKA_BROKERS / KAFKA_TOPIC_* 同款口径（C11 注入而不消费即缺陷）。
+            {{- if $svc.db }}
+            # MySQL 连接（GC43 归属：6 个持库服务；gateway / notify-svc 无库故不注入）
+            - name: MYSQL_HOST
+              value: {{ tpl $.Values.global.mysql.host $ | quote }}
+            - name: MYSQL_PORT
+              value: "{{ $.Values.global.mysql.port }}"
+            {{- end }}
+            {{- if has $name (list "product-svc" "order-svc") }}
+            # S3 端点（GC43 归属：product-svc / order-svc；凭据 S3_ACCESS_KEY / S3_SECRET_KEY 在服务专属 Secret）
+            - name: S3_ENDPOINT
+              value: {{ tpl $.Values.global.rustfs.endpoint $ | quote }}
+            - name: S3_PUBLIC_ENDPOINT
+              value: {{ include "ceramic.s3PublicEndpoint" $ }}
+            - name: S3_REGION
+              value: {{ $.Values.global.rustfs.region | quote }}
+            - name: S3_BUCKET_PREFIX
+              value: {{ $.Values.global.rustfs.bucketPrefix | quote }}
+            {{- end }}
+            {{- if eq $name "gateway" }}
+            # S3 端点（GC47：gateway 仅取 S3_PUBLIC_ENDPOINT 的 origin 写入 CSP，空串时按 S3_ENDPOINT 派生；
+            # 不持对象存储凭据）+ ES 只读查询地址（GW5；ES_API_KEY 在服务专属 Secret）
+            - name: S3_ENDPOINT
+              value: {{ tpl $.Values.global.rustfs.endpoint $ | quote }}
+            - name: S3_PUBLIC_ENDPOINT
+              value: {{ include "ceramic.s3PublicEndpoint" $ }}
+            - name: ES_URL
+              value: {{ tpl $.Values.global.elasticsearch.url $ | quote }}
+            {{- end }}
+            {{- if has $name (list "user-svc" "notify-svc") }}
+            # SMTP 非敏感连接配置（GC43 归属：user-svc OTP 直发 U2 / notify-svc 业务邮件 N19；
+            # 凭据 SMTP_USERNAME / SMTP_PASSWORD 在服务专属 Secret）
+            - name: SMTP_HOST
+              value: {{ $.Values.global.smtp.host | quote }}
+            - name: SMTP_PORT
+              value: "{{ $.Values.global.smtp.port }}"
+            - name: SMTP_FROM
+              value: {{ $.Values.global.smtp.from | quote }}
+            {{- end }}
+            # 下游 REST 地址（GC43 主表 `*_SVC_ADDR` 行：仅 gateway 消费；走常规 ClusterIP Service DNS）
+            {{- range $d := ($svc.restAddrs | default list) }}
+            {{- if not (hasKey $.Values.services $d) }}
+            {{- fail (printf "services.%s.restAddrs 含未在 values.yaml services 下登记的服务 %q（GC43 主表 `*_SVC_ADDR` 归属列）" $name $d) }}
+            {{- end }}
+            - name: {{ $d | trimSuffix "-svc" | replace "-" "_" | upper }}_SVC_ADDR
+              value: "{{ include "ceramic.serviceName" (dict "Release" $.Release "name" $d) }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ index $.Values.services $d "port" }}"
+            {{- end }}
+            # 下游 gRPC 地址（GC43 主表 `<下游>_SVC_GRPC_ADDR` 行：各调用方；走 dns:// + headless Service
+            # 客户端负载均衡，目标必须声明 headless: true）
+            {{- range $d := ($svc.grpcAddrs | default list) }}
+            {{- if not (hasKey $.Values.services $d) }}
+            {{- fail (printf "services.%s.grpcAddrs 含未在 values.yaml services 下登记的服务 %q（GC43 主表 `<下游>_SVC_GRPC_ADDR` 归属列）" $name $d) }}
+            {{- end }}
+            {{- if not (index $.Values.services $d "headless") }}
+            {{- fail (printf "services.%s.grpcAddrs 的目标 %q 必须声明 headless: true（gRPC 走 dns:// + headless Service 客户端负载均衡）" $name $d) }}
+            {{- end }}
+            - name: {{ $d | trimSuffix "-svc" | replace "-" "_" | upper }}_SVC_GRPC_ADDR
+              value: "dns://{{ include "ceramic.serviceName" (dict "Release" $.Release "name" $d) }}-headless.{{ $.Release.Namespace }}.svc.cluster.local:{{ index $.Values.services $d "port" }}"
             {{- end }}
           # 探针选择：仅纯 gRPC 服务（pureGrpc）用原生 gRPC 探针，其余一律 HTTP GET。
           # 端口优先取独立 adminPort（GR100：探针与对外端口分离），未配置时回退业务端口

@@ -30,6 +30,7 @@ metadata:
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 600      # 脚本自带等待 loop（等 broker 就绪）
+  ttlSecondsAfterFinished: 300    # 与迁移 Job 同款：完成后自动清理，避免遗留 Pod 堆积
   template:
     metadata:
       labels:
@@ -49,6 +50,10 @@ spec:
               value: "1"          # 集群内为单 broker（values.yaml infra.kafka）
             - name: KAFKA_TOPIC_RETENTION_MS
               value: "604800000"  # 7 天（GC19）
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: scripts
               mountPath: /scripts
@@ -84,6 +89,7 @@ metadata:
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 600      # 脚本自带等待 loop（等 ES _cluster/health）
+  ttlSecondsAfterFinished: 300    # 与迁移 Job 同款：完成后自动清理
   template:
     metadata:
       labels:
@@ -100,6 +106,10 @@ spec:
               value: "{{ tpl .Values.global.elasticsearch.url . }}"
             - name: ES_INDEX_REPLICAS
               value: "0"          # 集群内单节点（INF5：集群内 ES 仅 dev；托管 ES 由运维侧设定）
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: scripts
               mountPath: /scripts
@@ -135,6 +145,7 @@ metadata:
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 600      # 脚本自带等待 loop（等 S3 API 就绪）
+  ttlSecondsAfterFinished: 300    # 与迁移 Job 同款：完成后自动清理
   template:
     metadata:
       labels:
@@ -143,8 +154,9 @@ spec:
       restartPolicy: Never
       containers:
         - name: init-rustfs
-          # 与 docker-compose.infra.yml 同版本（amazon/aws-cli:2.34.7，2026-09-15 实测可拉取）
-          image: amazon/aws-cli:2.34.7
+          # 与 docker-compose.infra.yml 同版本（amazon/aws-cli:2.34.7，2026-09-15 实测可拉取）；
+          # tag 取 values.infra.rustfs.initImage（此前硬编码在本模板，IN112 移入 values 以便随 infra.* 统一升级）
+          image: {{ .Values.infra.rustfs.initImage }}
           command: ["/bin/sh", "/scripts/init-rustfs.sh"]
           env:
             - name: RUSTFS_HOST
@@ -163,6 +175,10 @@ spec:
                 secretKeyRef:
                   name: {{ .Release.Name }}-secrets
                   key: S3_SECRET_KEY
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: scripts
               mountPath: /scripts

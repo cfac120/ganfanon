@@ -26,6 +26,20 @@ global:
     host: mongo.staging.example.com
     user: notify
     password: CHANGE_ME
+    # 集群内 MongoDB 的初始化 root 账号（仅 infra.mongodb.enabled 时被 initdb 使用；本环境为外部托管，
+    # 常态不渲染）。显式写占位而非沿用 values.yaml 的 dev 默认值——万一误置 infra.mongodb.enabled=true，
+    # 也不会以 dev 弱口令初始化（GC41「应用账号、禁 root 远程」）；部署前经 Secret Manager 覆盖。
+    rootUser: CHANGE_ME
+    rootPassword: CHANGE_ME
+  # SMTP（GC43 归属：user-svc OTP 直发 U2 / notify-svc 业务邮件 N19）：显式覆盖而非沿用 values.yaml 的
+  # smtp.example.com 占位——地址与凭据都是环境专属，部署前须改为真实 SMTP（587 + STARTTLS）并经
+  # Secret Manager 注入 SMTP_USERNAME / SMTP_PASSWORD（secrets.yaml 对 password 有非 dev 占位值硬门）。
+  smtp:
+    host: smtp.staging.example.com
+    port: 587
+    from: no-reply@ceramic-trade-staging.example.com
+    username: CHANGE_ME
+    password: CHANGE_ME
   rustfs:
     endpoint: s3.staging.example.com:9000
     publicEndpoint: https://s3.ceramic-trade-staging.example.com

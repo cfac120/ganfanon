@@ -31,6 +31,7 @@ metadata:
 spec:
   ttlSecondsAfterFinished: 300
   activeDeadlineSeconds: 300
+  backoffLimit: 3
   template:
     metadata:
       labels:
@@ -45,31 +46,39 @@ spec:
             - sh
             - -c
             - 'until nc -z {{ tpl $.Values.global.mysql.host $ }} {{ $.Values.global.mysql.port }}; do echo "waiting for mysql..."; sleep 2; done'
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
       containers:
         - name: migrate
           image: {{ $.Values.migration.image }}
-          # H2：空迁移目录前置拦截——golang-migrate 对无 *.sql 的目录报 "no migrations found"，
-          # Job 会失败阻断 helm install（骨架期 product/payment 等无迁移属正常）；
-          # 与 scripts/migrate.sh 的 has_sql 跳过同款口径
+          # 迁移 SQL 由 migrations-configmaps.yaml 从 chart 内 migrations/<svc>/ 提供（`make helm-sync-migrations`
+          # 单向同步，CI 有漂移门禁）。**目录缺 *.up.sql 属配置错误，不再前置跳过**：golang-migrate 会报
+          # "no migrations found" 使 Job 失败；静默 exit 0 会让「chart 副本缺失」伪装成迁移成功——业务 Pod 的
+          # wait-for-migrations 就绪门只会卡在 Init（不放行不一致 schema），但排障路径变长。
           command:
             - sh
             - -c
             - |
-              if ! ls /migrations/*.up.sql >/dev/null 2>&1; then
-                echo "skip: no migration files in /migrations (skeleton phase)"
-                exit 0
-              fi
               exec migrate -path /migrations -database "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ index $.Values.services $svc "db" }}" up
           env:
             # GC41：每服务独立账号（账号名 = 服务名下划线形式）；MYSQL_PASSWORD 来自本服务专属 Secret
             - name: MYSQL_USER
               value: "{{ $svc | replace "-" "_" }}"
+            # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+            - name: MYSQL_HOST
+              value: {{ tpl $.Values.global.mysql.host $ | quote }}
+            - name: MYSQL_PORT
+              value: "{{ $.Values.global.mysql.port }}"
           envFrom:
             # GC43：每服务一个 Secret（不共享 envFrom）
             - secretRef:
                 name: {{ $.Release.Name }}-{{ $svc }}-secrets
-            - configMapRef:
-                name: {{ $.Release.Name }}-config
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: migrations
               mountPath: /migrations
@@ -102,6 +111,7 @@ metadata:
 spec:
   ttlSecondsAfterFinished: 300
   activeDeadlineSeconds: 300
+  backoffLimit: 3
   template:
     metadata:
       labels:
@@ -122,6 +132,10 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ $.Release.Name }}-notify-svc-secrets
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
       {{- else }}
       initContainers:
         - name: wait-for-mysql
@@ -130,6 +144,10 @@ spec:
             - sh
             - -c
             - 'until nc -z {{ tpl $.Values.global.mysql.host $ }} {{ $.Values.global.mysql.port }}; do echo "waiting for mysql..."; sleep 2; done'
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
       {{- end }}
       containers:
         - name: migrate
@@ -143,31 +161,38 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ $.Release.Name }}-notify-svc-secrets
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: mongo-init
               mountPath: /scripts
           {{- else }}
           image: {{ $.Values.migration.image }}
-          # H2：空迁移目录前置拦截（同 batch1；sourcing/order 骨架期无迁移）
+          # 同 batch1：不再前置跳过空迁移目录（chart 副本缺 SQL 属配置错误，让 Job 失败而非静默成功）
           command:
             - sh
             - -c
             - |
-              if ! ls /migrations/*.up.sql >/dev/null 2>&1; then
-                echo "skip: no migration files in /migrations (skeleton phase)"
-                exit 0
-              fi
               exec migrate -path /migrations -database "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@tcp($(MYSQL_HOST):$(MYSQL_PORT))/{{ $svcConfig.db }}" up
           env:
             # GC41：每服务独立账号（账号名 = 服务名下划线形式；MYSQL_PASSWORD 来自专属 Secret）
             - name: MYSQL_USER
               value: "{{ $svc | replace "-" "_" }}"
+            # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+            - name: MYSQL_HOST
+              value: {{ tpl $.Values.global.mysql.host $ | quote }}
+            - name: MYSQL_PORT
+              value: "{{ $.Values.global.mysql.port }}"
           envFrom:
             # GC43：每服务一个 Secret（不共享 envFrom）
             - secretRef:
                 name: {{ $.Release.Name }}-{{ $svc }}-secrets
-            - configMapRef:
-                name: {{ $.Release.Name }}-config
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: migrations
               mountPath: /migrations
@@ -207,6 +232,7 @@ metadata:
 spec:
   ttlSecondsAfterFinished: 300
   activeDeadlineSeconds: 120
+  backoffLimit: 3   # 引导幂等（已存在 senior_admin 则记 INFO 直接成功，U18），可安全重试
   template:
     metadata:
       labels:
@@ -220,6 +246,10 @@ spec:
             - sh
             - -c
             - 'until nc -z {{ tpl $.Values.global.mysql.host $ }} {{ $.Values.global.mysql.port }}; do echo "waiting for mysql..."; sleep 2; done'
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
       containers:
         - name: seedadmin
           image: "{{ $.Values.global.image.registry }}/user-svc:{{ $.Values.global.image.tag }}"
@@ -232,18 +262,35 @@ spec:
             - name: SERVICE_NAME
               value: "user-svc"
             # L7：production 落点 = stdout → 引导日志直接进 kubectl logs，无需日志卷与 LOG_MODE 覆盖
-            # GC41：本 Job 固定跑 user-svc 的 seedadmin 二进制 → 账号固定 user_svc（密码来自共享 Secret）
+            # GC41：本 Job 固定跑 user-svc 的 seedadmin 二进制 → 账号固定 user_svc（密码来自服务专属 Secret）
             - name: MYSQL_USER
               value: "user_svc"
             - name: DB_NAME
               value: "{{ index $.Values.services "user-svc" "db" }}"
+            # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+            - name: MYSQL_HOST
+              value: {{ tpl $.Values.global.mysql.host $ | quote }}
+            - name: MYSQL_PORT
+              value: "{{ $.Values.global.mysql.port }}"
           envFrom:
             # 引导凭证（一次性 Job 专属）+ user-svc 运行凭证（GC43：不回退共享 Secret）
+            # + 共享 ConfigMap（仅取 LOG_MODE；seedadmin 走 pkg/logger MustNewFromEnv）
             - secretRef:
                 name: {{ $.Release.Name }}-user-svc-seedadmin
             - secretRef:
                 name: {{ $.Release.Name }}-user-svc-secrets
             - configMapRef:
                 name: {{ $.Release.Name }}-config
+          resources:
+            {{- toYaml $.Values.migration.resources | nindent 12 }}
+          # 与业务容器同款（IN107）：跑的是 user-svc 镜像，production 落点无写盘需求
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
 {{- end }}
 {{- end }}
