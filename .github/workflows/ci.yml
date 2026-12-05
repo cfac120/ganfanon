@@ -585,11 +585,22 @@ jobs:
               return sorted(l.strip() for l in text.split('\n')
                             if l.strip().startswith(('setup.template', 'setup.ilm', 'monitoring.')))
 
-          def fb_gsub(text):
-              # WS URL 脱敏 processors（N2 ②）：只取 gsub 的 field / pattern / replace_with；顺序无关 → 排序
-              lines = text.split('\n')
-              return sorted(tuple(x.strip() for x in lines[i + 1:i + 4])
-                            for i, l in enumerate(lines) if l.strip() == 'gsub:')
+          def fb_ws_rules(text):
+              # WS URL 脱敏 processors（N2 ②）：提取 (field, pattern, replacement) 语义三元组。
+              # 兼容两种写法：gsub（field / pattern / replace_with）与 replace（fields 数组，
+              # field / pattern / replacement）——Filebeat 9.3.4 已移除 gsub，两版现统一用 replace；
+              # 按语义比较可避免参数名 / 结构差异造成的假漂移。
+              rules = []
+              for m in re.finditer(r'-\s+(?:replace|gsub):', text):
+                  tail = text[m.end():]
+                  nxt = re.search(r'\n\s*-\s+\w+:', tail)
+                  block = tail[:nxt.start()] if nxt else tail
+                  f = re.search(r'field:\s*"([^"]*)"', block)
+                  p = re.search(r'pattern:\s*"([^"]*)"', block)
+                  r = re.search(r'(?:replacement|replace_with):\s*"([^"]*)"', block)
+                  if f and p and r:
+                      rules.append((f.group(1), p.group(1), r.group(1)))
+              return sorted(rules)
 
           def ds_norm(text):
               return [re.sub(r'url: .*', 'url: <URL>', l.strip())
@@ -618,7 +629,7 @@ jobs:
               for label, a, b in (
                   ('indices 分流 / 索引路由', fb_indices(src), fb_indices(inline)),
                   ('setup.template / setup.ilm / monitoring 开关', fb_flags(src), fb_flags(inline)),
-                  ('WS URL 脱敏 gsub', fb_gsub(src), fb_gsub(inline)),
+                  ('WS URL 脱敏规则', fb_ws_rules(src), fb_ws_rules(inline)),
               ):
                   if a != b:
                       errors.append(f'configs/filebeat.yml 与 helm 内嵌副本的「{label}」漂移（INF8）')
@@ -740,14 +751,17 @@ jobs:
 
       # `docker compose up --wait` 失败时只报「service X didn't complete successfully: exit N」，
       # **不显示一次性 init 容器自己的 stdout**（本次 es-init exit 22 = curl -f 遇 HTTP ≥400，
-      # 但看不到 ES 返回的具体错误）。失败时 dump init 与对应基础设施容器日志，避免下次再盲猜。
+      # 但看不到 ES 返回的具体错误）。失败时 dump 全部容器日志尾部 + `ps -a` 状态，避免下次再盲猜
+      # （compose v5.0.2 的 `--wait` 还会在最后一个 init 容器退出时立即评估、失败且不打印原因）。
       - name: Dump container logs on failure
         if: failure()
         run: |
-          for svc in es-init kafka-init rustfs-init elasticsearch kafka rustfs; do
+          for svc in es-init kafka-init rustfs-init mailpit-cert-init filebeat elasticsearch kafka rustfs mysql redis mongodb prometheus grafana mailpit jaeger; do
             echo "===== $svc ====="
             docker compose -f docker-compose.infra.yml logs --tail 80 "$svc" 2>&1 || true
           done
+          echo "===== 容器状态 ====="
+          docker compose -f docker-compose.infra.yml ps -a || true
 
       - name: Wait for MySQL
         run: |
@@ -898,7 +912,10 @@ jobs:
 
       - name: Start full stack and wait for health
         if: steps.check.outputs.exists == 'true'
-        run: docker compose up -d --build --wait --wait-timeout 300
+        # 不用 `docker compose up --wait`：compose v5.0.2 在「最后一个 depends_on 的 init 容器退出」事件时
+        # 立即评估，而 filebeat 等 es-init 完成才启动，此刻 healthcheck 尚处 starting → 判失败且不打印
+        # 原因（实测 exit 1、其余容器全部 healthy）。改用 Makefile 的 compose-up-wait 自行轮询。
+        run: make compose-up-wait FILE=docker-compose.yml ARGS="--build" TIMEOUT=300
 
       - name: Bootstrap first senior admin
         if: steps.check.outputs.exists == 'true'

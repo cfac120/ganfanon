@@ -38,23 +38,31 @@ filebeat.inputs:
 # 日志脱敏（N2 ②）：WebSocket 握手 URL 携带 JWT（/ws/chat?token=<JWT>），
 # 必须剥离 query string 后才能入 ES，禁止原始 URL 留存（§6.1 / §13.8）。
 # 应用层（notify-svc）另须只记 user_id 与连接结果（N2 ①），此处为采集层兑底。
+#
+# ⚠️ 用 `replace` 而非 `gsub`（2026-12-05 实测）：Filebeat 9.3.4 已移除 `gsub` processor
+# （启动即 `Exiting: error initializing processors: ... the processor action gsub does not exist`，
+# 有效 action 列表含 `replace` 不含 `gsub`）。参数结构也不同：`gsub` 是单个 field / pattern /
+# replace_with；`replace` 是 **fields 数组**，每项含 field / pattern / replacement
+# （首次按单个 field 写会报 `missing fields option in processors.0.then.0.replace`）。
 processors:
   - if:
       contains:
         url: "/ws/chat"
     then:
-      - gsub:
-          field: "url"
-          pattern: "\\?.*$"
-          replace_with: ""
+      - replace:
+          fields:
+            - field: "url"
+              pattern: "\\?.*$"
+              replacement: ""
   - if:
       contains:
         path: "/ws/chat"
     then:
-      - gsub:
-          field: "path"
-          pattern: "\\?.*$"
-          replace_with: ""
+      - replace:
+          fields:
+            - field: "path"
+              pattern: "\\?.*$"
+              replacement: ""
 
 # 索引分级（F1 / GC46）：审计日志 → logs-audit-*（365 天），其余 → logs-app-*（7 天）。
 # 判据 = pkg/logger 的 Audit/AuditFailure 输出（msg=audit / audit_failure，L14–L17）；

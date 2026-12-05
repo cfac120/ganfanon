@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / swag / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag
+.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -129,7 +129,46 @@ setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已�
 # === 基础设施（docker-compose.infra.yml） ===
 
 dev-up: ## 启动基础设施并有界等待健康（含一次性初始化容器）
-	docker compose -f docker-compose.infra.yml up -d --wait --wait-timeout 300
+	@$(MAKE) --no-print-directory compose-up-wait FILE=docker-compose.infra.yml TIMEOUT=300
+
+# 通用：启动 compose 项目并自行轮询等待就绪。
+# **不用 `docker compose up --wait`**（2026-12-05 实测，compose v5.0.2）：`--wait` 在「最后一个
+# `depends_on: service_completed_successfully` 的 init 容器退出」事件时**立即评估**，而 filebeat
+# 正是等 `es-init` 完成才启动（INF2：Filebeat 等待 ILM 与索引模板预创建），此刻它的 healthcheck
+# （`interval: 30s`）尚未首次执行、状态为 `starting` → 被判失败，**且不打印任何原因**（exit 1，
+# 而其余 14 个容器全部 healthy / exited 0）。`--wait-timeout` 与 `--scale filebeat=0` 均无法规避。
+# 改为自行轮询：长生命周期服务须 `running` +（`healthy` 或无 healthcheck），一次性容器须 `exited 0`；
+# 遇 `unhealthy` / 非 0 退出立即失败，`starting` / `restarting` 继续等，超时报错。
+# 用法：make compose-up-wait FILE=docker-compose.infra.yml [ARGS="--build"] [TIMEOUT=300]
+FILE ?= docker-compose.infra.yml
+ARGS ?=
+TIMEOUT ?= 300
+compose-up-wait:
+	docker compose -f $(FILE) up -d $(ARGS)
+	@set -e; \
+	deadline=$$(( $$(date +%s) + $(TIMEOUT) )); \
+	while :; do \
+	  bad=0; pending=0; \
+	  for c in $$(docker compose -f $(FILE) ps -aq); do \
+	    st=$$(docker inspect -f '{{.State.Status}}' $$c); \
+	    hs=$$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' $$c); \
+	    ec=$$(docker inspect -f '{{.State.ExitCode}}' $$c); \
+	    nm=$$(docker inspect -f '{{.Name}}' $$c | sed 's|^/||'); \
+	    if [ "$$st" = "running" ]; then \
+	      if [ "$$hs" = "unhealthy" ]; then echo "  $$nm: unhealthy"; bad=1; \
+	      elif [ "$$hs" = "starting" ]; then pending=1; fi; \
+	    elif [ "$$st" = "exited" ]; then \
+	      if [ "$$ec" != "0" ]; then echo "  $$nm: exited $$ec"; bad=1; fi; \
+	    else pending=1; fi; \
+	  done; \
+	  if [ $$bad -eq 1 ]; then echo "ERROR: 存在失败服务（unhealthy 或非 0 退出）"; exit 1; fi; \
+	  if [ $$pending -eq 0 ]; then echo "  全部服务就绪（$(FILE)）"; exit 0; fi; \
+	  if [ $$(date +%s) -ge $$deadline ]; then \
+	    echo "ERROR: $(TIMEOUT)s 内未全部就绪，当前状态："; \
+	    docker compose -f $(FILE) ps -a; exit 1; \
+	  fi; \
+	  sleep 3; \
+	done
 
 dev-down: ## 停止基础设施栈
 	docker compose -f docker-compose.infra.yml down

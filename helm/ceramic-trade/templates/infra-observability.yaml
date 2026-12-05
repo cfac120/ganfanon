@@ -432,22 +432,27 @@ data:
           # pod 元数据（pod_name / namespace / labels）；use_kubeadm=false 免读 kube-system configmap
           use_kubeadm: false
       # 日志脱敏（N2 ②）：/ws/chat?token=<JWT> 握手 URL 必须剥离 query string 后入 ES（§6.1 / §13.8）
+      # 用 `replace` 而非 `gsub`（2026-12-05 实测）：Filebeat 9.3.4 已移除 `gsub` processor（启动即
+      # `the processor action gsub does not exist`）；`replace` 的参数是 **fields 数组**，每项含
+      # field / pattern / replacement。与本地权威源 configs/filebeat.yml 保持一致（INF8）。
       - if:
           contains:
             url: "/ws/chat"
         then:
-          - gsub:
-              field: "url"
-              pattern: "\\?.*$"
-              replace_with: ""
+          - replace:
+              fields:
+                - field: "url"
+                  pattern: "\\?.*$"
+                  replacement: ""
       - if:
           contains:
             path: "/ws/chat"
         then:
-          - gsub:
-              field: "path"
-              pattern: "\\?.*$"
-              replace_with: ""
+          - replace:
+              fields:
+                - field: "path"
+                  pattern: "\\?.*$"
+                  replacement: ""
 
     # E4：生产为「https + API Key」——ES_URL 由 values 覆盖为外部托管地址（dev 指向集群内 ES）
     output.elasticsearch:
