@@ -174,6 +174,9 @@ compose-up-wait:
 	         || { [ "$$st" = "exited" ] && [ "$$ec" != "0" ]; } \
 	         || [ "$$st" = "restarting" ] || [ "$$st" = "dead" ]; then \
 	        echo "===== $$nm (state=$$st health=$$hs exit=$$ec) ====="; \
+	        echo "--- healthcheck 最近几次结果（docker logs 看不到 healthcheck 的输出）---"; \
+	        docker inspect -f '{{range .State.Health.Log}}--- exit={{.ExitCode}} ---{{"\n"}}{{.Output}}{{"\n"}}{{end}}' "$$nm" 2>&1 | tail -30 || true; \
+	        echo "--- 容器日志尾部 ---"; \
 	        docker logs --tail 60 "$$nm" 2>&1 | tail -60 || true; \
 	      fi; \
 	    done; \

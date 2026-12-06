@@ -267,7 +267,12 @@ services:
       # filebeat test output 验证到 ES 的连通性；不检查采集进度（服务未启时日志为空是正常的）
       test: ["CMD-SHELL", "filebeat test output"]
       interval: 30s  # ES 重启时 filebeat 需要重连，间隔不宜过短
-      timeout: 10s
+      # timeout 10s → 30s + start_period（2026-12-06 实测）：CI（2 vCPU）上 `filebeat test output`
+      # 要新建 filebeat 进程并连 ES，10s 不足 → 5 次重试全部超时（启动 155s 后判 unhealthy，
+      # 而 filebeat 自身日志显示一直在正常运行、无 error）。本地 1s 内完成故此前未暴露。
+      # start_period 覆盖 es-init 刚完成、ES 仍在恢复的窗口。
+      timeout: 30s
+      start_period: 30s
       retries: 5
 
   # ============================================================
