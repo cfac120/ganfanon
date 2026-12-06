@@ -247,6 +247,14 @@ services:
   filebeat:
     image: docker.elastic.co/beats/filebeat:9.3.4
     container_name: ceramic-filebeat
+    # --strict.perms=false（2026-12-06 实测）：filebeat 默认要求配置文件由运行用户（uid=1000）
+    # 或 root 拥有，否则启动即 `Exiting: error loading config file: config file ("filebeat.yml")
+    # must be owned by the user identifier (uid=1000) or root` → 容器崩溃循环（restarting）。
+    # 本配置是**宿主机单文件挂载**，属主 = 宿主机用户：CI runner 为 uid 1001，与容器内 uid=1000
+    # 不一致（本地开发者 uid=1000 时恰好匹配，故此前未暴露）。容器内单进程场景下该属主检查无实际
+    # 防护价值，故关闭。保留镜像默认的 `--environment container`（直接覆盖 Cmd 会丢失它；
+    # docker-entrypoint 对首个 `-` 开头的参数直接 `exec filebeat "$@"`）。
+    command: ["--environment", "container", "--strict.perms=false"]
     restart: unless-stopped
     depends_on:
       es-init:
