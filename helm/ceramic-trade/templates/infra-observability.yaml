@@ -364,12 +364,15 @@ spec:
             {{- end }}
           # 到 ES 输出的连通性探活（与 docker-compose.infra.yml 的 filebeat healthcheck 同款；
           # 不检查采集进度——业务 Pod 未起时日志为空属正常）
+          # 带 --strict.perms=false（2026-12-06 实测）：探针是独立进程，不继承容器 command 参数，
+          # 不带该参数时它自己加载配置会触发属主检查。本 chart 的配置来自 ConfigMap（root:root）
+          # 本已满足「uid 或 root」，故此参数属与 compose 侧对齐的防御性一致。
           livenessProbe:
             exec:
-              command: ["sh", "-c", "filebeat test output"]
+              command: ["sh", "-c", "filebeat test output --strict.perms=false"]
             initialDelaySeconds: 30
             periodSeconds: 30
-            timeoutSeconds: 10
+            timeoutSeconds: 30
             failureThreshold: 5
           resources:
             {{- toYaml .Values.infra.filebeat.resources | nindent 12 }}
