@@ -16,7 +16,7 @@ metadata:
   name: {{ .Release.Name }}-mysql-backup
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
-    # RQ2 / GC42：Velero 快照最低集按标签选择时用 component=mysql-backup（与 6 个 StatefulSet 的
+    # GC42：Velero 快照最低集按标签选择时用 component=mysql-backup（与 6 个 StatefulSet 的
     # volumeClaimTemplates 同一套 chart labels + component 标签口径）
     app.kubernetes.io/component: mysql-backup
 spec:
@@ -83,7 +83,7 @@ spec:
                 # GC41：账号名 = 服务名下划线形式（与 deployments/migration-hook 同口径）
                 - name: MYSQL_USER
                   value: "{{ $svc | replace "-" "_" }}"
-                # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+                # 连接地址按服务注入
                 - name: MYSQL_HOST
                   value: {{ tpl $.Values.global.mysql.host $ | quote }}
                 - name: MYSQL_PORT

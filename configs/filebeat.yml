@@ -39,7 +39,7 @@ filebeat.inputs:
 # 必须剥离 query string 后才能入 ES，禁止原始 URL 留存（§6.1 / §13.8）。
 # 应用层（notify-svc）另须只记 user_id 与连接结果（N2 ①），此处为采集层兑底。
 #
-# ⚠️ 用 `replace` 而非 `gsub`（2026-12-05 实测）：Filebeat 9.3.4 已移除 `gsub` processor
+# ⚠️ 用 `replace` 而非 `gsub`：Filebeat 9.3.4 已移除 `gsub` processor
 # （启动即 `Exiting: error initializing processors: ... the processor action gsub does not exist`，
 # 有效 action 列表含 `replace` 不含 `gsub`）。参数结构也不同：`gsub` 是单个 field / pattern /
 # replace_with；`replace` 是 **fields 数组**，每项含 field / pattern / replacement

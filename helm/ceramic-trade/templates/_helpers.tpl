@@ -26,8 +26,7 @@ Service full name
 
 {{/*
 S3 预签名对外端点（GC47 双端点）：显式配置则用之，空则按 GC47 由 S3_ENDPOINT 派生 `http://…`。
-原先在共享 configmap.yaml 内联；改为逐服务注入后（IN102）由 deployments.yaml 与
-backup / init 类模板复用，避免两处派生逻辑漂移。
+由 deployments.yaml 与 backup / init 类模板复用，避免两处派生逻辑漂移。
 */}}
 {{- define "ceramic.s3PublicEndpoint" -}}
 {{- if .Values.global.rustfs.publicEndpoint }}{{ tpl .Values.global.rustfs.publicEndpoint . | quote }}{{ else }}"http://{{ tpl .Values.global.rustfs.endpoint . }}"{{ end }}

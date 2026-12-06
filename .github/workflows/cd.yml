@@ -1,6 +1,6 @@
 # cd.yml — 持续部署：CI 通过后触发 ArgoCD 同步到 K8s 集群（DP4：GitOps 部署策略）
 #
-# 环境与 promotion 纪律（RQ3 / CI4 / DP4）：
+# 环境与 promotion 纪律（CI4 / DP4）：
 #   · dev —— main push 且 CI 成功即自动同步。镜像用 CI 产出的 `:latest`（values-dev 的
 #     `global.image.tag: latest`；CI4：CI 只产 `:<sha>` + `:latest`，`:latest` 仅 dev 用）。
 #   · staging / prod —— **不自动同步**。CI4 规定 `:staging` / `:stable` 属手动 promotion、

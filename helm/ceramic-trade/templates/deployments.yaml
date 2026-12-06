@@ -28,7 +28,7 @@ spec:
         prometheus.io/path: "/metrics"
         prometheus.io/port: "{{ if $svc.metricsPort }}{{ $svc.metricsPort }}{{ else }}{{ $svc.port }}{{ end }}"
     spec:
-      # 实践层（IN107，需求未明文规定）：pod 级 seccomp 用 RuntimeDefault，收敛容器可用的系统调用面。
+      # pod 级 seccomp 用 RuntimeDefault，收敛容器可用的系统调用面。
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -56,7 +56,7 @@ spec:
             # GC41：每服务独立账号（账号名 = 服务名下划线形式）
             - name: MYSQL_USER
               value: "{{ $name | replace "-" "_" }}"
-            # 连接地址按服务注入（IN102：MYSQL_HOST / MYSQL_PORT 已移出共享 ConfigMap）
+            # 连接地址按服务注入
             - name: MYSQL_HOST
               value: {{ tpl $.Values.global.mysql.host $ | quote }}
             - name: MYSQL_PORT
@@ -67,7 +67,7 @@ spec:
           envFrom:
             - secretRef:
                 # GC43：每服务一个 Secret（不共享 envFrom）。本 init container 只需 MYSQL_PASSWORD，
-                # 不再 envFrom 共享 ConfigMap（IN102：共享 ConfigMap 已无本容器需要的键）。
+                # 不 envFrom 共享 ConfigMap（共享 ConfigMap 已无本容器需要的键）。
                 name: {{ $.Release.Name }}-{{ $name }}-secrets
           resources:
             {{- toYaml $.Values.migration.resources | nindent 12 }}
@@ -81,8 +81,8 @@ spec:
           image: "{{ $.Values.global.image.registry }}/{{ $name }}:{{ $.Values.global.image.tag }}"
           imagePullPolicy: {{ $.Values.global.image.pullPolicy }}
           # GC40：非 root（UID/GID 10001，镜像 USER app）——K8s 层显式声明作深度防御（镜像被覆盖时兜底）。
-          # 另三项按实践层补齐（IN107，需求未明文规定）：禁止特权提升、丢弃全部 capabilities、只读根文件系统。
-          # readOnlyRootFilesystem 的前提已核：K8s 侧 LOG_MODE=production 走 stdout，pkg/logger 的日志目录
+          # 另三项：禁止特权提升、丢弃全部 capabilities、只读根文件系统。
+          # readOnlyRootFilesystem 的前提：K8s 侧 LOG_MODE=production 走 stdout，pkg/logger 的日志目录
           # 创建与写权限探针只在 development 分支执行（pkg/logger/logger.go:128-132），8 个服务在
           # production 下无任何写盘调用（os.Create / WriteFile / MkdirAll / OpenFile / CreateTemp 全仓仅 pkg/logger）。
           securityContext:
@@ -186,7 +186,7 @@ spec:
               value: {{ index $.Values.global.config.kafkaTopics $topic | quote }}
             {{- end }}
             {{- end }}
-            # ===== 连接地址 / 下游地址（IN102：按 GC43 主表归属列逐服务注入，不进共享 ConfigMap）=====
+            # ===== 连接地址 / 下游地址（按 GC43 主表归属列逐服务注入，不进共享 ConfigMap）=====
             # 共享 ConfigMap 经 envFrom 下发全部 8 个 Pod，故只保留「8 个服务全部消费」的键
             # （REDIS_ADDR / OTEL_* / LOG_MODE / SHUTDOWN_GRACE + R540-1 的 9 项可调参数）；
             # 归属列限定消费方的连接 / 下游 / SMTP / ES / S3 端点一律在此逐服务注入，

@@ -16,7 +16,7 @@ data:
   # 4 个共享基线（REDIS_ADDR / OTEL_EXPORTER_OTLP_ENDPOINT / LOG_MODE / SHUTDOWN_GRACE）
   # + R540-1 登记的 9 项应用可调参数（下方「应用可调参数」段）。
   #
-  # 连接地址 / 下游地址 / SMTP / ES / S3 端点**已改为 deployments.yaml 逐服务 env 注入**（与
+  # 连接地址 / 下游地址 / SMTP / ES / S3 端点由 deployments.yaml 逐服务 env 注入（与
   # KAFKA_BROKERS / KAFKA_TOPIC_* 同款口径）：本 ConfigMap 经 envFrom 下发全部 8 个 Pod，而
   # GC43 主表归属列限定了各键的消费方（如 `*_SVC_ADDR` 仅 gateway、`<下游>_SVC_GRPC_ADDR` 仅各调用方、
   # `SMTP_*` 仅 user-svc / notify-svc、`ES_URL` 仅 gateway、`S3_*` 仅 product / order / gateway），
@@ -39,7 +39,7 @@ data:
   # GC53：优雅停机排空上限（全部 8 服务；R500-1）
   SHUTDOWN_GRACE: "{{ .Values.global.shutdownGrace }}"
 
-  # ============ 应用可调参数（R540-1：GC43 登记但此前未注入）============
+  # ============ 应用可调参数（R540-1：GC43 登记）============
   # gateway — CORS 白名单（非 dev 由文件头硬门强制非空）
   CORS_ORIGINS: "{{ .Values.global.config.corsOrigins }}"
   # gateway — 限流（GW3a / GW3b）

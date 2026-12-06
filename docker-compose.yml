@@ -434,7 +434,7 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      # RQ1（裁决：覆盖）：INF2 要求长生命周期依赖一律以 service_healthy 表达，而 ca-svc 读 Redis
+      # INF2 要求长生命周期依赖一律以 service_healthy 表达，而 ca-svc 读 Redis
       # （GC17 附表 B 的 ca:crl，compose 上方已注入 REDIS_ADDR），故补上 redis 就绪门。
       # 运行时 Redis 故障仍按 CA5 降级为纯 MySQL status 检查（WARN + ca_crl_fallback_total），
       # readiness 亦不纳入 Redis（services/ca-svc/cmd/main.go 的 gRPC Health 只挂 MySQLChecker）。

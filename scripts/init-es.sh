@@ -87,18 +87,17 @@ put "/_ilm/policy/logs-audit-policy" '{
 # 索引模板（字段映射 + 绑定 ILM；动态映射保持开启以容纳新字段）
 # 已知字段显式声明为 keyword/date，避免动态映射把 id 类字段猜成数值而冲突
 #
-# ⚠️ priority 必须 > 100（ES 9.x 内置模板冲突，2026-12-05 实测）：
+# ⚠️ priority 必须 > 100（ES 9.x 内置模板冲突）：
 #   ES 9.3.4 的 x-pack 预装了**托管** index template `logs`（_meta.managed=true），
 #   其 index_patterns = ["logs-*-*"]、priority = 100、且带 `data_stream`（只允许 data stream）。
 #   两个后果：
-#     ① 与它同 priority（100）的模板 PUT 直接 400 —— 原 logs-audit 用 priority 100，
-#        报「multiple index templates may not match ... same priority [100]」，导致本脚本
-#        exit 22（curl -f 遇 HTTP ≥400）→ make dev-up 失败；
+#     ① 与它同 priority（100）的模板 PUT 直接 400，报
+#        「multiple index templates may not match ... same priority [100]」；
 #     ② priority 低于它的模板虽能 PUT 成功，但建索引时内置模板优先且只允许 data stream，
 #        报「cannot create index with name [logs-app-...] ... creates data streams only」，
 #        我们的 ILM 与 mappings 也不生效。
-#   故两个模板都显式给 priority > 100（logs-app 200 / logs-audit 300，保持「审计优先」的原有意图），
-#   且都不带 data_stream —— 实测可正常创建普通索引且 index.lifecycle.name 生效。
+#   故两个模板都显式给 priority > 100（logs-app 200 / logs-audit 300），且都不带 data_stream
+#   （普通索引可正常创建，index.lifecycle.name 生效）。
 # ============================================================
 put "/_index_template/logs-app" "{
   \"index_patterns\": [\"logs-app-*\"],

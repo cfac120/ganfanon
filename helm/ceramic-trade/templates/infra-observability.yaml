@@ -196,8 +196,8 @@ metadata:
   name: {{ .Release.Name }}-prometheus-data
   labels:
     {{- include "ceramic.labels" . | nindent 4 }}
-    # RQ2：与 6 个 StatefulSet 的 volumeClaimTemplates 同一套标签口径（chart labels + component），
-    # 便于 Velero / 成本归属 / 生命周期策略按标签选择（此前该 PVC 无任何 labels）
+    # 与 6 个 StatefulSet 的 volumeClaimTemplates 同一套标签口径（chart labels + component），
+    # 便于 Velero / 成本归属 / 生命周期策略按标签选择
     app.kubernetes.io/component: prometheus
 spec:
   accessModes: ["ReadWriteOnce"]
@@ -364,7 +364,7 @@ spec:
             {{- end }}
           # 到 ES 输出的连通性探活（与 docker-compose.infra.yml 的 filebeat healthcheck 同款；
           # 不检查采集进度——业务 Pod 未起时日志为空属正常）
-          # 带 --strict.perms=false（2026-12-06 实测）：探针是独立进程，不继承容器 command 参数，
+          # 带 --strict.perms=false：探针是独立进程，不继承容器 command 参数，
           # 不带该参数时它自己加载配置会触发属主检查。本 chart 的配置来自 ConfigMap（root:root）
           # 本已满足「uid 或 root」，故此参数属与 compose 侧对齐的防御性一致。
           livenessProbe:
@@ -377,7 +377,7 @@ spec:
           resources:
             {{- toYaml .Values.infra.filebeat.resources | nindent 12 }}
           # Filebeat 官方镜像以 root 运行（需读 hostPath /var/log/pods），故不加 runAsNonRoot；
-          # 仅禁特权提升（IN107）
+          # 仅禁特权提升
           securityContext:
             allowPrivilegeEscalation: false
       volumes:
@@ -435,7 +435,7 @@ data:
           # pod 元数据（pod_name / namespace / labels）；use_kubeadm=false 免读 kube-system configmap
           use_kubeadm: false
       # 日志脱敏（N2 ②）：/ws/chat?token=<JWT> 握手 URL 必须剥离 query string 后入 ES（§6.1 / §13.8）
-      # 用 `replace` 而非 `gsub`（2026-12-05 实测）：Filebeat 9.3.4 已移除 `gsub` processor（启动即
+      # 用 `replace` 而非 `gsub`：Filebeat 9.3.4 已移除 `gsub` processor（启动即
       # `the processor action gsub does not exist`）；`replace` 的参数是 **fields 数组**，每项含
       # field / pattern / replacement。与本地权威源 configs/filebeat.yml 保持一致（INF8）。
       - if:

@@ -83,8 +83,8 @@ global:
     accessKey: ceramic-dev-s3
     secretKey: ceramic-dev-s3-secret
     bucketPrefix: ""   # 桶名前缀：自建 RustFS 桶无前缀（product-media 等，§13.13 与 scripts/init-rustfs.sh）；二期切云 OSS 时设置
-    # S3 区域（aws-sdk-go-v2 必填；RustFS 不校验取值）。此前在 configmap.yaml 硬编码为 us-east-1，
-    # 现移入 values 以便二期切云 OSS 时按环境覆盖（GC47）。本地 compose 侧取根 .env 的 S3_REGION。
+    # S3 区域（aws-sdk-go-v2 必填；RustFS 不校验取值）；二期切云 OSS 时按环境覆盖（GC47）。
+    # 本地 compose 侧取根 .env 的 S3_REGION。
     region: us-east-1
 
   # Elasticsearch（gateway 审计查询 GW5 + Filebeat 输出；GC41 / E4）
@@ -387,7 +387,7 @@ infra:
     enabled: false
     image: mysql:8.4
     storage: 20Gi
-    # 资源请求 / 上限（成对；集群内基础设施此前未声明，命名空间配额下会落入 BestEffort）
+    # 资源请求 / 上限（成对；缺省会落入 BestEffort）
     resources:
       requests: { cpu: 100m, memory: 256Mi }
       limits: { cpu: 1000m, memory: 1Gi }
@@ -430,8 +430,7 @@ infra:
     enabled: false
     image: rustfs/rustfs:latest
     storage: 20Gi
-    # bucket 初始化 Job 的客户端镜像（与 docker-compose.infra.yml 的 rustfs-init 同值）；
-    # 此前硬编码在 infra-init-jobs.yaml，移入 values 以便随 infra.* 统一升级（INF1 两侧同步）
+    # bucket 初始化 Job 的客户端镜像（与 docker-compose.infra.yml 的 rustfs-init 同值；INF1 两侧同步）
     initImage: amazon/aws-cli:2.34.7
     resources:
       requests: { cpu: 100m, memory: 128Mi }

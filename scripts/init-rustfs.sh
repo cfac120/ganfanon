@@ -1,7 +1,6 @@
 #!/bin/sh
 # init-rustfs.sh — RustFS 初始化：创建 S3 Bucket 并设置访问策略
-# （调用方镜像：amazon/aws-cli:2.34.7 — 2026-09-15 实测可拉取；上游最新 2.36.45
-#   在 aws-cli releases feed 可见，但本机 registry 访问被重置未能验证镜像 tag，待联网升级）
+# （调用方镜像：amazon/aws-cli:2.34.7）
 #
 # 在 Docker Compose 网络内运行，RustFS 主机名通过 Docker DNS 解析（RUSTFS_HOST）。
 # 客户端用 AWS CLI（标准 S3 API）而非 minio/mc —— RustFS 100% 兼容 S3，用标准客户端

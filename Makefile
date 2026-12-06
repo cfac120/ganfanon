@@ -132,7 +132,7 @@ dev-up: ## 启动基础设施并有界等待健康（含一次性初始化容器
 	@$(MAKE) --no-print-directory compose-up-wait FILE=docker-compose.infra.yml TIMEOUT=300
 
 # 通用：启动 compose 项目并自行轮询等待就绪。
-# **不用 `docker compose up --wait`**（2026-12-05 实测，compose v5.0.2）：`--wait` 在「最后一个
+# **不用 `docker compose up --wait`**（compose v5.0.2）：`--wait` 在「最后一个
 # `depends_on: service_completed_successfully` 的 init 容器退出」事件时**立即评估**，而 filebeat
 # 正是等 `es-init` 完成才启动（INF2：Filebeat 等待 ILM 与索引模板预创建），此刻它的 healthcheck
 # （`interval: 30s`）尚未首次执行、状态为 `starting` → 被判失败，**且不打印任何原因**（exit 1，
@@ -214,7 +214,7 @@ migrate-down: ## 回滚最后一次迁移（batch2 逆序 -> batch1，每服务�
 # （应用账号 + MONGO_SKIP_USER_INIT=1，只建索引不建号）。compose 只在空卷首次启动时执行 initdb，
 # 改脚本后对既有卷必须经本目标重放，否则本地库缺索引、与 K8s 不一致；migrate.sh 不含本步。
 # 脚本内容经 --eval 从宿主机当前文件传入：compose 的单文件 bind mount（/docker-entrypoint-initdb.d/01-users.js）
-# 绑定的是 inode，宿主机以「写临时文件 + rename」替换脚本后，长期运行的容器里仍是旧文件（2026-11-24 实测），
+# 绑定的是 inode，宿主机以「写临时文件 + rename」替换脚本后，长期运行的容器里仍是旧文件，
 # 不可让本目标执行容器内挂载路径。MONGO_URI 取自仓库根 .env（容器内 localhost 即 mongod 本机）。
 MONGO_URI ?= $(shell sed -n 's/^MONGO_URI=//p' .env 2>/dev/null)
 

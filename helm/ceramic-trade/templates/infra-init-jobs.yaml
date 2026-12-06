@@ -154,8 +154,8 @@ spec:
       restartPolicy: Never
       containers:
         - name: init-rustfs
-          # 与 docker-compose.infra.yml 同版本（amazon/aws-cli:2.34.7，2026-09-15 实测可拉取）；
-          # tag 取 values.infra.rustfs.initImage（此前硬编码在本模板，IN112 移入 values 以便随 infra.* 统一升级）
+          # 与 docker-compose.infra.yml 同版本（amazon/aws-cli:2.34.7）；
+          # tag 取 values.infra.rustfs.initImage，随 infra.* 统一升级（INF1 两侧同步）
           image: {{ .Values.infra.rustfs.initImage }}
           command: ["/bin/sh", "/scripts/init-rustfs.sh"]
           env:

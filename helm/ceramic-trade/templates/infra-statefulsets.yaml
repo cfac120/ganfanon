@@ -4,7 +4,7 @@
 #   2. 单副本无状态发现需求，headless 避免分配虚拟 ClusterIP（减少 IP 消耗，直连 Pod IP）
 #   3. 通过 <release>-<component>:<port> DNS 直接解析到 Pod IP，无负载均衡中间层
 #
-# ⚠️ volumeClaimTemplates 的 labels（RQ2 / GC42 快照最低集按标签选择）——升级注意：
+# ⚠️ volumeClaimTemplates 的 labels（GC42 快照最低集按标签选择）——升级注意：
 #   `spec.volumeClaimTemplates` 属 StatefulSet 的**不可变字段**（K8s 仅允许改 replicas / template /
 #   updateStrategy / persistentVolumeClaimRetentionPolicy / minReadySeconds）。对**已部署**的集群，
 #   `helm upgrade` 会因该字段变更被 API 拒绝（Forbidden: updates to statefulset spec for fields
@@ -65,7 +65,7 @@ spec:
               mountPath: /docker-entrypoint-initdb.d
           resources:
             {{- toYaml .Values.infra.mysql.resources | nindent 12 }}
-          # 实践层（IN107，需求未明文规定）：只禁特权提升，**不 drop capabilities**——
+          # 只禁特权提升，**不 drop capabilities**——
           # MySQL / Redis / MongoDB 官方镜像的 entrypoint 依赖 CAP_SETUID / CAP_SETGID / CAP_CHOWN
           # 完成 root → 服务用户的降权，drop ALL 会使 entrypoint 失败。
           securityContext:
@@ -77,8 +77,8 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
-        # RQ2 / GC42：Velero 快照最低集按标签选择时用（chart labels + component）——生成的 PVC 名为
-        # <release>-mysql-data-0，此前 volumeClaimTemplates 无 labels，Velero 只能按 PVC 名硬编码选择。
+        # GC42：Velero 快照最低集按标签选择时用（chart labels + component）；生成的 PVC 名为
+        # <release>-mysql-data-0，无 labels 时 Velero 只能按 PVC 名硬编码选择。
         labels:
           {{- include "ceramic.labels" $ | nindent 10 }}
           app.kubernetes.io/component: mysql
@@ -124,9 +124,9 @@ spec:
           image: {{ .Values.infra.redis.image }}
           # GC41 / GC17 附表 B：ACL 分账号（Secret <release>-redis-acl，与 configs/redis/users.acl 同步）+
           # maxmemory 256mb + noeviction（宁可写报错也不静默驱逐幂等键 / CRL / leader 锁）。
-          # **不传 --requirepass**（IN111）：aclfile 已为 default 账号设同一密码（secrets.yaml 末尾 users.acl
+          # **不传 --requirepass**：aclfile 已为 default 账号设同一密码（secrets.yaml 末尾 users.acl
           # 的首行），requirepass 冗余且会把密码展开进 Pod spec（kubectl get pod -o yaml 可读）。
-          # Redis 启动顺序为「先解析 requirepass、再加载 aclfile」，aclfile 优先，故删除后行为不变。
+          # Redis 启动顺序为「先解析 requirepass、再加载 aclfile」，aclfile 优先，故不传不影响行为。
           args:
             - --aclfile
             - /etc/redis/users.acl

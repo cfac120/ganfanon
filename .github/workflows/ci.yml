@@ -10,11 +10,8 @@ env:
   # proto 工具链版本集中固定于本段（与本地开发保持一致；勿用 latest，保证可复现）
   BUF_VERSION: v1.71.0
   PROTOC_GEN_GO_VERSION: v1.36.11
-  # protoc-gen-go-grpc 统一到 v1.6.2（原 v1.5.1）：v1.5.1 生成的 Unimplemented 桩用**无格式串的**
-  # `status.Errorf(codes.Unimplemented, "method X not implemented")`，v1.6.2 起改为 `status.Error`，
-  # 另有一处注释 typo（panics → pancis）。两者生成物不同会让 CI 与本地出现差异（本地插件为 v1.6.2），
-  # 故以本地为准统一；生成物仍用 `grpc.SupportPackageIsVersion9`，与 proto/go.mod 的 grpc v1.82.1 兼容
-  # （本地已用 v1.6.2 生成物跑通 8 服务 `go test ./... -race -cover`）。
+  # protoc-gen-go-grpc v1.6.2：生成的 Unimplemented 桩用 `status.Error`（非无格式串的 `status.Errorf`），
+  # 生成物用 `grpc.SupportPackageIsVersion9`，与 proto/go.mod 的 grpc v1.82.1 兼容。
   PROTOC_GEN_GO_GRPC_VERSION: v1.6.2
   # 迁移 CLI（G1b：integration-test 必须真正执行迁移，不能空跑）与 Helm（配置门禁）版本
   MIGRATE_VERSION: v4.20.1
@@ -133,8 +130,7 @@ jobs:
         # VoidContract / GetContractStatus）写入 proto 并冻结后，移除 continue-on-error，
         # 使 breaking 成为强制契约门（GC50）。收紧时点：合同模块四个方法入 proto 且
         # 6 个服务包均挂上 G13 装配点（§3.9 P3）后的下一个迭代。
-        # 已知例外（收紧前登记，避免把历史变更误判为新引入；本地同口径自检走
-        # `make proto-breaking`，Makefile 的 against 写法必须与下方 run 行一致）：
+        # 已知例外（本地同口径自检走 `make proto-breaking`，Makefile 的 against 写法必须与下方 run 行一致）：
         #   - common/v1：Address 整消息删除（§3.9 P3 / CL68 ④：proto 侧不设 Address 消息）
         #   - common/v1：Money 字段 2 改名 currency → currency_code（GC26 唯一命名，含
         #     wire JSON 名 currency → currencyCode）；旧名已 `reserved "currency"` 留痕
@@ -187,24 +183,10 @@ jobs:
         #     臆造审阅步骤；`reserved "pending_review"` 留名不留号）；`GetSourcingStatsRequest` 字段 2
         #     `top_n`(int32) → `options`(message)（收敛到 `common.v1.StatsOptions`，P3，与 order/v1 同款）
         #   上述 common/v1、payment/v1、product/v1、user/v1、order/v1、sourcing/v1 各项的被删 / 改名
-        #   对象在 Go 侧均无引用（main HEAD 中 Address 仅出现于 common.proto 自身；无 .Currency /
-        #   common.Address / paymentv1 / productv1 / orderv1 / sourcingv1 引用、无 protojson 直出；
-        #   payment-svc / product-svc / order-svc / sourcing-svc 的实现目录尚空、migrations 仅
-        #   .gitkeep；user-svc 已接线 G13 装配点、其 internal/grpc 测试通过且不引用被删的四字段；
-        #   handler 层的 `Country` 属 `service.StaffCreateReq`，与 proto 无关；gateway 对 sourcing 零引用
-        #   ——实测 `grep -rn "sourcing" services/gateway --include=*.go` 与 `grep -rn
-        #   "GetSourcingStats\|SupplierDistribution" services/` 均无命中），
-        #   故未走 P9 的 30 天废弃窗口。
-        #   **例外（ca/v1，本包是唯一已有 Go 实现的被审包，2026-10-16 登记）**：`operator_id` 删除后 Go 侧曾
-        #   有 7 处引用（`ca-svc/internal/certificate/service.go`、`user-svc/internal/client/caClient.go`，另
-        #   `service_test.go` 四处与 `integration_test.go` 一处），当时实测 `go build` 报 `req.OperatorId
-        #   undefined` 与 `unknown field OperatorId` → 属 Go 侧未同步而非契约缺失；**该编译破坏已修完**
-        #   （2026-10-22 复核：`cd services/ca-svc && GOFLAGS=-mod=readonly go build ./...` 与 `go vet ./...`
-        #   均 exit 0，两侧代码已无 `operator_id` 引用——见需求「ca-svc 开发前置项」① 核销）。
+        #   对象在 Go 侧均无引用。
         #   现行 CA4 口径：操作发起人不作入参、本服务无终端用户身份通道（proto 已 reserved `operator_id`，
         #   且 GC43-B / C8 明定 ca-svc 不校 `jwt.secret`、不验 JWT）——吊销审计 `user_id` 记 `-`（L26 第三情形），
         #   发起人留痕由 user-svc 自己的审计行以 `operator_id` 附加字段承载（U11 / L18）。
-        #   （本步 continue-on-error 维持现状；原「收紧前必须先修完该编译破坏」的前提已满足）。
         continue-on-error: true
         # subdir=proto 必需：buf 从 against 仓的模块根读 buf.yaml/buf.lock 与 import 路径，
         # 缺 subdir 时模块根为仓根（buf/validate 与 common/v1 均不可解析，整体报错而非检出门）。P1
@@ -401,7 +383,7 @@ jobs:
       # 回归门（模板内渲染期 fail 的反向验证）：每条 override 必须使 helm template 失败。
       # 覆盖面 = 模板内全部 6 文件 13 处 fail（configmap.yaml / secrets.yaml / networkpolicy.yaml /
       # deployments.yaml / ingress-controller-configmap.yaml / infra-statefulsets.yaml）；
-      # 新增模板 fail 时须同步在此登记，否则删除该 fail 后 CI 不报错（IN110(a)）。
+      # 新增模板 fail 时须同步在此登记，否则删除该 fail 后 CI 不报错。
       # 两条 override 用 `--set a --set b` 形式（不加引号，交给 shell 分词）。
       - name: Hard gate regression（网络 / Ingress / 集群内 ES 硬门）
         run: |
@@ -516,11 +498,10 @@ jobs:
             diff -u "scripts/$script" "helm/ceramic-trade/files/$script"
           done
 
-      # INF4 / INF5 / INF8 登记的其余「两侧同步」点（IN100）：init-databases.sql 内嵌块、
+      # INF4 / INF5 / INF8 登记的其余「两侧同步」点：init-databases.sql 内嵌块、
       # configs/redis/users.acl ↔ secrets.yaml 内嵌 aclfile、configs/filebeat.yml ↔ helm 内嵌副本的
       # 「两版必须一致部分」、configs/grafana/datasources/prometheus.yml ↔ helm 内嵌副本。
-      # 此前只有迁移副本 / init-mongo 三副本 / 3 个初始化脚本有门禁，这些同步点漂移会静默进 K8s
-      # （ILM 保留期、ACL key 前缀、索引路由、库 / 账号 / 授权结构）。
+      # 这些同步点漂移会静默进 K8s（ILM 保留期、ACL key 前缀、索引路由、库 / 账号 / 授权结构）。
       # 注：configs/prometheus.yml 与 helm 内嵌 prometheus-config 按 INF8 本就不同（本地静态抓取 vs
       # K8s kubernetes_sd_configs），无可比的一致部分，故不纳入。
       - name: 基础设施配置副本漂移检查（INF4 / INF5 / INF8）
@@ -780,7 +761,7 @@ jobs:
           MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
 
-      # G1b：断言迁移确实落库（user-svc 3 个（2026-10-24 未上线合并回并）/ ca-svc 5 个（序号 3 空缺）；期望值 = 各自 migrations/ 最大序号，DP3a）
+      # G1b：断言迁移确实落库（user-svc 3 个 / ca-svc 5 个（序号 3 空缺）；期望值 = 各自 migrations/ 最大序号，DP3a）
       - name: Verify migrations applied
         run: |
           set -euo pipefail
@@ -911,7 +892,7 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         # 不用 `docker compose up --wait`：compose v5.0.2 在「最后一个 depends_on 的 init 容器退出」事件时
         # 立即评估，而 filebeat 等 es-init 完成才启动，此刻 healthcheck 尚处 starting → 判失败且不打印
-        # 原因（实测 exit 1、其余容器全部 healthy）。改用 Makefile 的 compose-up-wait 自行轮询。
+        # 原因。改用 Makefile 的 compose-up-wait 自行轮询。
         run: make compose-up-wait FILE=docker-compose.yml ARGS="--build" TIMEOUT=300
 
       - name: Bootstrap first senior admin
@@ -1044,7 +1025,7 @@ jobs:
                   if jid:
                       try:
                           # job 级 /logs 返回 302 → blob，必须 -L 跟随重定向。`gh api` 在本 runner 上
-                          # 对该端点未输出正文（首次实测为空），故改用 curl -L，并在正文为空时把
+                          # 对该端点未输出正文，故改用 curl -L，并在正文为空时把
                           # returncode / stderr 尾部写进报告，便于区分「拉取失败」与「日志真为空」。
                           proc = subprocess.run(
                               [

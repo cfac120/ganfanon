@@ -129,8 +129,8 @@ spec:
         - port: 27017
           protocol: TCP
       from:
-        # notify-svc（业务 Pod）+ migration（MongoDB 索引初始化 Job，DP1a ⑨）。2026-11-24：
-        # 索引 Job 不再借用 notify-svc 标签——那会让 Job Pod 被 notify-svc Service 选为 :8089 endpoint
+        # notify-svc（业务 Pod）+ migration（MongoDB 索引初始化 Job，DP1a ⑨）。
+        # 索引 Job 不借用 notify-svc 标签——那会让 Job Pod 被 notify-svc Service 选为 :8089 endpoint
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: notify-svc
