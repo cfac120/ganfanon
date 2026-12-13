@@ -58,7 +58,7 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 	t.Run("响应头写出后断开 → 截断且审计", func(t *testing.T) {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		defer listener.Close()
+		t.Cleanup(func() { _ = listener.Close() })
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -66,7 +66,7 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ok\":true}"))
 		}()
 
