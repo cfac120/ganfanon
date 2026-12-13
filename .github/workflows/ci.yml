@@ -931,13 +931,23 @@ jobs:
           sudo docker image prune --all --force || true
           echo "After:"; df -h /
 
+      # 8 服务并发 go build 会在私有仓 runner（2vCPU/7GB）上耗尽内存（链接阶段每次数 GB），且 buildx bake
+      # 不受 COMPOSE_PARALLEL_LIMIT 限制（实测 8 个 build step 同时跑）。改为顺序 docker build（docker driver，
+      # 镜像直接入 daemon）：Dockerfile 的 buildkit 缓存挂载跨服务共享，依赖只下载/编译一次，后续服务复用 →
+      # 快且无 OOM。镜像名 ganfanon-<svc>:latest 与 compose 一致，随后 up 不再 --build、直接复用。
+      - name: Build service images sequentially (shared cache, avoid runner OOM)
+        run: |
+          set -e
+          for s in user-svc product-svc order-svc sourcing-svc payment-svc ca-svc notify-svc gateway; do
+            echo "=== building ganfanon-$s ==="
+            docker build -f services/$s/Dockerfile -t ganfanon-$s:latest .
+          done
+
       - name: Start full stack and wait for health
         # 不用 `docker compose up --wait`：compose v5.0.2 在「最后一个 depends_on 的 init 容器退出」事件时
         # 立即评估，而 filebeat 等 es-init 完成才启动，此刻 healthcheck 尚处 starting → 判失败且不打印
-        # 原因。改用 Makefile 的 compose-up-wait 自行轮询。
-        env:
-          COMPOSE_PARALLEL_LIMIT: "2"
-        run: make compose-up-wait FILE=docker-compose.yml ARGS="--build" TIMEOUT=300
+        # 原因。改用 Makefile 的 compose-up-wait 自行轮询。镜像已顺序构建，up 不再 --build。
+        run: make compose-up-wait FILE=docker-compose.yml TIMEOUT=300
 
       - name: Bootstrap first senior admin
         run: |
