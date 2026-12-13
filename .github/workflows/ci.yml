@@ -105,6 +105,17 @@ jobs:
           # 勿改回通配）；新增服务须同步本列表（与 Makefile lint 同步维护）；./web/... = gateway 的模板 / 静态资源 embed 模块（ST12）
           args: --timeout=5m ./pkg/... ./proto/... ./web/... ./services/ca-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/sourcing-svc/... ./services/user-svc/...
 
+      # e2e 是独立 module（GOWORK=off，不在 go.work）：上面 workspace 模式的根 lint 不覆盖它，
+      # 须单独一步在 e2e 目录内运行（同 SHA v8 / 同 GOLANGCI_LINT_VERSION）。与 Makefile lint 的 e2e 入口同步维护。
+      - name: golangci-lint (e2e)
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: e2e
+          args: --timeout=5m ./...
+        env:
+          GOWORK: "off"
+
   # ==================== Proto 规范检查（P1：buf lint + breaking） ====================
   proto-check:
     name: Proto Lint & Breaking
