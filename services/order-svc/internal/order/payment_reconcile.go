@@ -63,7 +63,7 @@ func advanceBalancePayment(ctx context.Context, d Deps, orderID, eventID string,
 		return err
 	}
 	in := advanceInput{orderID: orderID, eventID: eventID, ev: ev, refs: refs, detail: detail}
-	for attempt := 0; attempt < 3; attempt++ {
+	for range 3 {
 		err := d.Tx(ctx, func(tx *sql.Tx) error {
 			return advanceBalanceTx(ctx, d, tx, in)
 		})
@@ -256,11 +256,17 @@ func refundCompleted(ctx context.Context, d Deps, o *model.Order, bizNo string) 
 	if _, err := d.Payments.Refund(ctx, &paymentv1.RefundRequest{RefundNo: refundNo, BizNo: bizNo}); err != nil {
 		return err
 	}
+	var reported bool
 	if err := d.Tx(ctx, func(tx *sql.Tx) error {
-		return d.Store.UpdatePaymentByBizNoTx(ctx, tx, model.PaymentRef{OrderID: o.ID, BizNo: bizNo, Status: model.PaymentRefunded})
+		var err error
+		reported, err = d.Store.MarkPaymentRefundedReportedTx(ctx, tx, o.ID, bizNo)
+		return err
 	}); err != nil {
 		// 调用方据此写 / 复用 refund_after_completed，未回写不得记成功。
 		return err
+	}
+	if !reported {
+		return nil
 	}
 	d.Metrics.IncPaymentSucceededAfterCompleted()
 	logger.Audit(logger.LFromContext(ctx), systemUser, ActionAutoRefundAfterCompleted, orderResource(o.OrderNo), ResultSuccess)

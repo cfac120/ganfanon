@@ -509,7 +509,7 @@ IN_PRODUCTION（驻场监造追踪进度）
 
 **质检通知：** 通过与不通过共用一条 #13 质检结果（`order.qc.recorded`），payload 携 `result=passed|failed` 与 `rework_reason`（不通过时必填）；多次返工则多次录入、各发一条，销售在消息中心按时间序看到完整质检历史。
 
-驻场监造由管理 / 高级管理在供应商选定后指派（`PUT /api/v1/orders/{id}/assignment`，`RequireRole(admin, senior_admin)`），写入 `orders.inspector_id`。
+驻场监造由管理 / 高级管理经 `PUT /api/v1/orders/{id}/assignment`（`RequireRole(admin, senior_admin)`）指派，写入 `orders.inspector_id`。指派窗口为订单 `CONFIRMED` / `SOURCING` / `SOURCING_REVIEW` / `SUPPLIER_SELECTED` / `IN_PRODUCTION` 五态，可在寻源期间预派，最迟须在驻场监造确认生产开始前完成；`PENDING`、`QC_PASSED` 及之后状态、`CANCELLED` 均不可指派。指派本身不构成订单状态迁移。
 
 ### 3.5 出货流程（产地装箱，工厂直发）
 
@@ -627,7 +627,7 @@ order-svc 消费 payment.succeeded → COMPLETED ✅ → 发布 #19 订单完成
                     │SUPPLIER  │  已选定供应商（sourcing-svc 生命周期结束）
                     │_SELECTED │
                     └────┬─────┘
-                         │ 条件：指派驻场监造 + 驻场监造确认生产开始（发布 #11）
+                         │ 条件：已指派驻场监造且本人确认生产开始（发布 #11）
                          │ [内部]
                          ▼
                     ┌─────────────┐
@@ -681,7 +681,7 @@ SHIPPED 之前的任一环节可进入 ──►  CANCELLED（已取消）
 | CONFIRMED → SOURCING | 内部 | 同事务写 outbox 发布 `order.confirmed` |
 | SOURCING → SOURCING_REVIEW | 异步 | 消费 `sourcing.review.started` |
 | SOURCING_REVIEW → SUPPLIER_SELECTED | 异步 | 消费 `sourcing.supplier.selected` |
-| SUPPLIER_SELECTED → IN_PRODUCTION | 内部 | 驻场监造指派 + 生产开始确认（发布 #11） |
+| SUPPLIER_SELECTED → IN_PRODUCTION | 内部 | 已指派的驻场监造本人确认生产开始（发布 #11）；指派可早在 CONFIRMED 完成，不是本转换的一部分 |
 | IN_PRODUCTION → QC_PASSED | 内部 | 质检录入通过 |
 | QC_PASSED → SHIPPED | 内部 + 直传 | 出运登记落库 + 提单 PDF `object_key` 落库成功 |
 | SHIPPED → COMPLETED | 异步 | 消费 `payment.succeeded`（尾款）；受理动作为同步 `CreatePayment(BALANCE)` |
@@ -970,7 +970,7 @@ notify-svc 建立 WebSocket 连接（JWT 已认证）
 |------|------|----------|
 | `sales_id` | 绑定销售 | **确认订单（创建 `PENDING`）时**写入，数据源为 user-svc 的客户绑定关系（创建请求只读校验阶段经 gRPC `GetUser` 获取，§3.2） |
 | `supplier_id` | 选定供应商 | 消费 `sourcing.supplier.selected` 正常推进至 SUPPLIER_SELECTED 时写入；订单已 CANCELLED 时仅补写选定历史、不改变取消状态 |
-| `inspector_id` | 驻场监造 | 供应商选定之后指派，可为空 |
+| `inspector_id` | 驻场监造 | `CONFIRMED` / `SOURCING` / `SOURCING_REVIEW` / `SUPPLIER_SELECTED` / `IN_PRODUCTION` 五态可由管理 / 高级管理指派，可为空；生产开始前必须已指派 |
 
 `supplier_id` / `inspector_id` 为订单的"当前负责人"引用（人员更换时可更新）；`sales_id` 是下单时的销售路由快照，**不随客户换绑（U17）回写**，与 `customer_name` / `sales_name` 的一次性快照同口径。`inspector_id` 未指派则不推送该类通知；`supplier_id` 同时是供应商 Portal 过滤订单数据的依据。
 

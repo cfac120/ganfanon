@@ -13,11 +13,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cfac120/ganfanon/pkg/jwtx"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -179,10 +180,11 @@ func init() {
 	testPubPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
-// popSigFor 按邮箱计算 PoP 签名（sign(SHA-256(email ‖ pem ‖ nonce))）。
+// popSigFor 按邮箱计算 PoP 签名（U2 双重哈希：SHA256(SHA256(email ‖ pem ‖ nonce))）。
 func popSigFor(email string) []byte {
-	digest := sha256.Sum256([]byte(email + testPubPEM + testNonce))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, testRSAKey, crypto.SHA256, digest[:])
+	inner := sha256.Sum256([]byte(email + testPubPEM + testNonce))
+	outer := sha256.Sum256(inner[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, testRSAKey, crypto.SHA256, outer[:])
 	if err != nil {
 		panic(err)
 	}
@@ -522,6 +524,31 @@ func TestRegister_OTPInfraError(t *testing.T) {
 	assert.Nil(t, resp)
 	assert.Zero(t, ca.issueCalls)
 	assert.Nil(t, ms.created)
+}
+
+// TestRegister_OTPServiceUnavailable OTP 核验遇 Redis 故障 → fail-closed 503 透传
+// （U2「Redis 故障分支」）：审计记 failed 而非 rejected，不调 CA、不写 users。
+func TestRegister_OTPServiceUnavailable(t *testing.T) {
+	recorded := newObserverLogger(t)
+	ca := &fakeCA{certID: "CERT-1"}
+	ms := &registerStore{}
+	otp := &fakeOTP{err: apperr.ErrServiceUnavailable.WithMessage("otp service is unavailable")}
+	svc := service.NewRegisterService(ms, ca, otp, &fakeAssigner{}, newChallenge(), nil, fakeWithTx())
+
+	resp, err := svc.Register(t.Context(), validRegisterReq())
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "otp service is unavailable")
+	assert.Nil(t, resp)
+	assert.Zero(t, ca.issueCalls, "Redis 故障不得调 CA")
+	assert.Nil(t, ms.created)
+
+	audits := recorded.FilterMessage("audit_failure").All()
+	require.NotEmpty(t, audits)
+	for _, e := range audits {
+		assert.NotEqual(t, "rejected", e.ContextMap()["result"], "基础设施失败不得记成客户端拒绝")
+	}
+	last := audits[len(audits)-1].ContextMap()
+	assert.Equal(t, "register", last["action"])
+	assert.Equal(t, "failed", last["result"])
 }
 
 // TestRegister_ResolveTargetFails_Compensates 供应商注册 target_user_ids 解析失败

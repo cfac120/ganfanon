@@ -808,6 +808,11 @@ func (s *Service) loadPresignRow(ctx context.Context, in SubmitMediaReq) (*model
 		resp, err := replayJudgedMedia(row, s.s3)
 		return row, resp, err
 	}
+	// 已被 24h 未回流清理认领 → 拒绝回流（§9.2 该行：409 + 固定文案，不写 judged_at、不 DECR）。
+	// 判定 CAS 亦带 cleanup_claimed_at IS NULL 守卫，此处提前拦截可省掉无谓的 HeadObject 与派生图生成。
+	if row.CleanupClaimedAt != nil {
+		return nil, nil, apperr.ErrFailedPrecondition.WithMessage("media upload expired")
+	}
 	return row, nil, nil
 }
 
@@ -986,6 +991,71 @@ func detailRejectReason(err error) string {
 		return RejectAspectRatio
 	}
 	return RejectDecodeFailed
+}
+
+// mediaCleanupBatch 单轮清理候选上限（PR5 任务 C；与 order 侧同量级）。
+const mediaCleanupBatch = 100
+
+// CleanupExpiredMedia 24h 未回流登记行清理（PR5 定时任务 C / §9.2 该行）。
+// 逐行 CAS 认领 → DeleteObject 源对象与派生对象 → 成功后删登记行；对象删除失败保留登记行
+// 并清空本次认领待下轮重试。本服务两个 bucket 均为公开读（GC29），故失败仅 WARN + 聚合错误返回，
+// **不阻断任务 A / B 与业务请求**（同 PR2 的 SPU 删除口径：公开桶孤儿对象无泄露风险）。
+// 已判定行（judged_at 非空，含失败判定 usable=0）保留不清理，供 GC29a 重复回流幂等与审计追溯。
+// 返回本轮已清理行数与聚合错误（cron 记 WARN 后继续）。
+func (s *Service) CleanupExpiredMedia(ctx context.Context) (int, error) {
+	candidates, err := s.store.ListMediaCleanupCandidates(ctx, mediaCleanupBatch)
+	if err != nil {
+		return 0, fmt.Errorf("product: list media cleanup candidates: %w", err)
+	}
+	var errs []error
+	cleaned := 0
+	for _, m := range candidates {
+		var claimed bool
+		if err := s.tx(ctx, func(tx *sql.Tx) error {
+			var err error
+			claimed, err = s.store.ClaimMediaCleanupTx(ctx, tx, m.ObjectKey)
+			return err
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("product: claim media cleanup %s: %w", m.ObjectKey, err))
+			logger.LFromContext(ctx).Warn("media: claim cleanup failed",
+				zap.String("object_key", m.ObjectKey), zap.Error(err))
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		// 源对象 + 派生对象（未回流时派生键通常为 NULL，防御性处理；对象不存在按成功，幂等）。
+		deleteFailed := false
+		for _, key := range mediaObjectKeys(m) {
+			if err := s.s3.DeleteObject(ctx, m.Bucket, key); err != nil && !IsObjectNotFound(err) {
+				deleteFailed = true
+				errs = append(errs, fmt.Errorf("product: delete expired media object %s: %w", key, err))
+				logger.LFromContext(ctx).Warn("media: delete expired object failed",
+					zap.String("object_key", key), zap.Error(err))
+			}
+		}
+		if deleteFailed {
+			// 对象删除失败：保留登记行、清空本次认领待下轮重试。
+			if err := s.tx(ctx, func(tx *sql.Tx) error {
+				return s.store.ClearMediaCleanupClaimTx(ctx, tx, m.ObjectKey)
+			}); err != nil {
+				errs = append(errs, fmt.Errorf("product: clear media cleanup claim %s: %w", m.ObjectKey, err))
+				logger.LFromContext(ctx).Warn("media: clear cleanup claim failed",
+					zap.String("object_key", m.ObjectKey), zap.Error(err))
+			}
+			continue
+		}
+		if err := s.tx(ctx, func(tx *sql.Tx) error {
+			return s.store.DeleteMediaTx(ctx, tx, m.ObjectKey)
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("product: delete media row %s: %w", m.ObjectKey, err))
+			logger.LFromContext(ctx).Warn("media: delete media row failed",
+				zap.String("object_key", m.ObjectKey), zap.Error(err))
+			continue
+		}
+		cleaned++
+	}
+	return cleaned, errors.Join(errs...)
 }
 
 // cleanupDerivedAfterJudgeFailure 清理未成功登记的派生对象；提交结果不确定时先复读，

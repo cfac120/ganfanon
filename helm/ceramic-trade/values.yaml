@@ -285,7 +285,7 @@ services:
 # 放行矩阵来源：requirements.md §2.1（同步 gRPC 依赖）+ §五 GW2（gateway REST 路由）+
 # §六（WebSocket 经 Ingress 直连 notify-svc，不经过 gateway）。
 # 凡被策略选中的 Pod 默认拒绝未列出的入站流量（NetworkPolicy 语义），
-# 因此 user-svc :8081 仅 gateway/notify-svc 可达——header 信任模型的身份防伪生产边界（GW1/FW9）。
+# 因此 user-svc :8081 仅 gateway/notify-svc/order-svc/product-svc 可达——NetworkPolicy 仅承担网络层隔离，业务身份由 M4 自行验签（DP1a/GW1）。
 # 注意：k3s 默认 Flannel CNI 不强制执行 NetworkPolicy（Calico/Cilium 等支持），
 # 强制执行 CNI 下 kubelet 探针流量亦受策略约束，需另行放行 kubelet 网段（见模板注释）。
 networkPolicy:
@@ -326,7 +326,7 @@ migration:
   # 序号不要求连续（缺号封存不复用，golang-migrate 按文件名排序应用）。
   expectedVersions:
     user-svc: 3      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox（未上线合并，历史序号 5-8 已回并 create）
-    product-svc: 3   # 000001_create_product_tables / 000002_create_coupon_tables / 000003_create_consumer_tables
+    product-svc: 3   # 000001_create_product_tables（含 media 的 cleanup_claimed_at 与清理扫描索引）/ 000002_create_coupon_tables / 000003_create_consumer_tables
     order-svc: 3     # 000001_create_order_tables / 000002_create_outbox / 000003_create_consumer_tables
     sourcing-svc: 3   # 000001_create_sourcing_tables / 000002_create_outbox / 000003_create_consumer_tables
     payment-svc: 1   # 000001_create_payment_tables

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/cfac120/ganfanon/services/payment-svc/internal/model"
 
@@ -20,9 +21,10 @@ import (
 //  4. PAY5 ② CONFIRM 短路矩阵：SUCCESS → 幂等返回原结果（含已过期的既有 SUCCESS，
 //     PAY6 限定）；CLOSED / REFUNDED → FailedPrecondition；INIT / FAILED 才检查
 //     过期与最新 seq（重开后旧单失去扣款资格）；
-//  5. 决策器 90/10：异常 → Internal；成功 → 条件更新 SUCCESS + trade_no，affected=1 才
-//     发布 succeeded + 写 SUCCESS 缓存；失败 → FAILED（非终态可重试，不写缓存）。
-//     affected=0 一律回读：SUCCESS 走幂等返回，其余 FailedPrecondition（不得覆盖关单）。
+//  5. 决策器 90/10：异常 → Internal；成功 → 在当前单与最新 seq 行的同一事务内复核并
+//     条件更新 SUCCESS + trade_no，affected=1 才发布 succeeded + 写 SUCCESS 缓存；失败 →
+//     FAILED（非终态可重试，不写缓存）。两处条件更新落败均回读：SUCCESS 走幂等返回，
+//     其余 FailedPrecondition（不得覆盖关单或重开结果）。
 func (s *Service) Confirm(ctx context.Context, paymentNo, payToken string) (resp *paymentv1.ConfirmPayResponse, err error) {
 	rec, ferr := s.store.FindByPaymentNo(ctx, paymentNo)
 	if ferr != nil {
@@ -100,14 +102,14 @@ func (s *Service) Confirm(ctx context.Context, paymentNo, payToken string) (resp
 	}
 
 	// 模拟扣款失败 → FAILED（非终态，可对同一 payment_no 重试，PAY16）。
-	return s.confirmFailed(ctx, paymentNo)
+	return s.confirmFailed(ctx, rec)
 }
 
 // confirmSuccess 是决策成功的首次 SUCCESS 分支（PAY6 / PAY13 / PAY5 ④）：
-// 条件更新落 SUCCESS 后发事件、写终态缓存；completed 由调用方的占位 defer 消费。
+// 当前单行与最新 seq 行按固定顺序加锁，锁内复核后条件更新；随后发事件、写终态缓存。
 func (s *Service) confirmSuccess(ctx context.Context, paymentNo string, rec *model.Transaction, completed *bool) (*paymentv1.ConfirmPayResponse, error) {
 	tradeNo := newTradeNo()
-	done, merr := s.store.MarkPaymentSuccess(ctx, paymentNo, tradeNo)
+	done, merr := s.markPaymentLinearized(ctx, rec, tradeNo, true)
 	if merr != nil {
 		return nil, errToStatus(ctx, merr)
 	}
@@ -133,23 +135,56 @@ func (s *Service) confirmSuccess(ctx context.Context, paymentNo string, rec *mod
 }
 
 // confirmFailed 是模拟扣款失败的 FAILED 分支（PAY16）：非终态，可对同一 payment_no 重试。
-func (s *Service) confirmFailed(ctx context.Context, paymentNo string) (*paymentv1.ConfirmPayResponse, error) {
-	done, merr := s.store.MarkPaymentFailed(ctx, paymentNo)
+func (s *Service) confirmFailed(ctx context.Context, rec *model.Transaction) (*paymentv1.ConfirmPayResponse, error) {
+	done, merr := s.markPaymentLinearized(ctx, rec, "", false)
 	if merr != nil {
 		return nil, errToStatus(ctx, merr)
 	}
 	if !done {
-		return s.confirmReread(ctx, paymentNo)
+		return s.confirmReread(ctx, rec.PaymentNo)
 	}
-	re, ferr := s.store.FindByPaymentNo(ctx, paymentNo)
+	re, ferr := s.store.FindByPaymentNo(ctx, rec.PaymentNo)
 	if ferr != nil {
 		return nil, errToStatus(ctx, ferr)
 	}
 	if re == nil {
 		return nil, status.Error(codes.Internal, "payment: transaction missing after failure")
 	}
-	s.audit(ctx, "confirm_payment", "payment:"+paymentNo, "failed")
+	s.audit(ctx, "confirm_payment", "payment:"+rec.PaymentNo, "failed")
 	return s.confirmResponse(re), nil
+}
+
+// markPaymentLinearized 将最新 seq 复核与状态迁移放在同一事务：先锁当前支付单，
+// 再锁同 (order_id,payment_type) 的最新行。重开先提交时，锁内复核失败且不更新旧单。
+func (s *Service) markPaymentLinearized(ctx context.Context, rec *model.Transaction, tradeNo string, success bool) (bool, error) {
+	var done bool
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		current, err := s.store.FindByPaymentNoForUpdate(ctx, tx, rec.PaymentNo)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return status.Error(codes.NotFound, "payment: payment not found")
+		}
+		if current.Status != model.StatusInit && current.Status != model.StatusFailed {
+			return nil
+		}
+		latest, err := s.store.FindLatestForUpdate(ctx, tx, current.OrderID, current.PaymentType)
+		if err != nil {
+			return err
+		}
+		if latest == nil || latest.Seq != current.Seq {
+			return nil
+		}
+		var updateErr error
+		if success {
+			done, updateErr = s.store.MarkPaymentSuccessTx(ctx, tx, current.PaymentNo, tradeNo)
+		} else {
+			done, updateErr = s.store.MarkPaymentFailedTx(ctx, tx, current.PaymentNo)
+		}
+		return updateErr
+	})
+	return done, err
 }
 
 // confirmReread 是 CAS affected=0 的回读分支：SUCCESS 走幂等返回，

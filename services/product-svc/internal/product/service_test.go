@@ -47,6 +47,16 @@ type fakeProductStore struct {
 	detailOld   *model.Media
 	lockErr     error
 	mediaErr    error
+
+	// 24h 未回流清理（PR5 任务 C / §9.2 该行）。
+	cleanupCandidates []model.Media
+	cleanupListErr    error
+	claimOK           bool
+	claimErr          error
+	claimCalls        []string
+	clearedClaims     []string
+	clearErr          error
+	deletedRows       []string
 }
 
 func (f *fakeProductStore) GetProduct(ctx context.Context, id string) (*model.Product, error) {
@@ -193,6 +203,10 @@ func (f *fakeProductStore) GetDetailMediaForUpdateTx(ctx context.Context, tx *sq
 	return f.detailOld, nil
 }
 func (f *fakeProductStore) DeleteMediaTx(ctx context.Context, tx *sql.Tx, objectKey string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	f.deletedRows = append(f.deletedRows, objectKey)
 	if f.mediaByKey != nil && f.mediaByKey.ObjectKey == objectKey {
 		f.mediaByKey = nil
 	}
@@ -227,6 +241,7 @@ type fakeObjects struct {
 	ctype      string // HeadObject 返回的 Content-Type（空 = image/jpeg）
 	deleted    []string
 	puts       []string
+	deleteErrs map[string]error // key → DeleteObject 注入错误（PR5 清理失败分支）
 }
 
 // s3NotFoundErr 模拟真实 MediaClient 对「对象不存在」的返回（HeadObject → *types.NotFound、
@@ -268,6 +283,9 @@ func (f *fakeObjects) PutObject(ctx context.Context, bucket, key, contentType st
 }
 func (f *fakeObjects) DeleteObject(ctx context.Context, bucket, key string) error {
 	f.deleted = append(f.deleted, key)
+	if err, ok := f.deleteErrs[key]; ok {
+		return err
+	}
 	return nil
 }
 func (f *fakeObjects) PresignPut(ctx context.Context, bucket, key, contentType string, ttl time.Duration) (string, error) {

@@ -3,7 +3,7 @@
 --      + GC41（MySQL 每服务独立账号、仅授权自身库；
 --      root 仅用于初始化与迁移）。账号名 = 服务名下划线形式（user_svc / product_svc / ...）。
 -- 密码：dev 统一值 ceramic-dev（与各服务 .env.example 的 MYSQL_PASSWORD 一致）；
---      生产改由 K8s per-service Secret 注入独立密码（GC43；per-service Secret 待落地）。
+--      生产由 K8s 每服务专属 Secret 注入（GC43；见 helm templates/secrets.yaml 的 $svcKeys）。
 -- 执行时机：MySQL 官方镜像 entrypoint 仅在"空数据卷首次启动"时执行；改本文件对既有卷无效，
 --          需 docker compose down -v 重建（INF6）。
 

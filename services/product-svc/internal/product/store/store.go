@@ -60,8 +60,11 @@ type Store interface {
 	ListUsableMediaByProduct(ctx context.Context, productID string) ([]model.Media, error)                           // usable=1 ORDER BY judged_at ASC
 	ListUsableMediaByProducts(ctx context.Context, productIDs []string) (map[string][]model.Media, error)            // 列表批量取图
 	ListPromotionCards(ctx context.Context, limit int) ([]model.Media, error)                                        // usable=1 AND bucket='promotion-media' AND kind='gallery' ORDER BY judged_at DESC
-	UpdateMediaJudgedTx(ctx context.Context, tx *sql.Tx, m model.Media, now time.Time) (bool, error)                 // CAS judged_at IS NULL → affected>0 = 首次判定；成功路径置 usable=1 + 派生键（PR1 / GC29a）
+	UpdateMediaJudgedTx(ctx context.Context, tx *sql.Tx, m model.Media, now time.Time) (bool, error)                 // CAS judged_at IS NULL AND cleanup_claimed_at IS NULL → affected>0 = 首次判定；成功路径置 usable=1 + 派生键（PR1 / GC29a）
 	UpdateMediaRejectedTx(ctx context.Context, tx *sql.Tx, objectKey string, now time.Time) (bool, error)            // CAS 同款；失败路径置 usable=0 失败判定行（GC29a / GC39：不得进入展示）
+	ListMediaCleanupCandidates(ctx context.Context, limit int) ([]model.Media, error)                               // 24h 未回流清理候选（PR5 任务 C / §9.2）；与 ClaimMediaCleanupTx 同谓词
+	ClaimMediaCleanupTx(ctx context.Context, tx *sql.Tx, objectKey string) (bool, error)                            // 清理 CAS 认领（usable=0 + 未判定 + 超 24h + 认领超 5min 可重认）；认领后禁止回流
+	ClearMediaCleanupClaimTx(ctx context.Context, tx *sql.Tx, objectKey string) error                               // 对象删除失败时清空本次认领待下轮重试
 	// 统计（PR9）
 	GetProductStats(ctx context.Context, start, end *time.Time, topN int) (ProductStats, error)
 }

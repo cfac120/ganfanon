@@ -296,11 +296,16 @@ func refundCancelledSuccess(ctx context.Context, d Deps, o *model.Order, r model
 	if _, err := d.Payments.Refund(ctx, &paymentv1.RefundRequest{RefundNo: refundNo, BizNo: r.BizNo}); err != nil {
 		return err
 	}
-	refunded := model.PaymentRef{OrderID: o.ID, BizNo: r.BizNo, PaymentNo: r.PaymentNo, Status: model.PaymentRefunded}
+	var reported bool
 	if err := d.Tx(ctx, func(tx *sql.Tx) error {
-		return d.Store.UpdatePaymentByBizNoTx(ctx, tx, refunded)
+		var err error
+		reported, err = d.Store.MarkPaymentRefundedReportedTx(ctx, tx, o.ID, r.BizNo)
+		return err
 	}); err != nil {
 		return err
+	}
+	if !reported {
+		return nil
 	}
 	d.Metrics.IncPaymentSucceededAfterCancel()
 	logger.Audit(logger.LFromContext(ctx), systemUser, ActionAutoRefundAfterCancel, orderResource(o.OrderNo), ResultSuccess)

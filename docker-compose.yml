@@ -1,5 +1,5 @@
 # docker-compose.yml — 本地全栈联调（8 微服务 + 基础设施）
-# 用法：make setup && make dev-up && make migrate-up && make mongo-init && docker compose up -d --build --wait
+# 用法：make setup && make dev-up && make migrate-up && make mongo-init && make compose-up-wait FILE=docker-compose.yml ARGS="--build" TIMEOUT=300
 # 说明：8 个服务代码均已落地；基础设施也可单独经 docker-compose.infra.yml 启动。
 # 根 .env 用于 Compose 变量插值与宿主机迁移，不再经 env_file 全量注入业务容器；
 # 业务容器仅经 services/<svc>/.env 与下方 environment 白名单取得各自消费的共享键（GC43 / INF10）。
@@ -130,6 +130,9 @@ services:
       REDIS_ADDR: redis:6379
       KAFKA_BROKERS: kafka:9092
       CA_SVC_GRPC_ADDR: ca-svc:8086   # GC43 附表规范名（禁 CA_ADDRESS 别名）
+      # U2 OTP 邮件由 user-svc 自身 SMTP 直发：SMTP_HOST 容器名覆盖（DP8）——.env 的 localhost:1025
+      # 在容器内指向自身，够不到独立容器 mailpit（与 notify-svc 同款；GC43 SMTP 默认值落点，INF1）
+      SMTP_HOST: mailpit
     volumes:
       - ./logs:/app/logs
       - mailpit_ca_data:/etc/ssl/certs:ro   # 系统根证书 + mailpit-cert-init 生成的本地 CA，供 STARTTLS 校验

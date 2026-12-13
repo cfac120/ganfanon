@@ -296,6 +296,19 @@ func TestReopen(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 2, cred.Seq)
 	})
+	t.Run("本地 FAILED 且权威 FAILED → seq+1", func(t *testing.T) {
+		id := app.createTestOrder(t)
+		_, err := app.db.ExecContext(ctx, `UPDATE order_payments SET status = 'FAILED' WHERE order_id = ?`, id)
+		require.NoError(t, err)
+		app.paymentF.queryFn = func(_ context.Context, _ *paymentv1.QueryPaymentRequest) (*paymentv1.QueryPaymentResponse, error) {
+			return &paymentv1.QueryPaymentResponse{Status: paymentv1.TransactionStatus_TRANSACTION_STATUS_FAILED}, nil
+		}
+		cred, err := app.pay.ReopenPayment(ctx, id, model.PaymentDeposit, cust)
+		require.NoError(t, err)
+		assert.Equal(t, 2, cred.Seq)
+		assert.Equal(t, id+"-DEPOSIT-2", cred.BizNo)
+		assert.Equal(t, int64(2), countRows(t, app.db, `SELECT COUNT(*) FROM order_payments WHERE order_id = ?`, id))
+	})
 	t.Run("第六张确定性拒绝 → payment_count=5", func(t *testing.T) {
 		id := "reopen-exhaust"
 		seedShipped(t, app, id)
@@ -311,7 +324,13 @@ func TestReopen(t *testing.T) {
 		}
 		_, err := app.pay.ReopenPayment(ctx, id, model.PaymentBalance, cust)
 		require.ErrorIs(t, err, apperr.ErrFailedPrecondition)
+		assert.Equal(t, int64(5), countRows(t, app.db, `SELECT COUNT(*) FROM order_payments WHERE order_id = ?`, id))
 		assert.Equal(t, int64(5), countRows(t, app.db, `SELECT COUNT(*) FROM order_payments WHERE order_id = ? AND payment_no IS NOT NULL`, id))
+		// 后续重开仍按同一确定性上限拒绝，不得命中上一次遗留的空号幻影行。
+		_, err = app.pay.ReopenPayment(ctx, id, model.PaymentBalance, cust)
+		require.ErrorIs(t, err, apperr.ErrFailedPrecondition)
+		assert.Equal(t, int64(5), countRows(t, app.db, `SELECT COUNT(*) FROM order_payments WHERE order_id = ?`, id))
+		assert.Equal(t, int64(0), countRows(t, app.db, `SELECT COUNT(*) FROM order_payments WHERE order_id = ? AND payment_no IS NULL`, id))
 	})
 }
 

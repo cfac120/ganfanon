@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// --- fake store.Store（内存实现，全部 17 方法，CAS 按真实语义）---
+// --- fake store.Store（内存实现，CAS 按真实语义）---
 
 type fakeStore struct {
 	txs              map[string]*model.Transaction // by biz_no
@@ -88,6 +88,10 @@ func (f *fakeStore) FindByBizNoForUpdate(_ context.Context, _ *sql.Tx, bizNo str
 	return f.FindByBizNo(context.Background(), bizNo)
 }
 
+func (f *fakeStore) FindByPaymentNoForUpdate(ctx context.Context, _ *sql.Tx, paymentNo string) (*model.Transaction, error) {
+	return f.FindByPaymentNo(ctx, paymentNo)
+}
+
 func (f *fakeStore) FindLatestForUpdate(_ context.Context, _ *sql.Tx, orderID, paymentType string) (*model.Transaction, error) {
 	if f.txErr != nil {
 		return nil, f.txErr
@@ -128,7 +132,7 @@ func (f *fakeStore) InsertTransaction(_ context.Context, _ *sql.Tx, record *mode
 	return nil
 }
 
-func (f *fakeStore) MarkPaymentSuccess(_ context.Context, paymentNo, tradeNo string) (bool, error) {
+func (f *fakeStore) MarkPaymentSuccessTx(_ context.Context, _ *sql.Tx, paymentNo, tradeNo string) (bool, error) {
 	if f.casFail {
 		return false, nil
 	}
@@ -141,7 +145,7 @@ func (f *fakeStore) MarkPaymentSuccess(_ context.Context, paymentNo, tradeNo str
 	return true, nil
 }
 
-func (f *fakeStore) MarkPaymentFailed(_ context.Context, paymentNo string) (bool, error) {
+func (f *fakeStore) MarkPaymentFailedTx(_ context.Context, _ *sql.Tx, paymentNo string) (bool, error) {
 	if f.casFail {
 		return false, nil
 	}

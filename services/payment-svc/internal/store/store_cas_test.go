@@ -24,30 +24,33 @@ func TestStore_CASAffectedRows(t *testing.T) {
 		call    func(ctx context.Context, s Store, tx *sql.Tx) (bool, error)
 	}{
 		{
-			name:  "MarkPaymentSuccess 首次命中 INIT/FAILED → true（同语句写 trade_no）",
-			sqlRe: regexp.QuoteMeta("UPDATE transactions SET status = 'SUCCESS', trade_no = ? WHERE payment_no = ? AND status IN ('INIT','FAILED')"),
-			rows:  1,
-			want:  true,
-			call: func(ctx context.Context, s Store, _ *sql.Tx) (bool, error) {
-				return s.MarkPaymentSuccess(ctx, "PAY2026110400000000001", "TRD-uuid")
+			name:    "MarkPaymentSuccess 首次命中 INIT/FAILED → true（同语句写 trade_no）",
+			sqlRe:   regexp.QuoteMeta("UPDATE transactions SET status = 'SUCCESS', trade_no = ? WHERE payment_no = ? AND status IN ('INIT','FAILED')"),
+			rows:    1,
+			want:    true,
+			needsTx: true,
+			call: func(ctx context.Context, s Store, tx *sql.Tx) (bool, error) {
+				return s.MarkPaymentSuccessTx(ctx, tx, "PAY2026110400000000001", "TRD-uuid")
 			},
 		},
 		{
-			name:  "MarkPaymentSuccess 与关单竞争落败（rows=0）→ false",
-			sqlRe: regexp.QuoteMeta("UPDATE transactions SET status = 'SUCCESS', trade_no = ? WHERE payment_no = ? AND status IN ('INIT','FAILED')"),
-			rows:  0,
-			want:  false,
-			call: func(ctx context.Context, s Store, _ *sql.Tx) (bool, error) {
-				return s.MarkPaymentSuccess(ctx, "PAY2026110400000000001", "TRD-uuid")
+			name:    "MarkPaymentSuccess 与关单竞争落败（rows=0）→ false",
+			sqlRe:   regexp.QuoteMeta("UPDATE transactions SET status = 'SUCCESS', trade_no = ? WHERE payment_no = ? AND status IN ('INIT','FAILED')"),
+			rows:    0,
+			want:    false,
+			needsTx: true,
+			call: func(ctx context.Context, s Store, tx *sql.Tx) (bool, error) {
+				return s.MarkPaymentSuccessTx(ctx, tx, "PAY2026110400000000001", "TRD-uuid")
 			},
 		},
 		{
-			name:  "MarkPaymentFailed 命中 INIT/FAILED → true",
-			sqlRe: regexp.QuoteMeta("UPDATE transactions SET status = 'FAILED' WHERE payment_no = ? AND status IN ('INIT','FAILED')"),
-			rows:  1,
-			want:  true,
-			call: func(ctx context.Context, s Store, _ *sql.Tx) (bool, error) {
-				return s.MarkPaymentFailed(ctx, "PAY2026110400000000001")
+			name:    "MarkPaymentFailed 命中 INIT/FAILED → true",
+			sqlRe:   regexp.QuoteMeta("UPDATE transactions SET status = 'FAILED' WHERE payment_no = ? AND status IN ('INIT','FAILED')"),
+			rows:    1,
+			want:    true,
+			needsTx: true,
+			call: func(ctx context.Context, s Store, tx *sql.Tx) (bool, error) {
+				return s.MarkPaymentFailedTx(ctx, tx, "PAY2026110400000000001")
 			},
 		},
 		{
@@ -55,7 +58,7 @@ func TestStore_CASAffectedRows(t *testing.T) {
 			sqlRe: regexp.QuoteMeta("UPDATE transactions SET status = 'CLOSED' WHERE payment_no = ? AND status = 'INIT'"),
 			rows:  1,
 			want:  true,
-			call: func(ctx context.Context, s Store, _ *sql.Tx) (bool, error) {
+			call: func(ctx context.Context, s Store, tx *sql.Tx) (bool, error) {
 				return s.ClosePayment(ctx, "PAY2026110400000000001")
 			},
 		},
@@ -64,7 +67,7 @@ func TestStore_CASAffectedRows(t *testing.T) {
 			sqlRe: regexp.QuoteMeta("UPDATE transactions SET status = 'CLOSED' WHERE payment_no = ? AND status = 'INIT'"),
 			rows:  0,
 			want:  false,
-			call: func(ctx context.Context, s Store, _ *sql.Tx) (bool, error) {
+			call: func(ctx context.Context, s Store, tx *sql.Tx) (bool, error) {
 				return s.ClosePayment(ctx, "PAY2026110400000000001")
 			},
 		},

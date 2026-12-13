@@ -195,6 +195,26 @@ func TestConsume_PaymentAndDeadLetter(t *testing.T) {
 		return st == "SOURCING"
 	})
 
+	// 同一 event_id 重投：processed_events 去重，订单与通知副作用仍各恰一次。
+	produce(t, addr, topic, id, "payment.succeeded", mustJSON(t, map[string]any{
+		"event_id": "ev-pay-" + id, "order_id": id, "biz_no": id + "-DEPOSIT-1", "payment_no": "PAY-X",
+		"payment_type": "DEPOSIT", "amount": "30.00", "currency_code": "USD",
+	}))
+	idBarrier := app.createTestOrder(t)
+	_, err = app.orders.SubmitSignature(ctx, idBarrier, "u1", signInput())
+	require.NoError(t, err)
+	barrierEventID := "ev-pay-barrier-" + id
+	produce(t, addr, topic, idBarrier, "payment.succeeded", mustJSON(t, map[string]any{
+		"event_id": barrierEventID, "order_id": idBarrier, "biz_no": idBarrier + "-DEPOSIT-1", "payment_no": "PAY-BARRIER",
+		"payment_type": "DEPOSIT", "amount": "30.00", "currency_code": "USD",
+	}))
+	waitUntil(t, 30*time.Second, func() bool {
+		return countRows(t, app.db, `SELECT COUNT(*) FROM processed_events WHERE event_id = ?`, barrierEventID) == 1
+	})
+	assert.Equal(t, int64(1), countRows(t, app.db, `SELECT COUNT(*) FROM processed_events WHERE event_id = ?`, "ev-pay-"+id))
+	assert.Equal(t, int64(1), countRows(t, app.db, `SELECT COUNT(*) FROM outbox WHERE aggregate_id = ? AND event_type = 'OrderDepositPaid'`, id))
+	assert.Equal(t, int64(1), countRows(t, app.db, `SELECT COUNT(*) FROM outbox WHERE aggregate_id = ? AND event_type = 'OrderConfirmed'`, id))
+
 	// 业务非法（order_id 不存在）→ 五次重试耗尽落 consumer_dead_letter。
 	produce(t, addr, topic, "ghost", "payment.succeeded", mustJSON(t, map[string]any{
 		"event_id": "ev-bad-" + id, "order_id": "ghost-order", "biz_no": "ghost-DEPOSIT-1", "payment_no": "PAY-G",

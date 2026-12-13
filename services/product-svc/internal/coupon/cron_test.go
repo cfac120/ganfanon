@@ -170,7 +170,7 @@ func newCron(t *testing.T, rdb cronRedis, fs *fakeCronStore, pub *fakeCronPublis
 		Now: time.Now, // bubble 内 time.Now 即假时钟
 		Loc: loc,
 	})
-	return NewCron(rdb, svc, loc)
+	return NewCron(rdb, svc, nil, loc)
 }
 
 func expiringFixture() model.CouponInstance {
@@ -234,7 +234,7 @@ func TestCron_LeaderTakeover(t *testing.T) {
 		pub := &fakeCronPublisher{}
 		svc := newCronSvc(t, fs, pub)
 		svc.user = &fakeUser{ids: []string{"c-1"}}
-		c := NewCron(rdb, svc, mustLoc(t))
+		c := NewCron(rdb, svc, nil, mustLoc(t))
 
 		stop := c.Start(context.Background())
 		time.Sleep(70 * time.Second) // 越过一个任务 tick：仍未抢到锁 → 不发放
@@ -360,7 +360,7 @@ func TestCron_YearlyScheduledIssue(t *testing.T) {
 		pub := &fakeCronPublisher{}
 		svc := newCronSvc(t, fs, pub)
 		svc.user = &fakeUser{ids: []string{"c-1"}}
-		c := NewCron(rdb, svc, mustLoc(t))
+		c := NewCron(rdb, svc, nil, mustLoc(t))
 
 		stop := c.Start(context.Background())
 		time.Sleep(2 * time.Minute)
@@ -404,7 +404,7 @@ func TestCron_AuditUserDash(t *testing.T) {
 		svc := newCronSvc(t, fs, &fakeCronPublisher{})
 		obs := testutil.ObserverLogger(t) // 覆盖 BubbleSafeLogger（bubble 无文件 logger 依赖，观察器安全）
 		svc.user = &fakeUser{ids: []string{"c-1"}}
-		c := NewCron(rdb, svc, mustLoc(t))
+		c := NewCron(rdb, svc, nil, mustLoc(t))
 
 		stop := c.Start(context.Background())
 		time.Sleep(2 * time.Minute)
@@ -451,7 +451,7 @@ func TestCron_ExpiryStopsAfterLeadershipLoss(t *testing.T) {
 func TestCron_ScheduledCustomersIntersectActiveDirectory(t *testing.T) {
 	svc := newCronSvc(t, &fakeCronStore{}, &fakeCronPublisher{})
 	svc.user = &fakeUser{ids: []string{"c-1", "c-3"}}
-	c := NewCron(nil, svc, mustLoc(t))
+	c := NewCron(nil, svc, nil, mustLoc(t))
 	tpl := tmplFixture()
 	tpl.TargetScope = model.TargetScopeCustomers
 	tpl.CustomerScope = jsonPtr(`["c-1","c-2"]`)

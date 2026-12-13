@@ -93,6 +93,30 @@ func (s *mysqlStore) UpdatePaymentByBizNoTx(ctx context.Context, tx *sql.Tx, row
 	return fmt.Errorf("store: update payment by biz_no: %w for %q from %q to %q", ErrNoLegalTransition, row.BizNo, current, row.Status)
 }
 
+// MarkPaymentRefundedReportedTx 仅首次将台账转为 REFUNDED 时返回 true。
+// 支付原语幂等成功后，重复路径不得重复记自动退款指标与审计。
+func (s *mysqlStore) MarkPaymentRefundedReportedTx(ctx context.Context, tx *sql.Tx, orderID, bizNo string) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE order_payments SET status = 'REFUNDED' WHERE order_id = ? AND biz_no = ? AND status IN ('INIT','FAILED','SUCCESS','CLOSED')`,
+		orderID, bizNo)
+	if err != nil {
+		return false, fmt.Errorf("store: mark payment refunded reported: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, fmt.Errorf("store: mark payment refunded reported rows affected: %w", err)
+	} else if n == 1 {
+		return true, nil
+	}
+	var current string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM order_payments WHERE order_id = ? AND biz_no = ?`, orderID, bizNo).Scan(&current); err != nil {
+		return false, fmt.Errorf("store: mark payment refunded reported readback: %w", err)
+	}
+	if current == string(model.PaymentRefunded) {
+		return false, nil
+	}
+	return false, fmt.Errorf("store: mark payment refunded reported: %w", ErrNoLegalTransition)
+}
+
 // DeletePendingPaymentTx 预插未受理行清理（O1：reopen_rejected 删本次 seq+1 行 /
 // 确定性准入拒绝删预插行）：仅 payment_no IS NULL 的行可删，已受理行绝不误删。
 func (s *mysqlStore) DeletePendingPaymentTx(ctx context.Context, tx *sql.Tx, orderID string, kind model.PaymentType, seq int) error {

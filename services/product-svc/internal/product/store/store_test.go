@@ -38,7 +38,7 @@ func TestUpdateMediaJudgedTx_CAS(t *testing.T) {
 	th := "card.webp"
 	dt := "detail.webp"
 	m := model.Media{ObjectKey: "k-1", ThumbnailObjectKey: &th, DetailObjectKey: &dt}
-	q := regexp.QuoteMeta("UPDATE media SET usable = 1, judged_at = ?, thumbnail_object_key = ?, detail_object_key = ? WHERE object_key = ? AND judged_at IS NULL")
+	q := regexp.QuoteMeta("UPDATE media SET usable = 1, judged_at = ?, thumbnail_object_key = ?, detail_object_key = ? WHERE object_key = ? AND judged_at IS NULL AND cleanup_claimed_at IS NULL")
 
 	mock.ExpectExec(q).
 		WithArgs(now, "card.webp", "detail.webp", "k-1").
@@ -126,9 +126,9 @@ func TestListAdminProducts_AllStatuses(t *testing.T) {
 // TestListPromotionCards_Predicate 锁 PR22 宣传位谓词：usable + bucket + kind + judged_at 倒序 + limit。
 func TestListPromotionCards_Predicate(t *testing.T) {
 	s, _, mock := newTestStore(t)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE bucket = 'promotion-media' AND kind = 'gallery' AND usable = 1 ORDER BY judged_at DESC LIMIT ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE bucket = 'promotion-media' AND kind = 'gallery' AND usable = 1 ORDER BY judged_at DESC LIMIT ?")).
 		WithArgs(5).
-		WillReturnRows(sqlmock.NewRows([]string{"object_key", "bucket", "product_id", "kind", "presigned_by", "thumbnail_object_key", "detail_object_key", "usable", "judged_at", "created_at"}))
+		WillReturnRows(sqlmock.NewRows([]string{"object_key", "bucket", "product_id", "kind", "presigned_by", "thumbnail_object_key", "detail_object_key", "usable", "judged_at", "cleanup_claimed_at", "created_at"}))
 
 	got, err := s.ListPromotionCards(t.Context(), 5)
 	require.NoError(t, err)
@@ -157,11 +157,11 @@ func TestLockProductTx_ForUpdate(t *testing.T) {
 func TestGetDetailMediaForUpdateTx_ExcludesNewKey(t *testing.T) {
 	s, sqlDB, mock := newTestStore(t)
 	tx := mustBegin(t, mock, sqlDB)
-	cols := []string{"object_key", "bucket", "product_id", "kind", "presigned_by", "thumbnail_object_key", "detail_object_key", "usable", "judged_at", "created_at"}
-	q := regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE product_id = ? AND kind = 'detail' AND usable = 1 AND object_key <> ? FOR UPDATE")
+	cols := []string{"object_key", "bucket", "product_id", "kind", "presigned_by", "thumbnail_object_key", "detail_object_key", "usable", "judged_at", "cleanup_claimed_at", "created_at"}
+	q := regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE product_id = ? AND kind = 'detail' AND usable = 1 AND object_key <> ? FOR UPDATE")
 
 	mock.ExpectQuery(q).WithArgs("p-1", "k-new").
-		WillReturnRows(sqlmock.NewRows(cols).AddRow("k-old", "product-media", "p-1", "detail", nil, nil, "d.webp", true, time.Now(), time.Now()))
+		WillReturnRows(sqlmock.NewRows(cols).AddRow("k-old", "product-media", "p-1", "detail", nil, nil, "d.webp", true, time.Now(), nil, time.Now()))
 	got, err := s.GetDetailMediaForUpdateTx(t.Context(), tx, "p-1", "k-new")
 	require.NoError(t, err)
 	require.NotNil(t, got)
@@ -177,7 +177,7 @@ func TestGetDetailMediaForUpdateTx_ExcludesNewKey(t *testing.T) {
 // TestListUsableMediaByProduct_Order 锁 §9.2 唯一登记规则：usable=1 按 judged_at 升序（首张即列表卡图）。
 func TestListUsableMediaByProduct_Order(t *testing.T) {
 	s, _, mock := newTestStore(t)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE product_id = ? AND usable = 1 ORDER BY judged_at ASC")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE product_id = ? AND usable = 1 ORDER BY judged_at ASC")).
 		WithArgs("p-1").
 		WillReturnRows(sqlmock.NewRows([]string{"object_key"}))
 

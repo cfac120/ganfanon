@@ -23,7 +23,7 @@ func closedTargets(addr string) map[string]string {
 	}
 }
 
-// TestProxy_UpstreamFailures 必测⑥：连不上 50200、上游超时 50400。
+// TestProxy_UpstreamFailures 必测⑥：连不上 50200、上游超时 50400，以及 GW2④ 的写头后截断。
 func TestProxy_UpstreamFailures(t *testing.T) {
 	t.Run("连接失败 50200", func(t *testing.T) {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -53,6 +53,40 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 		w := g.do(t, withBearer(request(http.MethodGet, "/api/v1/orders"), tok))
 		require.Equal(t, http.StatusGatewayTimeout, w.Code)
 		assert.JSONEq(t, `{"code":50400,"message":"service gateway timeout","trace_id":""}`, w.Body.String())
+	})
+
+	t.Run("响应头写出后断开 → 截断且审计", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer listener.Close()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ok\":true}"))
+		}()
+
+		opt := defaultOptions()
+		opt.targets = closedTargets("http://" + listener.Addr().String())
+		g := newTestGateway(t, opt)
+		tok := token(t, "u1", jwtx.RoleCustomer)
+		w := g.do(t, withBearer(request(http.MethodGet, "/api/v1/orders"), tok))
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, "100", w.Header().Get("Content-Length"))
+		assert.Less(t, w.Body.Len(), 100)
+		assert.Equal(t, `{"ok":true}`, w.Body.String(), "保留已写入的截断 body，不改写为错误 envelope")
+		assert.NotContains(t, w.Body.String(), `"code":50200`)
+		assert.NotContains(t, w.Body.String(), `"code":50400`)
+		assert.NotContains(t, w.Body.String(), `"trace_id"`)
+		entries := g.obs.FilterField(zap.String("action", "proxy_upstream_error")).All()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "failed", entries[0].ContextMap()["result"])
+		assert.Equal(t, "-", entries[0].ContextMap()["resource"])
+		<-done
 	})
 }
 

@@ -138,7 +138,7 @@ dev-up: ## 启动基础设施并有界等待健康（含一次性初始化容器
 # （`interval: 30s`）尚未首次执行、状态为 `starting` → 被判失败，**且不打印任何原因**（exit 1，
 # 而其余 14 个容器全部 healthy / exited 0）。`--wait-timeout` 与 `--scale filebeat=0` 均无法规避。
 # 改为自行轮询：长生命周期服务须 `running` +（`healthy` 或无 healthcheck），一次性容器须 `exited 0`；
-# 遇 `unhealthy` / 非 0 退出立即失败，`starting` / `restarting` 继续等，超时报错。
+# 遇 `unhealthy` / 非 0 退出 / `restarting` / `dead` 立即失败，`starting` 继续等，超时报错。
 # 用法：make compose-up-wait FILE=docker-compose.infra.yml [ARGS="--build"] [TIMEOUT=300]
 FILE ?= docker-compose.infra.yml
 ARGS ?=

@@ -66,9 +66,11 @@ CREATE TABLE media (
     detail_object_key VARCHAR(255) NULL COMMENT '仅 detail：详情长图 WebP（1200x3000）；gallery/promotion 恒 NULL',
     usable TINYINT(1) NOT NULL DEFAULT 0 COMMENT '预签名登记行先置 0；回流复核通过置 1，失败保持 0 不进展示',
     judged_at DATETIME(3) NULL COMMENT '首次回流判定（通过或失败）时刻；GC29a 仅对 judged_at IS NULL 的首次判定 DECR',
-    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    cleanup_claimed_at DATETIME(3) NULL COMMENT '24h 未回流清理的 CAS 认领时刻；认领后禁止回流，超 5min 可重认（§9.2 / PR5 任务 C）',
+    created_at DATETIME(3) NOT NULL COMMENT '预签名签发时写入（应用侧显式写入，不依赖 MySQL DEFAULT；GC56 ③，与 order_media 同口径）',
     INDEX idx_bucket_kind_judged (bucket, kind, judged_at),
-    INDEX idx_product_kind (product_id, kind)
+    INDEX idx_product_kind (product_id, kind),
+    INDEX idx_media_cleanup_scan (usable, judged_at, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- 区域价格系数全局表（PR13）：region_id 取值域 1–9 与 pkg/locale（LO1）对齐，

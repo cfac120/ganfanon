@@ -25,19 +25,29 @@ type cronRedis interface {
 	Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd
 }
 
-// Cron 是同一 leader 的两个定时任务（PR10 + PR14 ①）：
-// 任务 A 每日 00:30（Asia/Shanghai）到期提醒 + 过期翻转；任务 B 每 tick 定时发放。
+// mediaReaper 是 24h 未回流媒体清理端口（PR5 定时任务 C / §9.2 该行）。
+// **窄端口而非直接依赖 product.Service**：product 包 import coupon（service.go 的 CouponCounter），
+// 反向 import 会成环；实现由 main 注入（*product.Service 满足）。
+type mediaReaper interface {
+	CleanupExpiredMedia(ctx context.Context) (cleaned int, err error)
+}
+
+// Cron 是同一 leader 的三个定时任务（PR10 + PR14 ① + PR5 任务 C）：
+// 任务 A 每日 00:30（Asia/Shanghai）到期提醒 + 过期翻转；任务 B 每 tick 定时发放；
+// 任务 C 每 tick 清理 24h 未回流媒体登记行。
 type Cron struct {
 	rdb    cronRedis
 	svc    *Service
+	reaper mediaReaper
 	bizLoc *time.Location
 	leader *atomic.Bool // Start 注入；任务内每个副作用前复查（GC28⑤）
 }
 
 // NewCron 构造定时器（lock:cron-leader-product，GC28 ①②③④⑤）。
 // 发布端口只经 coupon.Deps 单点注入（#25 / #26 都走 svc.publisher），本结构不再自持副本。
-func NewCron(rdb cronRedis, svc *Service, bizLoc *time.Location) *Cron {
-	return &Cron{rdb: rdb, svc: svc, bizLoc: bizLoc}
+// reaper 可为 nil（单元测试只覆盖任务 A / B 时），任务 C 随之跳过。
+func NewCron(rdb cronRedis, svc *Service, reaper mediaReaper, bizLoc *time.Location) *Cron {
+	return &Cron{rdb: rdb, svc: svc, reaper: reaper, bizLoc: bizLoc}
 }
 
 const (
@@ -101,7 +111,7 @@ func (c *Cron) lockLoop(ctx context.Context, leader *atomic.Bool, holder string)
 }
 
 // taskLoop GC28 ②③④：每 60s 一轮，仅 leader 执行；任务 A 每日 00:30（Asia/Shanghai）一次，
-// 任务 B（PR14 ① 定时发放）每轮判定到期模板。
+// 任务 B（PR14 ① 定时发放）每轮判定到期模板，任务 C（PR5 24h 未回流媒体清理）每轮执行。
 func (c *Cron) taskLoop(ctx context.Context, leader *atomic.Bool) {
 	tick := time.NewTicker(taskInterval)
 	defer tick.Stop()
@@ -119,19 +129,34 @@ func (c *Cron) taskLoop(ctx context.Context, leader *atomic.Bool) {
 				lastRunDay = day
 			}
 			c.runScheduledIssues(ctx, now)
+			c.runMediaCleanup(ctx)
 		}
+	}
+}
+
+// runMediaCleanup 任务 C（PR5 / §9.2 该行）：24h 未回流媒体登记行清理。
+// 清理失败**仅 WARN、不阻断任务 A / B 与本循环**（公开桶孤儿对象无泄露风险，GC29 / PR2 同口径）；
+// 下一 tick 由 CAS 认领的 5min 超时或清空认领后自然重试。
+func (c *Cron) runMediaCleanup(ctx context.Context) {
+	if c.reaper == nil || !c.canRun(ctx) {
+		return
+	}
+	cleaned, err := c.reaper.CleanupExpiredMedia(ctx)
+	if err != nil {
+		logger.LFromContext(ctx).Warn("cron: media cleanup failed",
+			zap.Int("cleaned", cleaned), zap.Error(err))
 	}
 }
 
 // tryAcquireOrRenew GC28 ①⑤：持有者 Lua 续约（返回 1 = 续上）、非持有者 SETNX 争锁。
 // Redis 故障或已易主 → leader 置 false 本轮跳过，**不中断循环**；持续不可用由
-// redis_write_failed_total{op="cron_leader"} 告警承载（GC28 ⑤）。
+// redis_write_failed_total{op="lock_acquire"|"lock_renew"} 告警承载（GC28 ⑤）。
 func (c *Cron) tryAcquireOrRenew(ctx context.Context, leader *atomic.Bool, holder string) {
 	l := logger.LFromContext(ctx)
 	if leader.Load() {
 		n, err := c.rdb.Eval(ctx, renewScript, []string{leaderKey}, holder, int(leaderTTL.Seconds())).Int()
 		if err != nil {
-			service.IncRedisWriteFailed("cron_leader")
+			service.IncRedisWriteFailed("lock_renew")
 			l.Warn("cron: renew leader lock failed", zap.Error(err))
 			leader.Store(false)
 			return
@@ -144,7 +169,7 @@ func (c *Cron) tryAcquireOrRenew(ctx context.Context, leader *atomic.Bool, holde
 	}
 	ok, err := c.rdb.SetNX(ctx, leaderKey, holder, leaderTTL).Result()
 	if err != nil {
-		service.IncRedisWriteFailed("cron_leader")
+		service.IncRedisWriteFailed("lock_acquire")
 		l.Warn("cron: acquire leader lock failed", zap.Error(err))
 		return
 	}
@@ -157,7 +182,6 @@ func (c *Cron) release(holder string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := c.rdb.Eval(ctx, releaseScript, []string{leaderKey}, holder).Err(); err != nil {
-		service.IncRedisWriteFailed("cron_leader")
 		logger.L().Warn("cron: release leader lock failed", zap.Error(err))
 	}
 }

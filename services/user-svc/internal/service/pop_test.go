@@ -19,21 +19,23 @@ import (
 
 // popCase 组装一份 PoP 材料（PKIX 公钥 PEM + 按 U2 双重哈希口径的签名）：
 // digest = SHA256(SHA256(email ‖ public_key_pem ‖ nonce))，签名走 RSASSA-PKCS1-v1_5。
-// rsa.SignPKCS1v15 内部对传入摘要再哈希一次，故此处只传内层 32 字节摘要。
+// Go 标准库 rsa.SignPKCS1v15 不对 hashed 入参再次哈希，须显式传入外层 32 字节摘要（与 WebCrypto
+// crypto.subtle.sign({name:"RSASSA-PKCS1-v1_5", hash:"SHA-256"}, key, inner) 等价）。
 func popCase(t *testing.T, key *rsa.PrivateKey, email, nonce string) (pubPEM string, signature []byte) {
 	t.Helper()
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	pubPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 	inner := sha256.Sum256([]byte(email + pubPEM + nonce))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, inner[:])
+	outer := sha256.Sum256(inner[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, outer[:])
 	require.NoError(t, err)
 	return pubPEM, sig
 }
 
 // TestVerifyPoP_KeyConstraintsAndDigest 断言 U2 的 PoP 与公钥约束（GC32 必测场景：
 // pop_signature 无效或公钥模长 < 2048 → 拒绝签发）：合法 RSA-2048 + 双重哈希通过；
-// 1024 位模长、签名与被签内容不符、非 PKIX、空入参一律拒绝。
+// 单重哈希、1024 位模长、签名与被签内容不符、非 PKIX、空入参一律拒绝。
 func TestVerifyPoP_KeyConstraintsAndDigest(t *testing.T) {
 	const email = "buyer@example.com"
 
@@ -42,6 +44,14 @@ func TestVerifyPoP_KeyConstraintsAndDigest(t *testing.T) {
 
 	t.Run("RSA-2048 双重哈希通过", func(t *testing.T) {
 		require.NoError(t, service.VerifyPoP(email, pub2048, testNonce, sig2048))
+	})
+
+	t.Run("单重哈希拒绝（U2 / GC32 双重哈希护栏）", func(t *testing.T) {
+		inner := sha256.Sum256([]byte(email + pub2048 + testNonce))
+		singleSig, err := rsa.SignPKCS1v15(rand.Reader, testRSAKey, crypto.SHA256, inner[:])
+		require.NoError(t, err)
+		assert.Error(t, service.VerifyPoP(email, pub2048, testNonce, singleSig),
+			"单重哈希签名必须被拒绝（U2 要求 SHA256(SHA256(email‖pem‖nonce))）")
 	})
 
 	t.Run("模长 1024 拒绝", func(t *testing.T) {

@@ -404,8 +404,9 @@ func TestOTPSend_NewCodeClearsStaleTries(t *testing.T) {
 	assert.Equal(t, codeB, otpCodeFromRaw(t, raw), "码 B 仍有效")
 }
 
-// TestOTPSend_DailyCounterFails 断言日计数 Lua 失败路径（审查 M1）：
-// 返回包装错误（500 路径），且不得留闸门残键——否则 Redis 瞬时故障伪装成 60s 假 429。
+// TestOTPSend_DailyCounterFails 断言闸门 Lua 失败路径（Redis 故障）：fail-closed 503
+// （U2「Redis 故障分支」——跳过闸门即放行无限量发送），且不得留闸门残键——否则 Redis
+// 瞬时故障伪装成 60s 假 429。
 func TestOTPSend_DailyCounterFails(t *testing.T) {
 	rdb := newTestRDB(t)
 	rdb.AddHook(failCmdHook{names: map[string]bool{"eval": true, "evalsha": true}})
@@ -415,8 +416,8 @@ func TestOTPSend_DailyCounterFails(t *testing.T) {
 	initTestLogger(t)
 
 	_, err := svc.SendOTP(ctx, email, service.OTPPurposeRegister)
-	require.Error(t, err, "Redis 故障应返回包装错误")
-	assert.Equal(t, int64(0), rdb.Exists(ctx, gateKey(email)).Val(), "日计数失败必须清除闸门残键")
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "otp service is unavailable")
+	assert.Equal(t, int64(0), rdb.Exists(ctx, gateKey(email)).Val(), "Lua 未执行不得留闸门残键")
 	assert.Equal(t, int64(0), rdb.Exists(ctx, dailyKey(email)).Val(), "Lua 未执行，日计数不存在")
 }
 
@@ -539,4 +540,20 @@ func TestOTPVerify_ThreeFailuresInvalidates(t *testing.T) {
 	// 作废后正确码也不得通过（该码已被毁，需重新发送）
 	err = svc.VerifyOTP(ctx, email, "123456", service.OTPPurposeRegister)
 	assertAppErr(t, err, apperr.ErrInvalidParam.Code, "verification code has expired or was never sent")
+}
+
+// TestOTPVerify_RedisFailure 断言核验侧 Redis 故障 fail-closed 503（U2「Redis 故障分支」）：
+// 不得按「验证码不存在」回落 400（否则故障期间可用错误码探测 OTP 状态），且不得消耗 OTP。
+func TestOTPVerify_RedisFailure(t *testing.T) {
+	svc, rdb, _ := generateTestOTPService(t)
+	const email = "buyer@example.com"
+	ctx := t.Context()
+	initTestLogger(t)
+	require.NoError(t, rdb.Set(ctx, otpKey(email), otpPayloadRaw(service.OTPPurposeRegister, "123456"), 5*time.Minute).Err())
+	rdb.AddHook(failCmdHook{names: map[string]bool{"eval": true, "evalsha": true}})
+
+	err := svc.VerifyOTP(ctx, email, "123456", service.OTPPurposeRegister)
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "otp service is unavailable")
+	assert.Equal(t, int64(1), rdb.Exists(ctx, otpKey(email)).Val(), "Redis 故障不得消耗 OTP")
+	assert.Equal(t, int64(0), rdb.Exists(ctx, triesKey(email)).Val(), "Redis 故障不得写失败计数")
 }

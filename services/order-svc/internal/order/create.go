@@ -820,13 +820,19 @@ func (s *OrderService) reconcileLatePayment(ctx context.Context, orderID, bizNo,
 			}
 			return
 		}
+		var reported bool
 		if err := s.deps.Tx(ctx, func(tx *sql.Tx) error {
-			return s.deps.Store.UpdatePaymentByBizNoTx(ctx, tx, model.PaymentRef{OrderID: orderID, BizNo: bizNo, Status: model.PaymentRefunded})
+			var err error
+			reported, err = s.deps.Store.MarkPaymentRefundedReportedTx(ctx, tx, orderID, bizNo)
+			return err
 		}); err != nil {
 			logger.LFromContext(ctx).Warn("order: reconcile late payment write back refunded failed", zap.Error(err))
 			if sagaErr := upsertRefundSaga(ctx, s.deps, orderID, model.SagaRefundAfterCancel, bizNo, err.Error()); sagaErr != nil {
 				logger.LFromContext(ctx).Warn("order: reconcile late payment saga failed", zap.Error(sagaErr))
 			}
+			return
+		}
+		if !reported {
 			return
 		}
 		s.deps.Metrics.IncPaymentSucceededAfterCancel()

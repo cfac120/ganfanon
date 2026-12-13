@@ -36,8 +36,12 @@ func VerifyPoP(email, publicKeyPEM, nonce string, popSignature []byte) error {
 	if !ok || pub.N == nil || pub.N.BitLen() < 2048 {
 		return errInvalidPoP
 	}
-	digest := sha256.Sum256([]byte(email + publicKeyPEM + nonce))
-	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], popSignature); err != nil {
+	// 双重哈希（U2 / GC32-39）：客户端先算 inner = SHA-256(email ‖ pem ‖ nonce)，再经 WebCrypto
+	// RSASSA-PKCS1-v1_5(SHA-256) 对该 32 字节摘要签名（WebCrypto 会对输入再做一次 SHA-256）；
+	// Go 标准库 rsa.VerifyPKCS1v15 不对 hashed 入参再次哈希，故此处须显式计算外层 SHA-256。
+	inner := sha256.Sum256([]byte(email + publicKeyPEM + nonce))
+	outer := sha256.Sum256(inner[:])
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, outer[:], popSignature); err != nil {
 		return errInvalidPoP
 	}
 	return nil

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
 	"github.com/cfac120/ganfanon/pkg/apperr"
 	"github.com/cfac120/ganfanon/services/gateway/internal/urlx"
 )
@@ -59,7 +62,7 @@ func NewRESTClient(targets map[string]string) (*RESTClient, error) {
 	}
 	return &RESTClient{
 		bases:      bases,
-		httpClient: &http.Client{Transport: newRESTTransport()},
+		httpClient: &http.Client{Transport: tracePropagatingTransport{base: newRESTTransport()}},
 	}, nil
 }
 
@@ -174,4 +177,17 @@ func newRESTTransport() *http.Transport {
 		MaxIdleConnsPerHost: restMaxIdleConnsPerHost,
 		IdleConnTimeout:     restIdleConnTimeout,
 	}
+}
+
+// tracePropagatingTransport 按 OT2 / OT3 在出站 HTTP 请求头注入当前 span context 的
+// W3C traceparent / tracestate：全局传播器由 pkg/otelx 固定为 TraceContext，与 otelgin /
+// otelgrpc 同一口径，不自建 propagator 副本。入站 span 由 otelgin 建立并随 ctx 传到出站
+// 请求（反代经 c.Request.WithContext、SSR / Dashboard 取数经 Fetch 的 ctx），故下游 REST 的
+// server span 以 gateway 的 server span 为父节点。ctx 无有效 span（tracer 降级 noop 或
+// 非请求路径）时 Inject 不写任何头，调用方原头原样保留。
+type tracePropagatingTransport struct{ base http.RoundTripper }
+
+func (t tracePropagatingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	otel.GetTextMapPropagator().Inject(r.Context(), propagation.HeaderCarrier(r.Header))
+	return t.base.RoundTrip(r)
 }

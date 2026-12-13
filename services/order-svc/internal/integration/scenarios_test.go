@@ -301,6 +301,9 @@ func TestCancel_PaymentRace(t *testing.T) {
 		}
 		_, err := app.orders.CancelOrder(ctx, id, model.Actor{UserID: "u1", Role: "customer"})
 		require.ErrorIs(t, err, apperr.ErrFailedPrecondition)
+		var ae *apperr.AppError
+		require.ErrorAs(t, err, &ae)
+		require.Equal(t, "payment is being processed, please try again later", ae.Message, "E10⑩ 契约文案")
 		var status string
 		require.NoError(t, app.db.QueryRowContext(ctx, `SELECT status FROM orders WHERE id = ?`, id).Scan(&status))
 		assert.Equal(t, "PENDING", status, "IN_PROGRESS 不写终态")

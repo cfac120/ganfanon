@@ -58,7 +58,7 @@ global:
   jwt:
     secret: CHANGE_ME
 
-# 预发不使用集群内数据库 / 对象存储 / ES（ES 关闭原因：非 dev 不得以 xpack=false 明文部署，INF5）
+# 预发不使用集群内数据库 / 对象存储 / ES（非 dev 一律禁止集群内 ES；GC40 / INF5 与 infra-statefulsets.yaml 硬门）
 infra:
   mysql:
     enabled: false

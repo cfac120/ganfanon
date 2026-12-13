@@ -67,11 +67,12 @@ type Store interface {
 	FindByPaymentNo(ctx context.Context, paymentNo string) (*model.Transaction, error)
 	FindLatestByOrderType(ctx context.Context, orderID, paymentType string) (*model.Transaction, error)
 	FindByBizNoForUpdate(ctx context.Context, tx *sql.Tx, bizNo string) (*model.Transaction, error)
+	FindByPaymentNoForUpdate(ctx context.Context, tx *sql.Tx, paymentNo string) (*model.Transaction, error)
 	FindLatestForUpdate(ctx context.Context, tx *sql.Tx, orderID, paymentType string) (*model.Transaction, error)
 	CountByOrderTypeTx(ctx context.Context, tx *sql.Tx, orderID, paymentType string) (int, error)
 	InsertTransaction(ctx context.Context, tx *sql.Tx, record *model.Transaction) error
-	MarkPaymentSuccess(ctx context.Context, paymentNo, tradeNo string) (bool, error)
-	MarkPaymentFailed(ctx context.Context, paymentNo string) (bool, error)
+	MarkPaymentSuccessTx(ctx context.Context, tx *sql.Tx, paymentNo, tradeNo string) (bool, error)
+	MarkPaymentFailedTx(ctx context.Context, tx *sql.Tx, paymentNo string) (bool, error)
 	ClosePayment(ctx context.Context, paymentNo string) (bool, error)
 
 	FindRefundByNo(ctx context.Context, refundNo string) (*model.Refund, error)
@@ -146,6 +147,11 @@ func (s *mysqlStore) FindByBizNoForUpdate(ctx context.Context, tx *sql.Tx, bizNo
 		"SELECT "+transactionColumns+" FROM transactions WHERE biz_no = ? FOR UPDATE", bizNo)
 }
 
+func (s *mysqlStore) FindByPaymentNoForUpdate(ctx context.Context, tx *sql.Tx, paymentNo string) (*model.Transaction, error) {
+	return queryOne[model.Transaction](ctx, tx, "find transaction by payment_no for update",
+		"SELECT "+transactionColumns+" FROM transactions WHERE payment_no = ? FOR UPDATE", paymentNo)
+}
+
 func (s *mysqlStore) FindLatestForUpdate(ctx context.Context, tx *sql.Tx, orderID, paymentType string) (*model.Transaction, error) {
 	return queryOne[model.Transaction](ctx, tx, "find latest transaction for update",
 		"SELECT "+transactionColumns+" FROM transactions WHERE order_id = ? AND payment_type = ? ORDER BY seq DESC LIMIT 1 FOR UPDATE",
@@ -170,9 +176,9 @@ func (s *mysqlStore) InsertTransaction(ctx context.Context, tx *sql.Tx, record *
 	return nil
 }
 
-// MarkPaymentSuccess 条件更新落 SUCCESS + trade_no；只匹配 INIT/FAILED（PAY6）。
-func (s *mysqlStore) MarkPaymentSuccess(ctx context.Context, paymentNo, tradeNo string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+// MarkPaymentSuccessTx 在调用方事务内条件更新落 SUCCESS + trade_no；只匹配 INIT/FAILED（PAY6）。
+func (s *mysqlStore) MarkPaymentSuccessTx(ctx context.Context, tx *sql.Tx, paymentNo, tradeNo string) (bool, error) {
+	res, err := tx.ExecContext(ctx,
 		"UPDATE transactions SET status = 'SUCCESS', trade_no = ? WHERE payment_no = ? AND status IN ('INIT','FAILED')",
 		tradeNo, paymentNo)
 	if err != nil {
@@ -181,9 +187,9 @@ func (s *mysqlStore) MarkPaymentSuccess(ctx context.Context, paymentNo, tradeNo 
 	return affectedOne(res)
 }
 
-// MarkPaymentFailed 条件更新落 FAILED（非终态，可同单重试，PAY16）；只匹配 INIT/FAILED。
-func (s *mysqlStore) MarkPaymentFailed(ctx context.Context, paymentNo string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+// MarkPaymentFailedTx 在调用方事务内条件更新落 FAILED（非终态，可同单重试，PAY16）；只匹配 INIT/FAILED。
+func (s *mysqlStore) MarkPaymentFailedTx(ctx context.Context, tx *sql.Tx, paymentNo string) (bool, error) {
+	res, err := tx.ExecContext(ctx,
 		"UPDATE transactions SET status = 'FAILED' WHERE payment_no = ? AND status IN ('INIT','FAILED')",
 		paymentNo)
 	if err != nil {
