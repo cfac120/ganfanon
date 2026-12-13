@@ -14,8 +14,8 @@ COPY services/ services/
 # web/：三端模板 + vendor 脚本 + 手写 JS 的 go:embed 模块（只被 gateway 使用，GW10 / ST12）；它在 go.work 内，
 # 任何服务的 workspace 构建都要求该目录存在——构建上下文不得排除 web/。
 COPY web/ web/
-RUN cd services/order-svc && go mod download
-RUN cd services/order-svc && CGO_ENABLED=0 GOOS=linux go build -o /out/order-svc ./cmd/...
+RUN --mount=type=cache,target=/go/pkg/mod cd services/order-svc && go mod download
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build cd services/order-svc && CGO_ENABLED=0 GOOS=linux go build -o /out/order-svc ./cmd/...
 
 # ---------- run stage ----------
 FROM alpine:3.21

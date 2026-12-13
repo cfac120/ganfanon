@@ -14,11 +14,11 @@ COPY services/ services/
 # web/：三端模板 + vendor 脚本 + 手写 JS 的 go:embed 模块（只被 gateway 使用，GW10 / ST12）；它在 go.work 内，
 # 任何服务的 workspace 构建都要求该目录存在——构建上下文不得排除 web/。
 COPY web/ web/
-RUN cd services/product-svc && go mod download
+RUN --mount=type=cache,target=/go/pkg/mod cd services/product-svc && go mod download
 # CGO_ENABLED=1 + gcc/musl-dev：chai2010/webp（WebP 编码，PR7 / GC47）为 cgo 实现，
 # 与 x/image（纯 Go）分工——x/image 的 webp 子包只解码不编码。
 RUN apk add --no-cache gcc musl-dev
-RUN cd services/product-svc && CGO_ENABLED=1 GOOS=linux go build -o /out/product-svc ./cmd/...
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build cd services/product-svc && CGO_ENABLED=1 GOOS=linux go build -o /out/product-svc ./cmd/...
 
 # ---------- run stage ----------
 FROM alpine:3.21

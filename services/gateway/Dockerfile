@@ -16,8 +16,8 @@ COPY services/ services/
 COPY web/ web/
 # P8：OpenAPI 3.1 聚合文档由构建前 make swag 生成；生成物不入库，但构建上下文必须包含它。
 COPY docs/api/ docs/api/
-RUN cd services/gateway && go mod download
-RUN cd services/gateway && CGO_ENABLED=0 GOOS=linux go build -o /out/gateway ./cmd/...
+RUN --mount=type=cache,target=/go/pkg/mod cd services/gateway && go mod download
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build cd services/gateway && CGO_ENABLED=0 GOOS=linux go build -o /out/gateway ./cmd/...
 
 # ---------- run stage ----------
 FROM alpine:3.21
