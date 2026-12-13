@@ -12,8 +12,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// defaultRunID 每进程生成一次：未显式设 E2E_RUN_ID 时，一轮内全部测试共享同一 RunID，
+// 证据落单一 tmp/e2e/<RunID>（总述 §5.4），避免按测试碎片化。
+var defaultRunID = sync.OnceValue(genRunID)
 
 // Config 是 E2E 测试专用配置（E2E_ 前缀，避免与 GC43 业务 env 混淆）。
 // 相对路径一律相对仓库根解析（总述 §5.4），不依赖 go test 工作目录。
@@ -58,7 +63,7 @@ func Load() (*Config, error) {
 
 	runID := envOr("E2E_RUN_ID", "")
 	if runID == "" {
-		runID = genRunID()
+		runID = defaultRunID()
 	}
 
 	cfg := &Config{
@@ -214,8 +219,10 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return d
 }
 
+// genRunID 生成 ≤12 字符、[A-Za-z0-9_-] 的 RunID（YYMMDD + 6 位 hex），
+// 满足阶段 3 employee_no "E2E-<runid>-<seq>" 的 VARCHAR(32) 上限（U1）。
 func genRunID() string {
-	var b [6]byte
+	var b [3]byte
 	_, _ = rand.Read(b[:])
-	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
+	return time.Now().UTC().Format("060102") + hex.EncodeToString(b[:])
 }

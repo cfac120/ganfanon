@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -73,7 +74,24 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	start := time.Now()
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", spec.Method, ref.Path, err)
+		// *url.Error.Error() 含完整 URL（可能带 query token）；只取底层 cause + 无 query 的 path，
+		// 避免 GC46 禁入的 token 经 t.Fatalf 泄漏到测试输出/CI 日志。
+		cause := err
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			cause = ue.Err
+		}
+		transportErr := fmt.Errorf("%s %s: %w", spec.Method, ref.Path, cause)
+		if c.ev != nil {
+			// transport 失败也留痕（status=0），保留请求轨迹。
+			if recErr := c.ev.Record(RequestEvidence{
+				Method: spec.Method, Path: ref.Path, Status: 0,
+				DurationMS: time.Since(start).Milliseconds(),
+			}); recErr != nil {
+				return nil, errors.Join(transportErr, fmt.Errorf("记录请求证据失败: %w", recErr))
+			}
+		}
+		return nil, transportErr
 	}
 	defer func() { _ = resp.Body.Close() }()
 	dur := time.Since(start)
@@ -93,13 +111,15 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 
 	if c.ev != nil {
-		_ = c.ev.Record(RequestEvidence{
+		if recErr := c.ev.Record(RequestEvidence{
 			Method:     spec.Method,
 			Path:       ref.Path, // 剥离 query，避免 token 入证据
 			Status:     resp.StatusCode,
 			DurationMS: dur.Milliseconds(),
 			TraceID:    traceID,
-		})
+		}); recErr != nil {
+			return rr, fmt.Errorf("记录请求证据失败: %w", recErr)
+		}
 	}
 	return rr, nil
 }

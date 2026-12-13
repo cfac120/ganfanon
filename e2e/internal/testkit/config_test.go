@@ -185,3 +185,31 @@ func TestLoad_DefaultsRateLimitAndBudget(t *testing.T) {
 		t.Errorf("NegativeLoginBudget = %d, want 15", cfg.NegativeLoginBudget)
 	}
 }
+
+func TestLoad_RunIDStableAcrossLoadsInProcess(t *testing.T) {
+	clearE2EEnv(t)
+	c1, err := Load()
+	if err != nil {
+		t.Fatalf("Load 1: %v", err)
+	}
+	c2, err := Load()
+	if err != nil {
+		t.Fatalf("Load 2: %v", err)
+	}
+	if c1.RunID != c2.RunID {
+		t.Errorf("RunID differs across Loads in one process: %q vs %q (want one RunID per run)", c1.RunID, c2.RunID)
+	}
+}
+
+func TestGenRunID_ShortAndValidCharset(t *testing.T) {
+	id := genRunID()
+	if len(id) == 0 || len(id) > 12 {
+		t.Errorf("genRunID() = %q (len %d), want 1..12 chars", id, len(id))
+	}
+	const valid = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+	for _, r := range id {
+		if !strings.ContainsRune(valid, r) {
+			t.Errorf("genRunID() = %q has invalid char %q (want [A-Za-z0-9_-])", id, r)
+		}
+	}
+}

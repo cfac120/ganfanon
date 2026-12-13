@@ -156,3 +156,69 @@ func TestClient_EvidenceStripsQueryToken(t *testing.T) {
 		t.Errorf("evidence should keep path /ws/chat: %q", ev)
 	}
 }
+
+func TestClient_TransportErrorRedactsQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close() // 制造 transport 失败（连接拒绝）
+	ev, _ := NewEvidenceWriter(t.TempDir(), "redact")
+	cl, err := NewClient(url, ev)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, err = cl.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/ws/chat?token=supersecret-token"})
+	if err == nil {
+		t.Fatal("expected transport error against closed server")
+	}
+	if strings.Contains(err.Error(), "supersecret-token") {
+		t.Errorf("transport error leaks query token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "/ws/chat") {
+		t.Errorf("transport error should name path /ws/chat: %v", err)
+	}
+}
+
+func TestClient_RecordErrorSurfaced(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	ev, err := NewEvidenceWriter(dir, "recfail")
+	if err != nil {
+		t.Fatalf("NewEvidenceWriter: %v", err)
+	}
+	c, err := NewClient(srv.URL, ev)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_ = ev.Close() // 关闭后 Record 必失败
+	_, err = c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/x"})
+	if err == nil {
+		t.Fatal("Do should surface evidence Record error, got nil (silent swallow)")
+	}
+}
+
+func TestClient_TransportFailureRecordsEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+	dir := t.TempDir()
+	ev, err := NewEvidenceWriter(dir, "test")
+	if err != nil {
+		t.Fatalf("NewEvidenceWriter: %v", err)
+	}
+	defer func() { _ = ev.Close() }()
+	c, err := NewClient(url, ev)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, _ = c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/api/v1/users/me"})
+	ev2 := readEvidence(t, dir)
+	if !strings.Contains(ev2, `"status":0`) {
+		t.Errorf("transport-failed request should record status=0 trail, evidence=%q", ev2)
+	}
+	if !strings.Contains(ev2, "/api/v1/users/me") {
+		t.Errorf("evidence should name path: %q", ev2)
+	}
+}
