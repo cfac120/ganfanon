@@ -918,10 +918,25 @@ jobs:
       - name: Initialize MongoDB indexes
         run: make mongo-init
 
+      # 8 个业务服务在同一 runner 经 compose --build 构建，各自 go mod download 完整依赖树
+      # （docker/docker、envoyproxy/go-control-plane 等含大量 testdata，单份数百 MB），8 份 module cache
+      # + 镜像层会填满标准 runner 磁盘（no space left on device）。docker-build job 用 buildx+GHA 缓存+
+      # matrix（每 runner 单服务）故无此问题；e2e job 须先清理预装软件腾空间，并限制构建并行度降峰值。
+      - name: Free disk space for full-stack build
+        run: |
+          echo "Before:"; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
+            /usr/local/lib/node_modules
+          sudo docker image prune --all --force || true
+          echo "After:"; df -h /
+
       - name: Start full stack and wait for health
         # 不用 `docker compose up --wait`：compose v5.0.2 在「最后一个 depends_on 的 init 容器退出」事件时
         # 立即评估，而 filebeat 等 es-init 完成才启动，此刻 healthcheck 尚处 starting → 判失败且不打印
         # 原因。改用 Makefile 的 compose-up-wait 自行轮询。
+        env:
+          COMPOSE_PARALLEL_LIMIT: "2"
         run: make compose-up-wait FILE=docker-compose.yml ARGS="--build" TIMEOUT=300
 
       - name: Bootstrap first senior admin
