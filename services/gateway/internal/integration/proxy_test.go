@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"io"
 	"net"
 	"net/http"
@@ -67,6 +68,12 @@ func TestProxy_UpstreamFailures(t *testing.T) {
 				return
 			}
 			defer func() { _ = conn.Close() }()
+			// 先读请求再写响应：未读请求就 close 会触发 RST，且响应可能早于客户端登记请求到达
+			// （"Unsolicited response received on idle HTTP channel"）——CI 时序下网关先收到
+			// RST/乱序响应 → 502 而非 200 截断。读请求确保请求/响应有序并排空接收缓冲（close 走 FIN）。
+			if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+				return
+			}
 			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ok\":true}"))
 		}()
 
