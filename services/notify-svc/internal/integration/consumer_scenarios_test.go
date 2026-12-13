@@ -99,7 +99,7 @@ func TestEmailFailure_DeadLetter_Replay(t *testing.T) {
 	require.Equal(t, 6, calls2, "sent 判据防重复发信")
 
 	t.Run("bl_expired_first_consume_then_degraded_replay", func(t *testing.T) {
-		b := newApp(t, withNow(func() time.Time { return time.UnixMilli(1764115200000).UTC() }))
+		b := newApp(t, withNow(func() time.Time { return time.UnixMilli(seedBaseMS).UTC() }))
 		b.seedUser(uid, jwtx.RoleCustomer, "", "cust@example.com")
 		const blEv = "ev-bl-1"
 		blPayload := map[string]any{

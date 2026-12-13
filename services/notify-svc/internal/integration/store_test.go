@@ -30,6 +30,13 @@ func newStore(t *testing.T) (store.Store, *mongo.Client, string) {
 
 func msTime(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 
+// seedBaseMS 是种子数据的基准毫秒时间戳，对齐到秒、取当前时间。
+// 必须新鲜：messages/notifications 有 sent_at/created_at 的 180 天 TTL、processed_events 有 7 天 TTL
+// （scripts/init-mongo.js / N35 / OB7③）。此前用固定的过去时间戳（2025-11-26），随真实时间推移
+// 超出 TTL 窗口后，MongoDB TTL 监视器（约每 60s 一扫）会在测试运行期间删除种子行——本地快跑赶在
+// 扫描前通过、CI 时序下偶发「LatestMessages 返回空」等假失败。用当前时间基准 + 相对偏移永不过期。
+var seedBaseMS = time.Now().UnixMilli() / 1000 * 1000
+
 // seedConversation 直接建一条会话（绕过 GetOrCreate，供只读断言用）。
 func seedConversation(t *testing.T, st store.Store, customerID, salesID string) *model.Conversation {
 	t.Helper()
@@ -114,7 +121,7 @@ func TestStore_ConcurrentConversationCreate(t *testing.T) {
 			}
 			_, err = st.InsertMessage(ctx, &model.Message{
 				ConversationID: conv.ID, Seq: seq, Kind: model.KindText, Payload: "hi",
-				ClientMsgID: fmt.Sprintf("c-%d", i), SenderID: customerID, SentAt: msTime(1764115200000),
+				ClientMsgID: fmt.Sprintf("c-%d", i), SenderID: customerID, SentAt: msTime(seedBaseMS),
 			})
 			errs[i] = err
 			seqs[i] = seq
@@ -155,9 +162,9 @@ func TestStore_ReadSeqMonotonicAndRebind(t *testing.T) {
 	ctx := context.Background()
 	customerID, salesID, newSalesID := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	conv := seedConversation(t, st, customerID, salesID)
-	seedMessage(t, st, conv.ID, customerID, "a", msTime(1764115200000))
-	seedMessage(t, st, conv.ID, salesID, "b", msTime(1764115201000))
-	seedMessage(t, st, conv.ID, customerID, "c", msTime(1764115202000))
+	seedMessage(t, st, conv.ID, customerID, "a", msTime(seedBaseMS))
+	seedMessage(t, st, conv.ID, salesID, "b", msTime((seedBaseMS + 1000)))
+	seedMessage(t, st, conv.ID, customerID, "c", msTime((seedBaseMS + 2000)))
 
 	// 客户发过 seq 3，N42 ② 已把发送方自己的位点推进到 3——这是「只改自己那条」的基线。
 	before, err := st.GetConversation(ctx, conv.ID)
@@ -207,7 +214,7 @@ func TestStore_MessageIdempotencyAndSeqHoles(t *testing.T) {
 	ctx := context.Background()
 	conv := seedConversation(t, st, uuid.NewString(), uuid.NewString())
 
-	seq1 := seedMessage(t, st, conv.ID, conv.CustomerID, "dup-key", msTime(1764115200000))
+	seq1 := seedMessage(t, st, conv.ID, conv.CustomerID, "dup-key", msTime(seedBaseMS))
 	require.Equal(t, uint64(1), seq1)
 
 	// 查重命中：不得取号。
@@ -221,7 +228,7 @@ func TestStore_MessageIdempotencyAndSeqHoles(t *testing.T) {
 	// 同 client_msg_id 再插 → dup=true，不新增行。
 	dup, err := st.InsertMessage(ctx, &model.Message{
 		ConversationID: conv.ID, Seq: 99, Kind: model.KindText, Payload: "other",
-		ClientMsgID: "dup-key", SenderID: conv.CustomerID, SentAt: msTime(1764115200000),
+		ClientMsgID: "dup-key", SenderID: conv.CustomerID, SentAt: msTime(seedBaseMS),
 	})
 	require.NoError(t, err)
 	require.True(t, dup)
@@ -230,7 +237,7 @@ func TestStore_MessageIdempotencyAndSeqHoles(t *testing.T) {
 	seq2, err := st.NextSeq(ctx, conv.ID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), seq2)
-	seq3 := seedMessage(t, st, conv.ID, conv.CustomerID, "third", msTime(1764115203000))
+	seq3 := seedMessage(t, st, conv.ID, conv.CustomerID, "third", msTime((seedBaseMS + 3000)))
 	require.Equal(t, uint64(3), seq3)
 
 	msgs, err := st.ListMessagesAfter(ctx, conv.ID, 0, 200)
@@ -264,7 +271,7 @@ func TestStore_NotificationIdempotency(t *testing.T) {
 		return &model.Notification{
 			UserID: uid, Type: model.NtfShipped, Title: "t", Body: "b",
 			EventID: eventID, TargetUserID: uid, RefType: model.RefTypeOrder,
-			EmailStatus: model.EmailPending, CreatedAt: msTime(1764115200000),
+			EmailStatus: model.EmailPending, CreatedAt: msTime(seedBaseMS),
 		}
 	}
 	insert := func(n *model.Notification) bool {
@@ -347,9 +354,9 @@ func TestStore_InboxCursor(t *testing.T) {
 	// 45 条 inbox，其中前 10 条同毫秒（_id 决胜）。
 	const total = 45
 	for i := range total {
-		at := msTime(1764115200000 + int64(i)*1000)
+		at := msTime(seedBaseMS + int64(i)*1000)
 		if i < 10 {
-			at = msTime(1764115200000)
+			at = msTime(seedBaseMS)
 		}
 		n := &model.Notification{
 			UserID: uid, Type: model.NtfDepositPaid, Title: fmt.Sprintf("t%d", i), Body: "b",
@@ -399,7 +406,7 @@ func TestStore_InboxCursor(t *testing.T) {
 	}
 
 	// 类型与时间筛选。
-	f := store.NotificationFilter{Type: model.NtfDepositPaid, From: msTime(1764115200000), To: msTime(1764115209000)}
+	f := store.NotificationFilter{Type: model.NtfDepositPaid, From: msTime(seedBaseMS), To: msTime((seedBaseMS + 9000))}
 	rows, _, err = st.ListNotifications(ctx, uid, f, "", 100)
 	require.NoError(t, err)
 	require.Len(t, rows, 10)
@@ -418,7 +425,7 @@ func TestStore_DeadLetterCursor(t *testing.T) {
 		dl := &model.DeadLetter{
 			ID: uuid.NewString(), EventID: uuid.NewString(), EventType: "order.deposit.paid",
 			Topic: "topic-x", ConsumerGroup: "notify-svc-order", Payload: "{}",
-			RetryCount: 5, CreatedAt: msTime(1764115200000 + int64(i)*1000),
+			RetryCount: 5, CreatedAt: msTime(seedBaseMS + int64(i)*1000),
 		}
 		_, err := st.InsertDeadLetter(ctx, dl)
 		require.NoError(t, err)
@@ -449,7 +456,7 @@ func TestStore_HistoryCursor(t *testing.T) {
 	ctx := context.Background()
 	conv := seedConversation(t, st, uuid.NewString(), uuid.NewString())
 	for i := range 7 {
-		seedMessage(t, st, conv.ID, conv.CustomerID, fmt.Sprintf("m%d", i), msTime(1764115200000+int64(i)*1000))
+		seedMessage(t, st, conv.ID, conv.CustomerID, fmt.Sprintf("m%d", i), msTime(seedBaseMS+int64(i)*1000))
 	}
 	var seqs []uint64
 	after := uint64(0)
@@ -496,12 +503,12 @@ func TestStore_UnreadAggregate(t *testing.T) {
 	// 会话 A：客户发 seq 1、3（2 为永久空洞），我（销售）发 seq 4。
 	convA := seedConversation(t, st, custA, me)
 	require.NoError(t, st.TouchConversation(ctx, store.ConversationTouch{
-		ConvID: convA.ID, At: msTime(1764115200000), SenderID: custA, Seq: 0}))
+		ConvID: convA.ID, At: msTime(seedBaseMS), SenderID: custA, Seq: 0}))
 	for _, spec := range []struct {
 		seq    uint64
 		sender string
 		at     int64
-	}{{1, custA, 1764115200000}, {3, custA, 1764115202000}, {4, me, 1764115203000}} {
+	}{{1, custA, seedBaseMS}, {3, custA, (seedBaseMS + 2000)}, {4, me, (seedBaseMS + 3000)}} {
 		_, err := st.InsertMessage(ctx, &model.Message{
 			ConversationID: convA.ID, Seq: spec.seq, Kind: model.KindText, Payload: "x",
 			ClientMsgID: fmt.Sprintf("a%d", spec.seq), SenderID: spec.sender, SentAt: msTime(spec.at),
@@ -510,13 +517,13 @@ func TestStore_UnreadAggregate(t *testing.T) {
 	}
 	// 会话 B：客户发 seq 1、2，位点已推进到 1 → 未读 1。
 	convB := seedConversation(t, st, custB, me)
-	seedMessage(t, st, convB.ID, custB, "b1", msTime(1764115204000))
-	seedMessage(t, st, convB.ID, custB, "b2", msTime(1764115205000))
+	seedMessage(t, st, convB.ID, custB, "b1", msTime((seedBaseMS + 4000)))
+	seedMessage(t, st, convB.ID, custB, "b2", msTime((seedBaseMS + 5000)))
 	require.NoError(t, st.AdvanceReadSeq(ctx, convB.ID, me, 1))
 
 	// 会话 C：消息被 TTL 清空（直接删），会话仍可见、未读 0。
 	convC := seedConversation(t, st, custC, me)
-	seedMessage(t, st, convC.ID, custC, "c1", msTime(1764115206000))
+	seedMessage(t, st, convC.ID, custC, "c1", msTime((seedBaseMS + 6000)))
 	_, err := client.Database(dbName).Collection(model.CollMessages).
 		DeleteMany(ctx, bson.M{"conversation_id": convC.ID})
 	require.NoError(t, err)
@@ -561,14 +568,14 @@ func TestStore_LatestMessagesTieBreak(t *testing.T) {
 	for _, seq := range []uint64{1, 2} {
 		_, err := st.InsertMessage(ctx, &model.Message{
 			ConversationID: conv.ID, Seq: seq, Kind: model.KindText, Payload: fmt.Sprintf("s%d", seq),
-			ClientMsgID: fmt.Sprintf("k%d", seq), SenderID: conv.CustomerID, SentAt: msTime(1764115200000),
+			ClientMsgID: fmt.Sprintf("k%d", seq), SenderID: conv.CustomerID, SentAt: msTime(seedBaseMS),
 		})
 		require.NoError(t, err)
 	}
 	// 逆序落库：seq=3 但 sent_at 更早 → 最新行仍是 seq=2。
 	_, err := st.InsertMessage(ctx, &model.Message{
 		ConversationID: conv.ID, Seq: 3, Kind: model.KindText, Payload: "s3",
-		ClientMsgID: "k3", SenderID: conv.CustomerID, SentAt: msTime(1764115199000),
+		ClientMsgID: "k3", SenderID: conv.CustomerID, SentAt: msTime((seedBaseMS - 1000)),
 	})
 	require.NoError(t, err)
 
@@ -580,10 +587,10 @@ func TestStore_LatestMessagesTieBreak(t *testing.T) {
 	// 另建一个真实消息比 conv 真实最新行更晚的会话（同一销售、可见于同一列表）。列表若按缓存排序
 	// 会把 conv 排前；按实际消息排序则 conv2 排前——单会话下两种口径无法区分（曾只有 Len==1 的永真断言）。
 	conv2 := seedConversation(t, st, uuid.NewString(), conv.SalesID)
-	seedMessage(t, st, conv2.ID, conv2.CustomerID, "newer-actual", msTime(1764115220000))
+	seedMessage(t, st, conv2.ID, conv2.CustomerID, "newer-actual", msTime((seedBaseMS + 20000)))
 	stale := "cache-newer-than-actual"
 	require.NoError(t, st.TouchConversation(ctx, store.ConversationTouch{
-		ConvID: conv.ID, Summary: &stale, At: msTime(1764115300000), SenderID: conv.CustomerID, Seq: 1}))
+		ConvID: conv.ID, Summary: &stale, At: msTime((seedBaseMS + 100000)), SenderID: conv.CustomerID, Seq: 1}))
 	convs, _, err := st.ListConversations(ctx, conv.SalesID, "", 20)
 	require.NoError(t, err)
 	require.Len(t, convs, 2)
@@ -620,7 +627,7 @@ func TestStore_ProcessedEventsAndDeadLetter(t *testing.T) {
 		ErrorMessage: &errMsg,
 		TraceContext: bson.M{"traceparent": "00-abc-def-01", "tracestate": "vendor=k=v"},
 		RetryCount:   5,
-		CreatedAt:    msTime(1764115200000),
+		CreatedAt:    msTime(seedBaseMS),
 	}
 	dup, err := st.InsertDeadLetter(ctx, dl)
 	require.NoError(t, err)
@@ -647,7 +654,7 @@ func TestStore_ProcessedEventsAndDeadLetter(t *testing.T) {
 	legacy := &model.DeadLetter{
 		ID: uuid.NewString(), EventID: uuid.NewString(), EventType: "order.shipped",
 		Topic: "topic-x", ConsumerGroup: "notify-svc-order", Payload: `{"event_id":"legacy"}`,
-		TraceContext: "00-legacy-def-01", RetryCount: 5, CreatedAt: msTime(1764115200000),
+		TraceContext: "00-legacy-def-01", RetryCount: 5, CreatedAt: msTime(seedBaseMS),
 	}
 	_, err = st.InsertDeadLetter(ctx, legacy)
 	require.NoError(t, err)
@@ -670,7 +677,7 @@ func TestStore_TouchConversationFailureIsIsolated(t *testing.T) {
 	st, _, _ := newStore(t)
 	ctx := context.Background()
 	conv := seedConversation(t, st, uuid.NewString(), uuid.NewString())
-	seq := seedMessage(t, st, conv.ID, conv.CustomerID, "x1", msTime(1764115200000))
+	seq := seedMessage(t, st, conv.ID, conv.CustomerID, "x1", msTime(seedBaseMS))
 
 	got, err := st.GetConversation(ctx, conv.ID)
 	require.NoError(t, err)
@@ -683,7 +690,7 @@ func TestStore_TouchConversationFailureIsIsolated(t *testing.T) {
 	// 对不存在的会话更新缓存 → 报错，但已落库消息不受影响。
 	summary := "s"
 	err = st.TouchConversation(ctx, store.ConversationTouch{
-		ConvID: uuid.NewString(), Summary: &summary, At: msTime(1764115200000), SenderID: conv.CustomerID, Seq: 9})
+		ConvID: uuid.NewString(), Summary: &summary, At: msTime(seedBaseMS), SenderID: conv.CustomerID, Seq: 9})
 	require.Error(t, err)
 	msgs, err := st.ListMessagesAfter(ctx, conv.ID, 0, 200)
 	require.NoError(t, err)

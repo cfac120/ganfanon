@@ -42,7 +42,7 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		seq    uint64
 		sender string
 		at     int64
-	}{{1, custA, 1764115200000}, {3, custA, 1764115202000}, {4, me, 1764115203000}} {
+	}{{1, custA, seedBaseMS}, {3, custA, (seedBaseMS + 2000)}, {4, me, (seedBaseMS + 3000)}} {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: convA.ID, Seq: s.seq, Kind: model.KindText, Payload: "x",
 			ClientMsgID: fmt.Sprintf("a%d", s.seq), SenderID: s.sender, SentAt: msTime(s.at),
@@ -50,11 +50,11 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		require.NoError(t, err)
 	}
 	// B：seq 1、2，位点推进到 1 → 未读 1
-	seedMessage(t, a.store, convB.ID, custB, "b1", msTime(1764115204000))
-	seedMessage(t, a.store, convB.ID, custB, "b2", msTime(1764115205000))
+	seedMessage(t, a.store, convB.ID, custB, "b1", msTime((seedBaseMS + 4000)))
+	seedMessage(t, a.store, convB.ID, custB, "b2", msTime((seedBaseMS + 5000)))
 	require.NoError(t, a.store.AdvanceReadSeq(context.Background(), convB.ID, me, 1))
 	// C：消息被 TTL 清空 → 会话仍可见、未读 0、排序置后
-	seedMessage(t, a.store, convC.ID, custC, "c1", msTime(1764115206000))
+	seedMessage(t, a.store, convC.ID, custC, "c1", msTime((seedBaseMS + 6000)))
 	_, err := a.client.Database(a.dbName).Collection(model.CollMessages).
 		DeleteMany(context.Background(), bson.M{"conversation_id": convC.ID})
 	require.NoError(t, err)
@@ -66,7 +66,7 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: fmt.Sprintf("noise-%03d", i%50), Seq: uint64(i/50 + 1),
 			Kind: model.KindText, Payload: "n", ClientMsgID: fmt.Sprintf("n%d", i),
-			SenderID: "noise", SentAt: msTime(1764115200000 + int64(i)),
+			SenderID: "noise", SentAt: msTime(seedBaseMS + int64(i)),
 		})
 		require.NoError(t, err)
 	}
@@ -106,14 +106,14 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		for _, seq := range []uint64{1, 2} {
 			_, err := a.store.InsertMessage(context.Background(), &model.Message{
 				ConversationID: conv.ID, Seq: seq, Kind: model.KindText, Payload: fmt.Sprintf("s%d", seq),
-				ClientMsgID: fmt.Sprintf("k%d", seq), SenderID: conv.CustomerID, SentAt: msTime(1764115200000),
+				ClientMsgID: fmt.Sprintf("k%d", seq), SenderID: conv.CustomerID, SentAt: msTime(seedBaseMS),
 			})
 			require.NoError(t, err)
 		}
 		// 逆序落库：seq=3 但 sent_at 更早 → 最新行仍是 seq=2
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: conv.ID, Seq: 3, Kind: model.KindText, Payload: "s3",
-			ClientMsgID: "k3", SenderID: conv.CustomerID, SentAt: msTime(1764115199000),
+			ClientMsgID: "k3", SenderID: conv.CustomerID, SentAt: msTime((seedBaseMS - 1000)),
 		})
 		require.NoError(t, err)
 		latest, err := a.store.LatestMessages(context.Background(), []string{conv.ID})
@@ -152,9 +152,9 @@ func TestCursorPagination_NoSkipNoDup(t *testing.T) {
 	// 45 条 inbox（前 10 条同毫秒，_id 决胜）
 	const total = 45
 	for i := range total {
-		at := msTime(1764115200000 + int64(i)*1000)
+		at := msTime(seedBaseMS + int64(i)*1000)
 		if i < 10 {
-			at = msTime(1764115200000)
+			at = msTime(seedBaseMS)
 		}
 		_, err := a.store.InsertNotifications(context.Background(), []*model.Notification{{
 			UserID: uid, Type: model.NtfDepositPaid, Title: fmt.Sprintf("t%d", i), Body: "b",
@@ -170,12 +170,12 @@ func TestCursorPagination_NoSkipNoDup(t *testing.T) {
 		convs = append(convs, c.ID)
 		if i == 0 {
 			for j := range 45 {
-				seedMessage(t, a.store, c.ID, c.CustomerID, fmt.Sprintf("m%d", j), msTime(1764115200000+int64(j)*1000))
+				seedMessage(t, a.store, c.ID, c.CustomerID, fmt.Sprintf("m%d", j), msTime(seedBaseMS+int64(j)*1000))
 			}
 		} else if i == 1 {
-			seedMessage(t, a.store, c.ID, c.CustomerID, "x", msTime(1764115209000))
+			seedMessage(t, a.store, c.ID, c.CustomerID, "x", msTime((seedBaseMS + 9000)))
 		} else {
-			seedMessage(t, a.store, c.ID, c.CustomerID, "y", msTime(1764115210000))
+			seedMessage(t, a.store, c.ID, c.CustomerID, "y", msTime((seedBaseMS + 10000)))
 			_, err := a.client.Database(a.dbName).Collection(model.CollMessages).
 				DeleteMany(context.Background(), bson.M{"conversation_id": c.ID})
 			require.NoError(t, err)
@@ -183,9 +183,9 @@ func TestCursorPagination_NoSkipNoDup(t *testing.T) {
 	}
 	// 5 条死信（含同毫秒）
 	for i := range 5 {
-		at := msTime(1764115200000 + int64(i)*1000)
+		at := msTime(seedBaseMS + int64(i)*1000)
 		if i < 2 {
-			at = msTime(1764115200000)
+			at = msTime(seedBaseMS)
 		}
 		_, err := a.store.InsertDeadLetter(context.Background(), &model.DeadLetter{
 			ID: fmt.Sprintf("dl-%d", i), EventID: fmt.Sprintf("dle-%d", i), EventType: "order.shipped",

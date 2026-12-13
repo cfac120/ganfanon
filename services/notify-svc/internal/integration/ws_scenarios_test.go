@@ -149,7 +149,7 @@ func TestMust_ReadSeqMonotonic(t *testing.T) {
 
 	conv := seedConversation(t, a.store, customer, sales)
 	for i := 1; i <= 5; i++ {
-		seedMessage(t, a.store, conv.ID, customer, fmt.Sprintf("m%d", i), msTime(1764115200000+int64(i)*1000))
+		seedMessage(t, a.store, conv.ID, customer, fmt.Sprintf("m%d", i), msTime(seedBaseMS+int64(i)*1000))
 	}
 
 	post := func(userID, role, body string) int {

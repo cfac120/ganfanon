@@ -86,7 +86,7 @@ func TestUnreadAggregate_LookupUsesIndex(t *testing.T) {
 	}{{1, custA}, {3, custA}, {4, me}} {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: convA.ID, Seq: s.seq, Kind: model.KindText, Payload: "x",
-			ClientMsgID: fmt.Sprintf("a%d", s.seq), SenderID: s.sender, SentAt: msTime(1764115200000 + int64(s.seq)),
+			ClientMsgID: fmt.Sprintf("a%d", s.seq), SenderID: s.sender, SentAt: msTime(seedBaseMS + int64(s.seq)),
 		})
 		require.NoError(t, err)
 	}
@@ -96,7 +96,7 @@ func TestUnreadAggregate_LookupUsesIndex(t *testing.T) {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: fmt.Sprintf("noise-%03d", i%50), Seq: uint64(i/50 + 1),
 			Kind: model.KindText, Payload: "n", ClientMsgID: fmt.Sprintf("n%d", i),
-			SenderID: "noise", SentAt: msTime(1764115200000 + int64(i)),
+			SenderID: "noise", SentAt: msTime(seedBaseMS + int64(i)),
 		})
 		require.NoError(t, err)
 	}
@@ -119,8 +119,8 @@ func TestLatestMessagesPipelines_NoBlockingSort(t *testing.T) {
 	a.seedUser(me, jwtx.RoleSales, "", "s@example.com")
 	a.seedUser(cust, jwtx.RoleCustomer, me, "a@example.com")
 	conv := seedConversation(t, a.store, cust, me)
-	seedMessage(t, a.store, conv.ID, cust, "m1", msTime(1764115200000))
-	seedMessage(t, a.store, conv.ID, cust, "m2", msTime(1764115200000)) // 同 sent_at：seq 决胜
+	seedMessage(t, a.store, conv.ID, cust, "m1", msTime(seedBaseMS))
+	seedMessage(t, a.store, conv.ID, cust, "m2", msTime(seedBaseMS)) // 同 sent_at：seq 决胜
 	// 铺足量噪声消息：极小集合上成本模型会选 COLLSCAN（同 TestUnreadAggregate_UsesIndex），
 	// 数据量足够才能证明 $match 走 {conversation_id, seq} 索引。
 	const noise = 2000
@@ -128,7 +128,7 @@ func TestLatestMessagesPipelines_NoBlockingSort(t *testing.T) {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: fmt.Sprintf("noise-%03d", i%50), Seq: uint64(i/50 + 1),
 			Kind: model.KindText, Payload: "n", ClientMsgID: fmt.Sprintf("n%d", i),
-			SenderID: "noise", SentAt: msTime(1764115200000 + int64(i)),
+			SenderID: "noise", SentAt: msTime(seedBaseMS + int64(i)),
 		})
 		require.NoError(t, err)
 	}
