@@ -102,6 +102,11 @@ clean: ## 清理构建产物
 	@find services -name '*.test' -delete
 	@find services -type f -executable -not -name '*.sh' -not -name '*.js' -path '*/cmd/*' -delete 2>/dev/null || true
 
+# === E2E 黑盒测试（独立 module，GOWORK=off；不含在 make test 中，须显式运行）===
+# 总述 §5.2：显式列包、-p=1 串行；运行前置 = 全栈已按准备链启动。
+e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
+
 setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已有文件）
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env"; else echo ".env already exists, skipping"; fi
 	@# 日志卷挂载锚点：由开发者身份预创建（容器以 ${HOST_UID} 运行，见 docker-compose.yml；INF7）
