@@ -4,7 +4,6 @@ package integration
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	productv1 "github.com/cfac120/ganfanon/proto/gen/go/product/v1"
 	"github.com/cfac120/ganfanon/services/order-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/order-svc/internal/order"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,8 +31,29 @@ func validInput(key string) order.CreateOrderInput {
 	}
 }
 
+// newKey 生成并发唯一的幂等键（UUIDv4，OR16 合法 UUID）。曾用 time.Now().UnixNano()%1e12，
+// CI 粗时钟下并发碰撞 → 幂等命中返回首单 → TestOrderSequence_Concurrent 误判重号。
 func newKey() string {
-	return fmt.Sprintf("11111111-1111-4111-8111-%012d", time.Now().UnixNano()%1e12)
+	return uuid.NewString()
+}
+
+// TestNewKey_UniqueUnderConcurrency 锁定根因：newKey 是幂等键，必须并发唯一。
+// 旧实现用 time.Now().UnixNano()%1e12，CI 粗时钟下并发 goroutine 取到同一纳秒 → 同键 →
+// 第二单走幂等命中返回首单 OrderNo → TestOrderSequence_Concurrent 误判「重号」。
+func TestNewKey_UniqueUnderConcurrency(t *testing.T) {
+	const n = 500
+	keys := make([]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); keys[i] = newKey() }(i)
+	}
+	wg.Wait()
+	seen := make(map[string]bool, n)
+	for _, k := range keys {
+		require.False(t, seen[k], "newKey 并发碰撞（幂等键须唯一）: %s", k)
+		seen[k] = true
+	}
 }
 
 // TestOrderCreate_FullChain — CR1–CR4：完整下单链路 + ContractRender 逐字段（CT2）。
