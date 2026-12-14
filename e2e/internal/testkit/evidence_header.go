@@ -75,7 +75,9 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// hashTree 对目录下全部文件按名排序，依次追加 name+\0+内容取 SHA-256（与覆盖台账 E 段口径一致）。
+// hashTree 对目录下全部文件按**相对路径**排序，依次追加「相对路径 + \0 + 内容」取 SHA-256。
+// 口径：proto/gen 全文件树指纹（与覆盖台账 E 段「四服务 git diff + 未跟踪文件」口径不同，
+// 不可互相套用）；用相对路径以保证跨克隆路径可复算。
 func hashTree(root string) (string, error) {
 	var files []string
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
@@ -90,14 +92,22 @@ func hashTree(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sort.Strings(files)
-	h := sha256.New()
+	rels := make([]string, 0, len(files))
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		rel, relErr := filepath.Rel(root, f)
+		if relErr != nil {
+			return "", relErr
+		}
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	h := sha256.New()
+	for _, rel := range rels {
+		data, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
 			return "", err
 		}
-		h.Write([]byte(f))
+		h.Write([]byte(rel))
 		h.Write([]byte{0})
 		h.Write(data)
 	}

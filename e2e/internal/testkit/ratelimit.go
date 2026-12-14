@@ -20,17 +20,17 @@ var ErrBlocked = errors.New("BLOCKED: 预算/闸门拒绝")
 var shanghai = time.FixedZone("Asia/Shanghai", 8*3600)
 
 const (
-	negativeLoginBudget = 15 // 保守滚动 1h 窗口预算（服务端固定窗口 20 锁 900s，U5）
-	negativeLoginWindow = time.Hour
-	otpCooldown         = 60 * time.Second
-	otpDailyMax         = 10
-	loginFailDailyMax   = 5
-	presignDailyMax     = 50
-	presignInflightMax  = 5
-	defaultGlobalRPS    = 8  // < IP 桶 10
-	defaultGlobalBurst  = 15 // >= 阶段9全局齐射 15，<= IP 桶 burst 20
-	defaultAccountRPS   = 4  // < 最低角色桶 customer 5
-	defaultAccountBurst = 6  // >= 单客户齐射 6，<= customer 桶 burst 10
+	defaultNegativeLoginBudget = 15 // 保守滚动 1h 窗口预算（服务端固定窗口 20 锁 900s，U5）
+	negativeLoginWindow        = time.Hour
+	otpCooldown                = 60 * time.Second
+	otpDailyMax                = 10
+	loginFailDailyMax          = 5
+	presignDailyMax            = 50
+	presignInflightMax         = 5
+	defaultGlobalRPS           = 8  // < IP 桶 10
+	defaultGlobalBurst         = 15 // >= 阶段9全局齐射 15，<= IP 桶 burst 20
+	defaultAccountRPS          = 4  // < 最低角色桶 customer 5
+	defaultAccountBurst        = 6  // >= 单客户齐射 6，<= customer 桶 burst 10
 )
 
 // RateLimiter 两层令牌桶：全局（IP 桶下）+ 按账号（角色桶下）。所有 HTTP 统一经过。
@@ -92,15 +92,20 @@ type budgetState struct {
 
 // Budget 登记负向登录 IP 预算与按邮箱/账号独立闸门（纪律 2）。各闸分别累计、不混计。
 type Budget struct {
-	mu        sync.Mutex
-	statePath string
-	now       func() time.Time
-	state     budgetState
+	mu                  sync.Mutex
+	statePath           string
+	now                 func() time.Time
+	negativeLoginBudget int
+	state               budgetState
 }
 
-// NewBudget 加载持久化状态（不存在则空），now 注入时钟便于测试日界/窗口。
-func NewBudget(statePath string, now func() time.Time) (*Budget, error) {
-	b := &Budget{statePath: statePath, now: now}
+// NewBudget 加载持久化状态（不存在则空），now 注入时钟便于测试日界/窗口；
+// negativeLoginBudget 来自 E2E_NEGATIVE_LOGIN_BUDGET（总述 §5.4），不再硬编码。
+func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) (*Budget, error) {
+	if negativeLoginBudget <= 0 {
+		return nil, fmt.Errorf("负向登录预算须为正整数，got %d", negativeLoginBudget)
+	}
+	b := &Budget{statePath: statePath, now: now, negativeLoginBudget: negativeLoginBudget}
 	b.state.OTP = map[string][]int64{}
 	b.state.LoginFail = map[string][]int64{}
 	b.state.Presign = map[string][]int64{}
@@ -169,7 +174,7 @@ func (b *Budget) RemainingNegativeLogin() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.state.NegativeLogin = pruneWindow(b.state.NegativeLogin, b.now(), negativeLoginWindow)
-	return negativeLoginBudget - len(b.state.NegativeLogin)
+	return b.negativeLoginBudget - len(b.state.NegativeLogin)
 }
 
 // ConsumeNegativeLogin 登记一次负向登录；超预算返回 ErrBlocked（不继续发请求）。
@@ -178,8 +183,8 @@ func (b *Budget) ConsumeNegativeLogin() error {
 	defer b.mu.Unlock()
 	now := b.now()
 	b.state.NegativeLogin = pruneWindow(b.state.NegativeLogin, now, negativeLoginWindow)
-	if len(b.state.NegativeLogin) >= negativeLoginBudget {
-		return fmt.Errorf("%w: 负向登录 IP 预算 %d 已耗尽（滚动 1h）", ErrBlocked, negativeLoginBudget)
+	if len(b.state.NegativeLogin) >= b.negativeLoginBudget {
+		return fmt.Errorf("%w: 负向登录 IP 预算 %d 已耗尽（滚动 1h）", ErrBlocked, b.negativeLoginBudget)
 	}
 	b.state.NegativeLogin = append(b.state.NegativeLogin, now.UnixNano())
 	return b.save()
@@ -203,12 +208,12 @@ func (b *Budget) CheckOTP(email string) error {
 	return nil
 }
 
-// RecordOTP 登记一次 OTP 发送。
-func (b *Budget) RecordOTP(email string) {
+// RecordOTP 登记一次 OTP 发送；持久化失败返回 error（跨轮累计不得静默失效）。
+func (b *Budget) RecordOTP(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.state.OTP[email] = append(b.state.OTP[email], b.now().UnixNano())
-	_ = b.save()
+	return b.save()
 }
 
 // CheckLoginFail 校验邮箱登录失败闸门：上海自然日 5 次。
@@ -221,12 +226,12 @@ func (b *Budget) CheckLoginFail(email string) error {
 	return nil
 }
 
-// RecordLoginFail 登记一次登录失败。
-func (b *Budget) RecordLoginFail(email string) {
+// RecordLoginFail 登记一次登录失败；持久化失败返回 error。
+func (b *Budget) RecordLoginFail(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.state.LoginFail[email] = append(b.state.LoginFail[email], b.now().UnixNano())
-	_ = b.save()
+	return b.save()
 }
 
 // CheckPresign 校验预签名闸门：在飞 5 + 上海自然日 50（GC29a）。
@@ -242,21 +247,21 @@ func (b *Budget) CheckPresign(userID string) error {
 	return nil
 }
 
-// RecordPresign 登记一次预签名签发（在飞 +1）。
-func (b *Budget) RecordPresign(userID string) {
+// RecordPresign 登记一次预签名签发（在飞 +1）；持久化失败返回 error。
+func (b *Budget) RecordPresign(userID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.state.Presign[userID] = append(b.state.Presign[userID], b.now().UnixNano())
 	b.state.PresignInflight[userID]++
-	_ = b.save()
+	return b.save()
 }
 
-// ReleasePresign 释放一个在飞预签名额度。
-func (b *Budget) ReleasePresign(userID string) {
+// ReleasePresign 释放一个在飞预签名额度；持久化失败返回 error。
+func (b *Budget) ReleasePresign(userID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.state.PresignInflight[userID] > 0 {
 		b.state.PresignInflight[userID]--
 	}
-	_ = b.save()
+	return b.save()
 }

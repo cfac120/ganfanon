@@ -2,11 +2,22 @@ package testkit
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
+	"time"
 )
+
+// allowAnyPresignURL 单测用：把预签名 URL 校验换成放行（httptest 端口非 9000）。
+func allowAnyPresignURL(t *testing.T) {
+	t.Helper()
+	orig := presignURLValidator
+	presignURLValidator = func(string) error { return nil }
+	t.Cleanup(func() { presignURLValidator = orig })
+}
 
 func TestValidateLocalRustFSURL(t *testing.T) {
 	for _, ok := range []string{"http://localhost:9000/bucket/key", "http://127.0.0.1:9000/b/k?X-Amz-Signature=x"} {
@@ -21,7 +32,18 @@ func TestValidateLocalRustFSURL(t *testing.T) {
 	}
 }
 
+// TestPutPresigned_RejectsNonLocalURL 校验与执行不得分离：远程 URL 在发请求前即被拒。
+func TestPutPresigned_RejectsNonLocalURL(t *testing.T) {
+	if _, err := PutPresigned(context.Background(), "http://remote.example.com:9000/b/k", "image/jpeg", []byte("x")); err == nil {
+		t.Error("远程预签名 URL 应在发请求前被拒")
+	}
+	if _, _, err := GetPresigned(context.Background(), "http://remote.example.com:9000/b/k"); err == nil {
+		t.Error("远程预签名 GET URL 应在发请求前被拒")
+	}
+}
+
 func TestPutPresigned_ContentTypePassthrough(t *testing.T) {
+	allowAnyPresignURL(t)
 	var gotCT, gotMethod string
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +63,7 @@ func TestPutPresigned_ContentTypePassthrough(t *testing.T) {
 }
 
 func TestGetPresigned(t *testing.T) {
+	allowAnyPresignURL(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
 			t.Errorf("method %s != GET", r.Method)
@@ -54,5 +77,29 @@ func TestGetPresigned(t *testing.T) {
 	}
 	if status != 200 || string(body) != "downloaded" {
 		t.Errorf("GET 不符: status=%d body=%s", status, body)
+	}
+}
+
+// TestAcquirePresign_QuotaLedger GC29a 配额记账：在飞 5 与日 50 由 media 入口统一登记/释放。
+func TestAcquirePresign_QuotaLedger(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	const u = "admin-e2e"
+	for i := 0; i < 5; i++ {
+		if err := AcquirePresign(b, u); err != nil {
+			t.Fatalf("AcquirePresign %d: %v", i, err)
+		}
+	}
+	if err := AcquirePresign(b, u); !errors.Is(err, ErrBlocked) {
+		t.Errorf("第 6 个在飞 err = %v, want ErrBlocked（在飞 5）", err)
+	}
+	if err := ReleasePresign(b, u); err != nil {
+		t.Fatalf("ReleasePresign: %v", err)
+	}
+	if err := AcquirePresign(b, u); err != nil {
+		t.Errorf("释放后应可再签发: %v", err)
 	}
 }

@@ -4,7 +4,6 @@ package smoke
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -23,9 +22,7 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GET %s 失败（Gateway 是否已启动？base=%s）: %v", p, kit.Cfg.BaseURL, err)
 			}
-			if resp.Status != http.StatusNotFound {
-				t.Errorf("API_DOCS_ENABLED=false 时 %s status=%d, want 404", p, resp.Status)
-			}
+			testkit.ExpectStatus(t, resp, http.StatusNotFound)
 		}
 		return
 	}
@@ -34,13 +31,10 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /api/docs/openapi.json 失败（Gateway 是否已启动？base=%s）: %v", kit.Cfg.BaseURL, err)
 	}
-	if resp.Status != http.StatusOK {
-		t.Fatalf("GET /api/docs/openapi.json status=%d, want 200（body=%s）", resp.Status, truncate(resp.Body))
-	}
+	testkit.ExpectStatus(t, resp, http.StatusOK)
+
 	var doc map[string]any
-	if err := json.Unmarshal(resp.Body, &doc); err != nil {
-		t.Fatalf("OpenAPI 响应非合法 JSON: %v", err)
-	}
+	testkit.DecodeJSON(t, resp, &doc)
 	if doc["openapi"] != "3.1.0" {
 		t.Errorf("openapi 版本 = %v, want 3.1.0", doc["openapi"])
 	}
@@ -51,40 +45,18 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 }
 
 // TestSmoke_ProtectedEndpointNoTokenIs401 验证受保护端点无 token 返回 401 标准错误体
-// （code=40100，含非空 trace_id；E5/E10⑦）。
+// （code=40100，含非空 trace_id 与非空 message；E5/E10⑦）。
 func TestSmoke_ProtectedEndpointNoTokenIs401(t *testing.T) {
 	kit := testkit.New(t)
 	resp, err := kit.HTTP.Do(context.Background(), testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/users/me"})
 	if err != nil {
 		t.Fatalf("GET /api/v1/users/me 失败（Gateway 是否已启动？base=%s）: %v", kit.Cfg.BaseURL, err)
 	}
-	if resp.Status != http.StatusUnauthorized {
-		t.Fatalf("无 token 访问受保护端点 status=%d, want 401（body=%s）", resp.Status, truncate(resp.Body))
-	}
-	var body struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		TraceID string `json:"trace_id"`
-	}
-	if err := json.Unmarshal(resp.Body, &body); err != nil {
-		t.Fatalf("401 错误体非标准 JSON envelope: %v（body=%s）", err, truncate(resp.Body))
-	}
-	if body.Code != 40100 {
-		t.Errorf("错误 code=%d, want 40100", body.Code)
-	}
-	if body.TraceID == "" {
-		t.Errorf("错误体 trace_id 为空（须非空）")
-	}
+	// ExpectError 验 HTTP + code + 非空 trace_id + 非空 message + details 排他边界。
+	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
+
 	// 阶段3：冒烟经两层限速跑通，非预期 gateway 429 计数=0（纪律2）。
 	if got := kit.HTTP.Unexpected429Count(); got != 0 {
 		t.Errorf("非预期 429 计数 = %d, want 0", got)
 	}
-}
-
-func truncate(b []byte) string {
-	const max = 256
-	if len(b) > max {
-		return string(b[:max]) + "…"
-	}
-	return string(b)
 }

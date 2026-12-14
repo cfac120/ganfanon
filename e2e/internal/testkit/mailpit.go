@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -15,7 +16,18 @@ type MailAttachment struct {
 	ContentType string `json:"ContentType"`
 }
 
-// MailMessage 是 Mailpit 邮件（证据只留 ID + 脱敏元数据，不落明文 OTP，GC46）。
+// MailSummary 是列表端点 GET /api/v1/messages 的消息摘要。该端点的 Attachments 是附件
+// **计数**（数字），与详情端点的数组不同，故与 MailMessage 分开建模（实测：数字解码进
+// []MailAttachment 会使整个列表解码失败）。摘要不含 Text，提取 OTP 须再取详情。
+type MailSummary struct {
+	ID          string        `json:"ID"`
+	Subject     string        `json:"Subject"`
+	To          []mailAddress `json:"To"`
+	Attachments int           `json:"Attachments"`
+}
+
+// MailMessage 是详情端点 GET /api/v1/message/{id} 的邮件全文（含正文与附件元数据）。
+// 证据只留 ID + 脱敏元数据，不落明文 OTP（GC46）。
 type MailMessage struct {
 	ID          string           `json:"ID"`
 	Subject     string           `json:"Subject"`
@@ -28,14 +40,19 @@ type mailAddress struct {
 	Address string `json:"Address"`
 }
 
-// Recipients 返回收件人地址列表。
-func (m *MailMessage) Recipients() []string {
-	out := make([]string, 0, len(m.To))
-	for _, a := range m.To {
+func recipientsOf(to []mailAddress) []string {
+	out := make([]string, 0, len(to))
+	for _, a := range to {
 		out = append(out, a.Address)
 	}
 	return out
 }
+
+// Recipients 返回收件人地址列表。
+func (m *MailSummary) Recipients() []string { return recipientsOf(m.To) }
+
+// Recipients 返回收件人地址列表。
+func (m *MailMessage) Recipients() []string { return recipientsOf(m.To) }
 
 // MailpitClient 读 Mailpit HTTP API（:8025），不直连 SMTP。
 type MailpitClient struct {
@@ -63,10 +80,10 @@ func (c *MailpitClient) getJSON(ctx context.Context, path string, dst any) error
 	return json.NewDecoder(resp.Body).Decode(dst)
 }
 
-// ListMessages 拉取最近邮件列表。
-func (c *MailpitClient) ListMessages(ctx context.Context) ([]MailMessage, error) {
+// ListMessages 拉取最近邮件摘要列表（Attachments 为计数；正文与附件元数据须经 GetMessage 取）。
+func (c *MailpitClient) ListMessages(ctx context.Context) ([]MailSummary, error) {
 	var wrap struct {
-		Messages []MailMessage `json:"messages"`
+		Messages []MailSummary `json:"messages"`
 	}
 	if err := c.getJSON(ctx, "/api/v1/messages", &wrap); err != nil {
 		return nil, err
@@ -83,9 +100,10 @@ func (c *MailpitClient) GetMessage(ctx context.Context, id string) (*MailMessage
 	return &m, nil
 }
 
-// WaitForMessage 按收件人 + 主题有界轮询（避免读历史邮件），首次立即检查。
-func (c *MailpitClient) WaitForMessage(ctx context.Context, recipient, subject string, budget time.Duration) (*MailMessage, error) {
-	var found *MailMessage
+// WaitForMessage 按 RunID + 收件人 + 主题有界轮询（避免读历史邮件），首次立即检查；
+// 命中摘要后取详情返回（含正文与附件元数据）。runID 为空时不按 RunID 过滤。
+func (c *MailpitClient) WaitForMessage(ctx context.Context, runID, recipient, subject string, budget time.Duration) (*MailMessage, error) {
+	var foundID string
 	err := Eventually(ctx, budget, 500*time.Millisecond, func() (bool, string, error) {
 		msgs, err := c.ListMessages(ctx)
 		if err != nil {
@@ -96,10 +114,14 @@ func (c *MailpitClient) WaitForMessage(ctx context.Context, recipient, subject s
 				continue
 			}
 			for _, addr := range msgs[i].Recipients() {
-				if addr == recipient {
-					found = &msgs[i]
-					return true, found.ID, nil
+				if addr != recipient {
+					continue
 				}
+				if runID != "" && !strings.Contains(addr, runID) && !strings.Contains(subject, runID) {
+					continue
+				}
+				foundID = msgs[i].ID
+				return true, foundID, nil
 			}
 		}
 		return false, "no matching message", nil
@@ -107,7 +129,11 @@ func (c *MailpitClient) WaitForMessage(ctx context.Context, recipient, subject s
 	if err != nil {
 		return nil, fmt.Errorf("等待邮件（recipient=%s subject=%q）: %w", MaskEmailInString(recipient), subject, err)
 	}
-	return found, nil
+	msg, err := c.GetMessage(ctx, foundID)
+	if err != nil {
+		return nil, fmt.Errorf("取邮件详情（id=%s）: %w", foundID, err)
+	}
+	return msg, nil
 }
 
 var otpRe = regexp.MustCompile(`\d{6}`)

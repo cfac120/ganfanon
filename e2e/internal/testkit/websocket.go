@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"testing"
 
 	"github.com/gorilla/websocket"
 )
@@ -110,8 +111,9 @@ type WSClient struct {
 	conn *websocket.Conn
 }
 
-// DialWS 建连；autoPong=false 时挂 NoAutoPongHandler（禁自动回 pong）。
-func DialWS(ctx context.Context, url string, autoPong bool) (*WSClient, error) {
+// DialWS 建连并注册 t.Cleanup 关闭（阶段 4.5）；autoPong=false 时挂 NoAutoPongHandler（禁自动回 pong）。
+func DialWS(t *testing.T, ctx context.Context, url string, autoPong bool) (*WSClient, error) {
+	t.Helper()
 	d := websocket.Dialer{}
 	conn, _, err := d.DialContext(ctx, url, nil)
 	if err != nil {
@@ -121,8 +123,12 @@ func DialWS(ctx context.Context, url string, autoPong bool) (*WSClient, error) {
 	if !autoPong {
 		conn.SetPingHandler(NoAutoPongHandler())
 	}
+	t.Cleanup(func() { _ = c.Close() })
 	return c, nil
 }
+
+// SetPongHandler 暴露 pong handler（观测服务端心跳回 pong，N7）；须在启动读循环前设置。
+func (c *WSClient) SetPongHandler(h func(string) error) { c.conn.SetPongHandler(h) }
 
 // ReadFrame 读一帧并解析类型。
 func (c *WSClient) ReadFrame() (*Frame, error) {

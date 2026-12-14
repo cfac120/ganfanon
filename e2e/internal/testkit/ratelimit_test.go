@@ -43,7 +43,7 @@ func TestRateLimiter_AccountThrottlesBelow5rps(t *testing.T) {
 
 func newTestBudget(t *testing.T, now *time.Time) *Budget {
 	t.Helper()
-	b, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return *now })
+	b, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return *now }, defaultNegativeLoginBudget)
 	if err != nil {
 		t.Fatalf("NewBudget: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestBudget_NegativeLoginBlockedAndReadable(t *testing.T) {
 func TestBudget_NegativeLoginPersistsAcrossReload(t *testing.T) {
 	now := time.Unix(1764115200, 0).UTC()
 	path := filepath.Join(t.TempDir(), "budget.json")
-	b1, err := NewBudget(path, func() time.Time { return now })
+	b1, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestBudget_NegativeLoginPersistsAcrossReload(t *testing.T) {
 		}
 	}
 	// 同一 1h 内第二次启动：计数延续而非归零。
-	b2, err := NewBudget(path, func() time.Time { return now.Add(10 * time.Minute) })
+	b2, err := NewBudget(path, func() time.Time { return now.Add(10 * time.Minute) }, defaultNegativeLoginBudget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,9 @@ func TestBudget_OTPCooldownAndDaily(t *testing.T) {
 	if err := b.CheckOTP(email); err != nil {
 		t.Fatalf("first OTP: %v", err)
 	}
-	b.RecordOTP(email)
+	if err := b.RecordOTP(email); err != nil {
+		t.Fatalf("RecordOTP: %v", err)
+	}
 	now = now.Add(30 * time.Second)
 	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
 		t.Errorf("OTP within 60s cooldown err = %v, want ErrBlocked", err)
@@ -130,7 +132,9 @@ func TestBudget_OTPCooldownAndDaily(t *testing.T) {
 		if err := b.CheckOTP(email); err != nil {
 			t.Fatalf("OTP %d: %v", i+2, err)
 		}
-		b.RecordOTP(email)
+		if err := b.RecordOTP(email); err != nil {
+			t.Fatalf("RecordOTP %d: %v", i+2, err)
+		}
 	}
 	now = now.Add(61 * time.Second)
 	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
@@ -146,7 +150,9 @@ func TestBudget_LoginFailDaily(t *testing.T) {
 		if err := b.CheckLoginFail(email); err != nil {
 			t.Fatalf("login fail %d: %v", i, err)
 		}
-		b.RecordLoginFail(email)
+		if err := b.RecordLoginFail(email); err != nil {
+			t.Fatalf("RecordLoginFail %d: %v", i, err)
+		}
 	}
 	if err := b.CheckLoginFail(email); !errors.Is(err, ErrBlocked) {
 		t.Errorf("6th login fail err = %v, want ErrBlocked (日5)", err)
@@ -162,27 +168,62 @@ func TestBudget_PresignDailyAndInflight(t *testing.T) {
 		if err := b.CheckPresign(u); err != nil {
 			t.Fatalf("presign inflight %d: %v", i, err)
 		}
-		b.RecordPresign(u)
+		if err := b.RecordPresign(u); err != nil {
+			t.Fatalf("RecordPresign %d: %v", i, err)
+		}
 	}
 	if err := b.CheckPresign(u); !errors.Is(err, ErrBlocked) {
 		t.Errorf("6th inflight err = %v, want ErrBlocked (在飞5)", err)
 	}
-	b.ReleasePresign(u)
+	if err := b.ReleasePresign(u); err != nil {
+		t.Fatalf("ReleasePresign: %v", err)
+	}
 	if err := b.CheckPresign(u); err != nil {
 		t.Errorf("after release: %v", err)
 	}
-	b.RecordPresign(u)
+	if err := b.RecordPresign(u); err != nil {
+		t.Fatalf("RecordPresign: %v", err)
+	}
 	// 日配额 50：释放在飞后继续发到第 51 次被拒。
 	for i := 0; i < 44; i++ {
-		b.ReleasePresign(u)
+		if err := b.ReleasePresign(u); err != nil {
+			t.Fatalf("ReleasePresign %d: %v", i, err)
+		}
 		if err := b.CheckPresign(u); err != nil {
 			t.Fatalf("presign daily %d: %v", i+7, err)
 		}
-		b.RecordPresign(u)
+		if err := b.RecordPresign(u); err != nil {
+			t.Fatalf("RecordPresign %d: %v", i+7, err)
+		}
 	}
-	b.ReleasePresign(u)
+	if err := b.ReleasePresign(u); err != nil {
+		t.Fatalf("ReleasePresign: %v", err)
+	}
 	if err := b.CheckPresign(u); !errors.Is(err, ErrBlocked) {
 		t.Errorf("51st presign same day err = %v, want ErrBlocked (日50)", err)
+	}
+}
+
+// TestBudget_NegativeLoginBudgetFromConfig 预算额度来自配置（E2E_NEGATIVE_LOGIN_BUDGET），不硬编码。
+func TestBudget_NegativeLoginBudgetFromConfig(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return now }, 3)
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	if got := b.RemainingNegativeLogin(); got != 3 {
+		t.Errorf("remaining = %d, want 3", got)
+	}
+	for i := 0; i < 3; i++ {
+		if err := b.ConsumeNegativeLogin(); err != nil {
+			t.Fatalf("consume %d: %v", i, err)
+		}
+	}
+	if err := b.ConsumeNegativeLogin(); !errors.Is(err, ErrBlocked) {
+		t.Errorf("第 4 次 err = %v, want ErrBlocked（预算 3）", err)
+	}
+	if _, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return now }, 0); err == nil {
+		t.Error("非正预算应报错")
 	}
 }
 

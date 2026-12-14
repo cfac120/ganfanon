@@ -31,17 +31,18 @@ func TestEvidenceHeader_WriteRead(t *testing.T) {
 }
 
 // TestCollectEvidenceHeader_RealEnv 实测：采集当前 commit/工作区/8 镜像 ID/契约 hash（须全栈运行 + 生成物在）。
+// 采集失败即证据不完整，Fatal 不 Skip（纪律 9 / 阶段 4.3）。
 func TestCollectEvidenceHeader_RealEnv(t *testing.T) {
 	root, err := findRepoRoot()
 	if err != nil {
-		t.Skipf("无仓库根: %v", err)
+		t.Fatalf("无仓库根: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "docs", "api", "openapi.json")); err != nil {
-		t.Skipf("openapi.json 未生成（先 make swag）: %v", err)
+		t.Fatalf("openapi.json 未生成（先 make swag）: %v", err)
 	}
 	h, err := CollectEvidenceHeader("run1", "TestX", root)
 	if err != nil {
-		t.Skipf("采集失败（须全栈运行）: %v", err)
+		t.Fatalf("采集失败（须全栈运行；证据不完整不得标 PASS）: %v", err)
 	}
 	if h.Commit == "" {
 		t.Error("commit 空")

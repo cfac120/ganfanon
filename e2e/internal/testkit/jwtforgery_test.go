@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -48,32 +49,38 @@ func TestForger_LegitShortExpValidThenExpired(t *testing.T) {
 	}
 }
 
-func TestForger_IllegalVectorsRejected(t *testing.T) {
+// TestForger_IllegalVectorsRejectedByReason 各非法向量须按**各自原因**被拒（阶段 4.6 判据），
+// 不只是「报错即可」。此处用标准库同口径校验器验证向量构造正确；服务端拒绝口径由阶段 8 的
+// REST/WS 握手用例承接（e2e 为独立 module，不得 import pkg/jwtx）。
+func TestForger_IllegalVectorsRejectedByReason(t *testing.T) {
 	f, _ := NewTokenForger(testSecret)
 	now := time.Now()
-	// 这些向量在验签/标准 claims 校验阶段即被拒。
 	for _, vec := range []struct {
 		name string
 		gen  func() (string, error)
+		want error
 	}{
-		{"alg=none", func() (string, error) { return f.AlgNone("u1") }},
-		{"non-HS256", func() (string, error) { return f.WrongAlg("u1") }},
-		{"wrong-signature", func() (string, error) { return f.WrongSignature("u1") }},
-		{"expired", func() (string, error) { return f.Expired("u1") }},
-		{"wrong-iss", func() (string, error) { return f.WrongIssuer("u1") }},
-		{"wrong-aud", func() (string, error) { return f.WrongAudience("u1") }},
+		{"alg=none", func() (string, error) { return f.AlgNone("u1") }, jwt.ErrTokenSignatureInvalid},
+		{"non-HS256", func() (string, error) { return f.WrongAlg("u1") }, jwt.ErrTokenSignatureInvalid},
+		{"wrong-signature", func() (string, error) { return f.WrongSignature("u1") }, jwt.ErrTokenSignatureInvalid},
+		{"expired", func() (string, error) { return f.Expired("u1") }, jwt.ErrTokenExpired},
+		{"wrong-iss", func() (string, error) { return f.WrongIssuer("u1") }, jwt.ErrTokenInvalidIssuer},
+		{"wrong-aud", func() (string, error) { return f.WrongAudience("u1") }, jwt.ErrTokenInvalidAudience},
 	} {
 		tok, err := vec.gen()
 		if err != nil {
 			t.Fatalf("%s gen: %v", vec.name, err)
 		}
-		if _, _, err := parseForged(tok, testSecret, now); err == nil {
-			t.Errorf("向量 %s 应被拒绝", vec.name)
+		if _, _, err := parseForged(tok, testSecret, now); !errors.Is(err, vec.want) {
+			t.Errorf("向量 %s err = %v, want %v（须按各自原因拒绝）", vec.name, err, vec.want)
 		}
 	}
 }
 
-func TestForger_TokenTypeIatKidRejected(t *testing.T) {
+// TestForger_TokenTypeIatKidVectorsConstructed token_type / iat / kid 三类向量在标准库层面
+// **不被拒绝**（token_type 由业务层判定、iat 不参与校验、kid 路由需双密钥配置），此处仅验证
+// 向量构造正确（验签通过且字段符合预期）；服务端拒绝口径由阶段 8 用例承接。
+func TestForger_TokenTypeIatKidVectorsConstructed(t *testing.T) {
 	f, _ := NewTokenForger(testSecret)
 	now := time.Now()
 	// token_type 非 access：验签通过但 token_type 判定拒。

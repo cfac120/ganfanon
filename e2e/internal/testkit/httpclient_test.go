@@ -117,8 +117,9 @@ func TestClient_EvidenceRecordsRequiredFields(t *testing.T) {
 func TestClient_EvidenceIsRedacted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "session=secret")
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"code":40100,"trace_id":"t1"}`))
+		_, _ = w.Write([]byte(`{"code":40100,"trace_id":"t1","access_token":"CANARY-ACCESS","email":"alice@example.com"}`))
 	}))
 	defer srv.Close()
 	c, dir := newTestClient(t, srv)
@@ -129,10 +130,59 @@ func TestClient_EvidenceIsRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Do error = %v", err)
 	}
-	ev := strings.ToLower(readEvidence(t, dir))
-	for _, forbidden := range []string{"authorization", "set-cookie", "refresh_token", "access_token", "super-secret-token", "session=secret"} {
+	ev := readEvidence(t, dir)
+	// 值一律不得落盘（键名自阶段 4 起合法出现，判据以 canary 值检索为准，总述 §7）。
+	for _, forbidden := range []string{"super-secret-token", "session=secret", "CANARY-ACCESS", "alice@example.com"} {
 		if strings.Contains(ev, forbidden) {
-			t.Errorf("evidence leaks forbidden key/value %q", forbidden)
+			t.Errorf("evidence leaks forbidden value %q: %s", forbidden, ev)
+		}
+	}
+	var entry struct {
+		Headers map[string]string `json:"headers"`
+		Body    string            `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(ev)), &entry); err != nil {
+		t.Fatalf("evidence not JSON line: %v (%q)", err, ev)
+	}
+	if entry.Headers["Set-Cookie"] != "[REDACTED]" {
+		t.Errorf("Set-Cookie 头未脱敏: %q", entry.Headers["Set-Cookie"])
+	}
+	if entry.Headers["Cache-Control"] != "no-store" {
+		t.Errorf("Cache-Control 应保留供断言: %q", entry.Headers["Cache-Control"])
+	}
+	if !strings.Contains(entry.Body, "[REDACTED]") {
+		t.Errorf("响应体副本未脱敏: %q", entry.Body)
+	}
+}
+
+func TestClient_Expected429NotCountedAsUnexpected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c, _ := newTestClient(t, srv)
+
+	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/x", BypassRateLimit: true}); err != nil {
+		t.Fatalf("Do(bypass) error = %v", err)
+	}
+	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/x"}); err != nil {
+		t.Fatalf("Do error = %v", err)
+	}
+	if got := c.Unexpected429Count(); got != 1 {
+		t.Errorf("Unexpected429Count = %d, want 1（仅非 bypass 请求计入）", got)
+	}
+	if got := c.Expected429Count(); got != 1 {
+		t.Errorf("Expected429Count = %d, want 1（bypass 请求单独登记）", got)
+	}
+}
+
+func TestClient_RejectsAbsolutePath(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	c, _ := newTestClient(t, srv)
+	for _, bad := range []string{"http://evil.example.com/x", "//evil.example.com/x"} {
+		if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: bad}); err == nil {
+			t.Errorf("path %q 应被拒绝（不得绕过 base URL 的 loopback 启动保护）", bad)
 		}
 	}
 }

@@ -55,13 +55,15 @@ func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 	if tid, _ := m["trace_id"].(string); tid == "" {
 		return nil, fmt.Errorf("错误体 trace_id 为空（须非空）")
 	}
-	if want.Message != "" {
-		if msg, _ := m["message"].(string); msg != want.Message {
-			return nil, fmt.Errorf("错误 message = %q, want %q", msg, want.Message)
-		}
+	// E5：错误体恒为 code/message/trace_id 三字段；⑯ 只断言 code 时 message 仍须存在且非空。
+	msg, _ := m["message"].(string)
+	if msg == "" {
+		return nil, fmt.Errorf("错误体 message 为空（E5：错误体恒为 code/message/trace_id 三字段）")
+	}
+	if want.Message != "" && msg != want.Message {
+		return nil, fmt.Errorf("错误 message = %q, want %q", msg, want.Message)
 	}
 	if len(want.MessageAnyOf) > 0 {
-		msg, _ := m["message"].(string)
 		matched := false
 		for _, alt := range want.MessageAnyOf {
 			if msg == alt {
@@ -154,10 +156,16 @@ func CheckOffsetPage(m map[string]any, total, page, pageSize int) error {
 	return nil
 }
 
-// CheckCursorPage 断言游标分页响应 items[]（next_cursor 缺省=无更多，合法）（C.5②）。
+// CheckCursorPage 断言游标分页响应 items[]，并验 next_cursor 形态（缺省=无更多，合法；
+// 存在则须为字符串）（C.5②）。
 func CheckCursorPage(m map[string]any) error {
 	if _, ok := m["items"].([]any); !ok {
 		return fmt.Errorf("游标分页缺 items[] 字段")
+	}
+	if v, ok := m["next_cursor"]; ok {
+		if _, isStr := v.(string); !isStr {
+			return fmt.Errorf("游标分页 next_cursor 须为字符串，实得 %T", v)
+		}
 	}
 	return nil
 }

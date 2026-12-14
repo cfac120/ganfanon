@@ -62,6 +62,20 @@ func TestRedact_NonSensitiveIdentifiersNotOverRedacted(t *testing.T) {
 	}
 }
 
+// TestRedact_HeaderNamesWithHyphen HTTP 头名用连字符（Set-Cookie / X-Api-Key），须与下划线同判。
+func TestRedact_HeaderNamesWithHyphen(t *testing.T) {
+	for _, k := range []string{"Set-Cookie", "set-cookie", "X-Api-Key", "Authorization", "X-Auth-Token"} {
+		if !IsSensitiveKey(k) {
+			t.Errorf("头名 %q 应判为敏感（连字符与下划线等价）", k)
+		}
+	}
+	for _, k := range []string{"X-Request-Id", "Content-Type", "Cache-Control", "Retry-After"} {
+		if IsSensitiveKey(k) {
+			t.Errorf("头名 %q 不应判为敏感", k)
+		}
+	}
+}
+
 func TestRedact_NestedAndSlice(t *testing.T) {
 	m := map[string]any{
 		"data": map[string]any{"access_token": "CANARY", "name": "ok"},

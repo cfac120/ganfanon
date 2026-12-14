@@ -65,15 +65,41 @@ func Load() (*Config, error) {
 	if runID == "" {
 		runID = defaultRunID()
 	}
+	// RunID 与 fixtures 命名空间同口径（1–12 字符 [A-Za-z0-9_-]）：它会拼进证据目录与
+	// 业务标识，非法值在 Load 即拒，不留到 fixture 阶段或拼出含分隔符的路径。
+	if !runIDRe.MatchString(runID) {
+		return nil, fmt.Errorf("E2E_RUN_ID %q 非法：须 1–12 字符 [A-Za-z0-9_-]", runID)
+	}
+
+	asyncTimeout, err := envDuration("E2E_ASYNC_TIMEOUT", 45*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	rateLimitRPS, err := envInt("E2E_RATE_LIMIT_RPS", 8)
+	if err != nil {
+		return nil, err
+	}
+	negativeLoginBudget, err := envInt("E2E_NEGATIVE_LOGIN_BUDGET", 15)
+	if err != nil {
+		return nil, err
+	}
+	apiDocsEnabled, err := envBool("E2E_API_DOCS_ENABLED", true)
+	if err != nil {
+		return nil, err
+	}
+	allowDisruption, err := envBool("E2E_ALLOW_DISRUPTION", false)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &Config{
 		RepoRoot:               root,
 		RunID:                  runID,
-		AsyncTimeout:           envDuration("E2E_ASYNC_TIMEOUT", 45*time.Second),
-		RateLimitRPS:           envInt("E2E_RATE_LIMIT_RPS", 8),
-		NegativeLoginBudget:    envInt("E2E_NEGATIVE_LOGIN_BUDGET", 15),
-		APIDocsEnabled:         envBool("E2E_API_DOCS_ENABLED", true),
-		AllowDisruption:        envBool("E2E_ALLOW_DISRUPTION", false),
+		AsyncTimeout:           asyncTimeout,
+		RateLimitRPS:           rateLimitRPS,
+		NegativeLoginBudget:    negativeLoginBudget,
+		APIDocsEnabled:         apiDocsEnabled,
+		AllowDisruption:        allowDisruption,
 		BootstrapAdminEmail:    os.Getenv("E2E_BOOTSTRAP_ADMIN_EMAIL"),
 		BootstrapAdminPassword: os.Getenv("E2E_BOOTSTRAP_ADMIN_PASSWORD"),
 		JWTSecret:              os.Getenv("E2E_JWT_SECRET"),
@@ -183,40 +209,43 @@ func envOr(key, def string) string {
 	return def
 }
 
-func envBool(key string, def bool) bool {
+// envBool 解析布尔环境变量；空串取默认值，非法值报错（不静默回落，避免配置笔误无提示）。
+func envBool(key string, def bool) (bool, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return def
+		return def, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return def
+		return def, fmt.Errorf("%s=%q 非法布尔值: %w", key, v, err)
 	}
-	return b
+	return b, nil
 }
 
-func envInt(key string, def int) int {
+// envInt 解析整型环境变量；空串取默认值，非法值报错。
+func envInt(key string, def int) (int, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return def
+		return def, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
-		return def
+		return def, fmt.Errorf("%s=%q 非法整数: %w", key, v, err)
 	}
-	return n
+	return n, nil
 }
 
-func envDuration(key string, def time.Duration) time.Duration {
+// envDuration 解析时长环境变量；空串取默认值，非法值报错。
+func envDuration(key string, def time.Duration) (time.Duration, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return def
+		return def, nil
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		return def
+		return def, fmt.Errorf("%s=%q 非法时长: %w", key, v, err)
 	}
-	return d
+	return d, nil
 }
 
 // genRunID 生成 ≤12 字符、[A-Za-z0-9_-] 的 RunID（YYMMDD + 6 位 hex），

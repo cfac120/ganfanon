@@ -8,14 +8,17 @@ import (
 	"sync"
 )
 
-// RequestEvidence 是每请求的脱敏证据记录（阶段 1：只记 method/path/status/duration/trace_id，
-// 不记请求头与响应体；GC46 禁入键一律不落盘）。path 已剥离 query，避免 token 泄漏。
+// RequestEvidence 是每请求的脱敏证据记录（method/path/status/duration/trace_id +
+// 脱敏后的响应头与响应体副本，阶段 4.1/4.3）。path 已剥离 query；头与体经 GC46 脱敏后落盘，
+// 禁入键的值一律为 [REDACTED]（键名本身合法出现，总述 §7 以 canary 值检索为准）。
 type RequestEvidence struct {
-	Method     string `json:"method"`
-	Path       string `json:"path"`
-	Status     int    `json:"status"`
-	DurationMS int64  `json:"duration_ms"`
-	TraceID    string `json:"trace_id"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"`
+	Status     int               `json:"status"`
+	DurationMS int64             `json:"duration_ms"`
+	TraceID    string            `json:"trace_id"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       string            `json:"body,omitempty"`
 }
 
 // EvidenceWriter 把脱敏请求证据按 JSON Lines 追加到证据目录。
