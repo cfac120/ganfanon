@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,6 +19,9 @@ type RequestSpec struct {
 	Path   string // 可含 query；证据中剥离 query
 	Body   []byte
 	Header http.Header
+	// BypassRateLimit 仅供显式声明的限流契约（E10⑥/GW3）与伪造 XFF（安全基线③）用例
+	// 故意击穿服务端桶时设置；其余请求一律经两层限速（纪律 2）。其 429 属预期、单独登记。
+	BypassRateLimit bool
 }
 
 // RawResponse 保留状态、头、体与 trace_id，供断言。非 2xx 不当 transport error。
@@ -29,12 +33,26 @@ type RawResponse struct {
 	Duration time.Duration
 }
 
-// Client 是最小 HTTP 客户端：不自动重试，每请求落脱敏证据。
+// Client 是最小 HTTP 客户端：不自动重试，每请求落脱敏证据，经两层限速。
 type Client struct {
-	baseURL *url.URL
-	hc      *http.Client
-	ev      *EvidenceWriter
+	baseURL  *url.URL
+	hc       *http.Client
+	ev       *EvidenceWriter
+	rl       *RateLimiter
+	userID   string
+	count429 atomic.Int64
 }
+
+// WithRateLimiter 绑定两层限速器与账号标识（所有 HTTP 统一经过；纪律 2）。
+func (c *Client) WithRateLimiter(rl *RateLimiter, userID string) *Client {
+	c.rl = rl
+	c.userID = userID
+	return c
+}
+
+// Unexpected429Count 返回本客户端收到的 429 计数（限流契约/伪造 XFF 用例的预期 429
+// 经 BypassRateLimit 单独登记，不计入此处的非预期统计需由调用方扣除）。
+func (c *Client) Unexpected429Count() int64 { return c.count429.Load() }
 
 // NewClient 以 base URL 与证据写入器构造客户端。
 func NewClient(baseURL string, ev *EvidenceWriter) (*Client, error) {
@@ -71,6 +89,13 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 		}
 	}
 
+	// 两层限速（全局 + 账号）；仅显式 BypassRateLimit 的击穿桶用例跳过（纪律 2）。
+	if c.rl != nil && !spec.BypassRateLimit {
+		if err := c.rl.Wait(ctx, c.userID); err != nil {
+			return nil, fmt.Errorf("限速等待: %w", err)
+		}
+	}
+
 	start := time.Now()
 	resp, err := c.hc.Do(req)
 	if err != nil {
@@ -95,6 +120,9 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	dur := time.Since(start)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.count429.Add(1)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

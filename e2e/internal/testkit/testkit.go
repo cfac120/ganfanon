@@ -1,6 +1,12 @@
 package testkit
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
+
+// sharedRateLimiter 每进程一个两层限速器：所有 HTTP（含 fixture 准备）统一经过（纪律 2）。
+var sharedRateLimiter = sync.OnceValue(DefaultRateLimiter)
 
 // Kit 是单个测试的命名空间与底座句柄（总述 §5.3 / 阶段 1 步骤 3）。
 type Kit struct {
@@ -32,6 +38,7 @@ func New(t *testing.T) *Kit {
 	if err != nil {
 		t.Fatalf("创建 HTTP 客户端失败: %v", err)
 	}
+	client.WithRateLimiter(sharedRateLimiter(), "anonymous")
 
 	kit := &Kit{
 		T:           t,

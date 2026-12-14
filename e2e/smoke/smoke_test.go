@@ -75,6 +75,10 @@ func TestSmoke_ProtectedEndpointNoTokenIs401(t *testing.T) {
 	if body.TraceID == "" {
 		t.Errorf("错误体 trace_id 为空（须非空）")
 	}
+	// 阶段3：冒烟经两层限速跑通，非预期 gateway 429 计数=0（纪律2）。
+	if got := kit.HTTP.Unexpected429Count(); got != 0 {
+		t.Errorf("非预期 429 计数 = %d, want 0", got)
+	}
 }
 
 func truncate(b []byte) string {

@@ -958,6 +958,10 @@ jobs:
             -e BOOTSTRAP_ADMIN_LANGUAGE \
             user-svc user-svc-seedadmin
 
+      # 媒体资产规格自检（阶段3 脚本入库同提交启用；只查规格不查许可，不启动业务栈）。
+      - name: Verify e2e media assets
+        run: python3 e2e/tools/verify_assets.py e2e/testdata/media
+
       - name: Download e2e module deps
         run: cd e2e && GOWORK=off go mod download
 

@@ -1,0 +1,207 @@
+package testkit
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestRateLimiter_Defaults(t *testing.T) {
+	rl := DefaultRateLimiter()
+	if rl.global.Limit() != 8 {
+		t.Errorf("global rate = %v, want 8", rl.global.Limit())
+	}
+	if rl.global.Burst() != 15 {
+		t.Errorf("global burst = %d, want 15 (>=齐射15, <=IP桶20)", rl.global.Burst())
+	}
+	if rl.accountRate != 4 {
+		t.Errorf("account rate = %v, want 4 (<customer桶5)", rl.accountRate)
+	}
+	if rl.accountBurst != 6 {
+		t.Errorf("account burst = %d, want 6 (>=齐射6, <=customer桶10)", rl.accountBurst)
+	}
+}
+
+func TestRateLimiter_AccountThrottlesBelow5rps(t *testing.T) {
+	rl := DefaultRateLimiter()
+	ctx := context.Background()
+	// 单账号以远超 5rps 的意图连发 12 次；账号桶 4rps/burst6 应节流，
+	// burst 后 6 次按 4rps 排队 → 耗时 >= ~1.4s（证明限速生效，不会击穿 customer 5rps）。
+	start := time.Now()
+	for i := 0; i < 12; i++ {
+		if err := rl.Wait(ctx, "u1"); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed < 1200*time.Millisecond {
+		t.Errorf("12 次账号请求耗时 %v，账号限速未生效（应 >=~1.4s）", elapsed)
+	}
+}
+
+func newTestBudget(t *testing.T, now *time.Time) *Budget {
+	t.Helper()
+	b, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return *now })
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	return b
+}
+
+func TestBudget_NegativeLoginBlockedAndReadable(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	if b.RemainingNegativeLogin() != 15 {
+		t.Errorf("initial remaining = %d, want 15", b.RemainingNegativeLogin())
+	}
+	for i := 0; i < 15; i++ {
+		if err := b.ConsumeNegativeLogin(); err != nil {
+			t.Fatalf("consume %d: %v", i, err)
+		}
+	}
+	if b.RemainingNegativeLogin() != 0 {
+		t.Errorf("remaining after 15 = %d, want 0", b.RemainingNegativeLogin())
+	}
+	if err := b.ConsumeNegativeLogin(); !errors.Is(err, ErrBlocked) {
+		t.Errorf("16th consume err = %v, want ErrBlocked", err)
+	}
+}
+
+func TestBudget_NegativeLoginPersistsAcrossReload(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	path := filepath.Join(t.TempDir(), "budget.json")
+	b1, err := NewBudget(path, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := b1.ConsumeNegativeLogin(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 同一 1h 内第二次启动：计数延续而非归零。
+	b2, err := NewBudget(path, func() time.Time { return now.Add(10 * time.Minute) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2.RemainingNegativeLogin() != 10 {
+		t.Errorf("reload remaining = %d, want 10 (跨轮延续)", b2.RemainingNegativeLogin())
+	}
+}
+
+func TestBudget_NegativeLoginWindowRolls(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	for i := 0; i < 15; i++ {
+		if err := b.ConsumeNegativeLogin(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b.RemainingNegativeLogin() != 0 {
+		t.Fatalf("remaining = %d, want 0", b.RemainingNegativeLogin())
+	}
+	now = now.Add(time.Hour + time.Second) // 滚动 1h 窗口过期
+	if b.RemainingNegativeLogin() != 15 {
+		t.Errorf("after 1h roll remaining = %d, want 15", b.RemainingNegativeLogin())
+	}
+}
+
+func TestBudget_OTPCooldownAndDaily(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	const email = "a@e2e.invalid"
+	if err := b.CheckOTP(email); err != nil {
+		t.Fatalf("first OTP: %v", err)
+	}
+	b.RecordOTP(email)
+	now = now.Add(30 * time.Second)
+	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("OTP within 60s cooldown err = %v, want ErrBlocked", err)
+	}
+	now = now.Add(31 * time.Second) // 累计 61s
+	if err := b.CheckOTP(email); err != nil {
+		t.Errorf("OTP after 61s: %v", err)
+	}
+	// 日配额 10：再发到第 11 次被拒（同一上海自然日，间隔 >=60s）。
+	for i := 0; i < 9; i++ {
+		now = now.Add(61 * time.Second)
+		if err := b.CheckOTP(email); err != nil {
+			t.Fatalf("OTP %d: %v", i+2, err)
+		}
+		b.RecordOTP(email)
+	}
+	now = now.Add(61 * time.Second)
+	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("11th OTP same day err = %v, want ErrBlocked (日10)", err)
+	}
+}
+
+func TestBudget_LoginFailDaily(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	const email = "b@e2e.invalid"
+	for i := 0; i < 5; i++ {
+		if err := b.CheckLoginFail(email); err != nil {
+			t.Fatalf("login fail %d: %v", i, err)
+		}
+		b.RecordLoginFail(email)
+	}
+	if err := b.CheckLoginFail(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("6th login fail err = %v, want ErrBlocked (日5)", err)
+	}
+}
+
+func TestBudget_PresignDailyAndInflight(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	const u = "admin1"
+	// 在飞 5：第 6 个被拒。
+	for i := 0; i < 5; i++ {
+		if err := b.CheckPresign(u); err != nil {
+			t.Fatalf("presign inflight %d: %v", i, err)
+		}
+		b.RecordPresign(u)
+	}
+	if err := b.CheckPresign(u); !errors.Is(err, ErrBlocked) {
+		t.Errorf("6th inflight err = %v, want ErrBlocked (在飞5)", err)
+	}
+	b.ReleasePresign(u)
+	if err := b.CheckPresign(u); err != nil {
+		t.Errorf("after release: %v", err)
+	}
+	b.RecordPresign(u)
+	// 日配额 50：释放在飞后继续发到第 51 次被拒。
+	for i := 0; i < 44; i++ {
+		b.ReleasePresign(u)
+		if err := b.CheckPresign(u); err != nil {
+			t.Fatalf("presign daily %d: %v", i+7, err)
+		}
+		b.RecordPresign(u)
+	}
+	b.ReleasePresign(u)
+	if err := b.CheckPresign(u); !errors.Is(err, ErrBlocked) {
+		t.Errorf("51st presign same day err = %v, want ErrBlocked (日50)", err)
+	}
+}
+
+func TestBudget_GatesIndependent(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	// 耗尽 IP 负向登录预算不影响邮箱 OTP / 登录 / 预签名闸门。
+	for i := 0; i < 15; i++ {
+		if err := b.ConsumeNegativeLogin(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.CheckOTP("c@e2e.invalid"); err != nil {
+		t.Errorf("OTP gate affected by IP budget: %v", err)
+	}
+	if err := b.CheckLoginFail("c@e2e.invalid"); err != nil {
+		t.Errorf("login gate affected by IP budget: %v", err)
+	}
+	if err := b.CheckPresign("adminX"); err != nil {
+		t.Errorf("presign gate affected by IP budget: %v", err)
+	}
+}
