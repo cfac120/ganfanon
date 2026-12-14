@@ -1,0 +1,60 @@
+package testkit
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestEvidenceHeader_WriteRead(t *testing.T) {
+	h := &EvidenceHeader{
+		RunID: "run1", TestName: "TestX", Commit: "abc123", WorkspaceDirty: false,
+		BusinessImages: map[string]string{"ceramic-gateway": "sha256:img"},
+		OpenAPISha256:  "oa", ProtoGenTreeSha256: "pg", BuildNote: "note",
+	}
+	dir := t.TempDir()
+	if err := WriteHeader(dir, h); err != nil {
+		t.Fatalf("WriteHeader: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "header.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got EvidenceHeader
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.RunID != "run1" || got.TestName != "TestX" || got.Commit != "abc123" || got.OpenAPISha256 != "oa" || got.ProtoGenTreeSha256 != "pg" {
+		t.Errorf("header 字段不符: %+v", got)
+	}
+}
+
+// TestCollectEvidenceHeader_RealEnv 实测：采集当前 commit/工作区/8 镜像 ID/契约 hash（须全栈运行 + 生成物在）。
+func TestCollectEvidenceHeader_RealEnv(t *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Skipf("无仓库根: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "docs", "api", "openapi.json")); err != nil {
+		t.Skipf("openapi.json 未生成（先 make swag）: %v", err)
+	}
+	h, err := CollectEvidenceHeader("run1", "TestX", root)
+	if err != nil {
+		t.Skipf("采集失败（须全栈运行）: %v", err)
+	}
+	if h.Commit == "" {
+		t.Error("commit 空")
+	}
+	if len(h.BusinessImages) != 8 {
+		t.Errorf("须 8 业务镜像 ID, got %d", len(h.BusinessImages))
+	}
+	for _, svc := range businessServices {
+		if h.BusinessImages["ceramic-"+svc] == "" {
+			t.Errorf("缺镜像 ID ceramic-%s", svc)
+		}
+	}
+	if h.OpenAPISha256 == "" || h.ProtoGenTreeSha256 == "" {
+		t.Error("契约生成物 hash 空")
+	}
+}

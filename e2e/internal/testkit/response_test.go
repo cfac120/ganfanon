@@ -1,0 +1,191 @@
+package testkit
+
+import (
+	"net/http"
+	"testing"
+)
+
+func resp(status int, body string) *RawResponse {
+	return &RawResponse{Status: status, Body: []byte(body), Header: http.Header{}}
+}
+
+func TestCheckStatus(t *testing.T) {
+	if err := CheckStatus(resp(200, ""), 200); err != nil {
+		t.Errorf("200==200: %v", err)
+	}
+	if err := CheckStatus(resp(201, ""), 200); err == nil {
+		t.Error("201!=200 should error")
+	}
+}
+
+func TestCheckNoBody(t *testing.T) {
+	if err := CheckNoBody(resp(204, "")); err != nil {
+		t.Errorf("204 empty: %v", err)
+	}
+	if err := CheckNoBody(resp(204, `{"x":1}`)); err == nil {
+		t.Error("204 with body should error")
+	}
+}
+
+func TestCheckError_StandardEnvelopeNoDetails(t *testing.T) {
+	r := resp(401, `{"code":40100,"message":"authorization token required","trace_id":"abc"}`)
+	m, err := CheckError(r, ErrorWant{HTTP: 401, Code: 40100, Message: "authorization token required"})
+	if err != nil {
+		t.Fatalf("standard error: %v", err)
+	}
+	if m["code"].(float64) != 40100 {
+		t.Errorf("code wrong")
+	}
+}
+
+func TestCheckError_TraceIDRequired(t *testing.T) {
+	r := resp(401, `{"code":40100,"message":"x","trace_id":""}`)
+	if _, err := CheckError(r, ErrorWant{HTTP: 401, Code: 40100}); err == nil {
+		t.Error("empty trace_id should error")
+	}
+}
+
+func TestCheckError_DetailsExclusiveBoundary(t *testing.T) {
+	// 40002 价格复核 / 40003 起订量：允许带 details 差异行。
+	for _, code := range []int{40002, 40003} {
+		r := resp(409, `{"code":`+itoa(code)+`,"message":"m","trace_id":"t","details":[{"line":1}]}`)
+		if _, err := CheckError(r, ErrorWant{HTTP: 409, Code: code}); err != nil {
+			t.Errorf("code %d with details should pass: %v", code, err)
+		}
+	}
+	// 其余错误码不得含 details。
+	r := resp(409, `{"code":40900,"message":"m","trace_id":"t","details":[{"line":1}]}`)
+	if _, err := CheckError(r, ErrorWant{HTTP: 409, Code: 40900}); err == nil {
+		t.Error("40900 with details should error (E5 排他边界)")
+	}
+	// 40900 无 details 正常。
+	r2 := resp(409, `{"code":40900,"message":"failed precondition","trace_id":"t"}`)
+	if _, err := CheckError(r2, ErrorWant{HTTP: 409, Code: 40900}); err != nil {
+		t.Errorf("40900 no details: %v", err)
+	}
+}
+
+func TestCheckError_E10_16_CodeOnly(t *testing.T) {
+	// ⑯ 产品非在售：REST 面只断言 code=40900 + 无 details，message 不锁（哨兵默认文案）。
+	r := resp(409, `{"code":40900,"message":"failed precondition","trace_id":"t"}`)
+	if _, err := CheckError(r, ErrorWant{HTTP: 409, Code: 40900}); err != nil {
+		t.Errorf("⑯ code-only: %v", err)
+	}
+}
+
+func TestCheckError_E10_18_SynonymMessages(t *testing.T) {
+	// ⑱ 口令强度：接受两处登记同义文案。
+	msgs := []string{
+		"password too weak: 10-128 characters containing letters and digits",
+		"password must be 10-128 characters and contain letters and digits",
+	}
+	for _, msg := range msgs {
+		r := resp(400, `{"code":40001,"message":"`+msg+`","trace_id":"t"}`)
+		if _, err := CheckError(r, ErrorWant{HTTP: 400, Code: 40001, MessageAnyOf: msgs}); err != nil {
+			t.Errorf("⑱ synonym %q: %v", msg, err)
+		}
+	}
+	r := resp(400, `{"code":40001,"message":"some other message","trace_id":"t"}`)
+	if _, err := CheckError(r, ErrorWant{HTTP: 400, Code: 40001, MessageAnyOf: msgs}); err == nil {
+		t.Error("⑱ non-registered message should error")
+	}
+}
+
+func TestCheckNoStore(t *testing.T) {
+	r := resp(200, "{}")
+	r.Header.Set("Cache-Control", "no-store")
+	if err := CheckNoStore(r); err != nil {
+		t.Errorf("no-store: %v", err)
+	}
+	r2 := resp(200, "{}")
+	if err := CheckNoStore(r2); err == nil {
+		t.Error("missing no-store should error")
+	}
+}
+
+func TestCheckDecimalEqual(t *testing.T) {
+	if err := CheckDecimalEqual("1.10", "1.1"); err != nil {
+		t.Errorf("1.10==1.1: %v", err)
+	}
+	if err := CheckDecimalEqual("100.00", "100"); err != nil {
+		t.Errorf("100.00==100: %v", err)
+	}
+	if err := CheckDecimalEqual("0.1", "0.2"); err == nil {
+		t.Error("0.1!=0.2 should error")
+	}
+	// 精确十进制：0.1+0.2 类浮点误差不影响（big.Rat）。
+	if err := CheckDecimalEqual("0.30", "0.3"); err != nil {
+		t.Errorf("0.30==0.3: %v", err)
+	}
+}
+
+func TestCheckISO8601UTC(t *testing.T) {
+	if err := CheckISO8601UTC("2026-12-14T08:30:00Z"); err != nil {
+		t.Errorf("valid UTC: %v", err)
+	}
+	if err := CheckISO8601UTC("2026-12-14T08:30:00.123Z"); err != nil {
+		t.Errorf("valid UTC millis: %v", err)
+	}
+	for _, bad := range []string{"2026-12-14 08:30:00", "2026-12-14T08:30:00+08:00", "not-a-time"} {
+		if err := CheckISO8601UTC(bad); err == nil {
+			t.Errorf("%q should error (须 ISO8601 UTC)", bad)
+		}
+	}
+}
+
+func TestCheckExactKeys(t *testing.T) {
+	m := map[string]any{"a": 1, "b": 2}
+	if err := CheckExactKeys(m, "a", "b"); err != nil {
+		t.Errorf("exact keys: %v", err)
+	}
+	if err := CheckExactKeys(m, "a"); err == nil {
+		t.Error("extra key b should error")
+	}
+	if err := CheckExactKeys(m, "a", "b", "c"); err == nil {
+		t.Error("missing key c should error")
+	}
+}
+
+func TestCheckOffsetPage(t *testing.T) {
+	m := map[string]any{"total": float64(42), "page": float64(1), "page_size": float64(20), "items": []any{}}
+	if err := CheckOffsetPage(m, 42, 1, 20); err != nil {
+		t.Errorf("offset page: %v", err)
+	}
+	if err := CheckOffsetPage(m, 43, 1, 20); err == nil {
+		t.Error("wrong total should error")
+	}
+}
+
+func TestCheckCursorPage(t *testing.T) {
+	m := map[string]any{"items": []any{}, "next_cursor": "abc"}
+	if err := CheckCursorPage(m); err != nil {
+		t.Errorf("cursor page: %v", err)
+	}
+	m2 := map[string]any{"items": []any{}} // next_cursor 缺省=无更多，合法
+	if err := CheckCursorPage(m2); err != nil {
+		t.Errorf("cursor no next: %v", err)
+	}
+	m3 := map[string]any{"next_cursor": "abc"} // 缺 items
+	if err := CheckCursorPage(m3); err == nil {
+		t.Error("missing items should error")
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	if neg {
+		return "-" + string(b)
+	}
+	return string(b)
+}

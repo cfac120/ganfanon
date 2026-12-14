@@ -22,15 +22,21 @@ type RequestSpec struct {
 	// BypassRateLimit 仅供显式声明的限流契约（E10⑥/GW3）与伪造 XFF（安全基线③）用例
 	// 故意击穿服务端桶时设置；其余请求一律经两层限速（纪律 2）。其 429 属预期、单独登记。
 	BypassRateLimit bool
+	// Traceparent/Tracestate 显式 W3C trace 上下文；Traceparent 为空时 client 自动生成合法值注入。
+	Traceparent string
+	Tracestate  string
 }
 
 // RawResponse 保留状态、头、体与 trace_id，供断言。非 2xx 不当 transport error。
+// TraceID 取响应体 trace_id（成功响应不保证有）；Traceparent 取响应头（可能空）。
+// 请求注入的 trace ID 记入证据（OBS-001 以请求注入值检索，不从成功响应反猜）。
 type RawResponse struct {
-	Status   int
-	Header   http.Header
-	Body     []byte
-	TraceID  string
-	Duration time.Duration
+	Status      int
+	Header      http.Header
+	Body        []byte
+	TraceID     string
+	Traceparent string
+	Duration    time.Duration
 }
 
 // Client 是最小 HTTP 客户端：不自动重试，每请求落脱敏证据，经两层限速。
@@ -89,6 +95,17 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 		}
 	}
 
+	// W3C trace 上下文：显式 traceparent 优先，否则生成合法值注入；证据记请求注入的 trace ID。
+	tp := spec.Traceparent
+	if tp == "" {
+		tp = GenerateTraceparent()
+	}
+	req.Header.Set("traceparent", tp)
+	if spec.Tracestate != "" {
+		req.Header.Set("tracestate", spec.Tracestate)
+	}
+	requestTraceID := TraceIDFromTraceparent(tp)
+
 	// 两层限速（全局 + 账号）；仅显式 BypassRateLimit 的击穿桶用例跳过（纪律 2）。
 	if c.rl != nil && !spec.BypassRateLimit {
 		if err := c.rl.Wait(ctx, c.userID); err != nil {
@@ -112,6 +129,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 			if recErr := c.ev.Record(RequestEvidence{
 				Method: spec.Method, Path: ref.Path, Status: 0,
 				DurationMS: time.Since(start).Milliseconds(),
+				TraceID:    requestTraceID,
 			}); recErr != nil {
 				return nil, errors.Join(transportErr, fmt.Errorf("记录请求证据失败: %w", recErr))
 			}
@@ -131,11 +149,12 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 
 	traceID := extractTraceID(body)
 	rr := &RawResponse{
-		Status:   resp.StatusCode,
-		Header:   resp.Header,
-		Body:     body,
-		TraceID:  traceID,
-		Duration: dur,
+		Status:      resp.StatusCode,
+		Header:      resp.Header,
+		Body:        body,
+		TraceID:     traceID,
+		Traceparent: resp.Header.Get("traceparent"),
+		Duration:    dur,
 	}
 
 	if c.ev != nil {
@@ -144,7 +163,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 			Path:       ref.Path, // 剥离 query，避免 token 入证据
 			Status:     resp.StatusCode,
 			DurationMS: dur.Milliseconds(),
-			TraceID:    traceID,
+			TraceID:    requestTraceID, // 请求注入的 trace ID（OBS-001 检索源）
 		}); recErr != nil {
 			return rr, fmt.Errorf("记录请求证据失败: %w", recErr)
 		}

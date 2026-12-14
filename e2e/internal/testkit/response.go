@@ -1,0 +1,232 @@
+package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ErrorWant 描述期望的错误 envelope（E5/E10）。Message 精确锁；MessageAnyOf 接受同义文案（⑱）；
+// 均空则不锁 message（⑯ 只断言 code）。details 排他边界按 code 自动判定（仅 40002/40003 允许）。
+type ErrorWant struct {
+	HTTP         int
+	Code         int
+	Message      string
+	MessageAnyOf []string
+}
+
+// CheckStatus 断言 HTTP 状态码。
+func CheckStatus(resp *RawResponse, want int) error {
+	if resp.Status != want {
+		return fmt.Errorf("HTTP status = %d, want %d (body=%s)", resp.Status, want, truncateBody(resp.Body))
+	}
+	return nil
+}
+
+// CheckNoBody 断言无响应体（204 / 413 空体例外，GC53）。
+func CheckNoBody(resp *RawResponse) error {
+	if len(bytes.TrimSpace(resp.Body)) != 0 {
+		return fmt.Errorf("期望无响应体，实得 %s", truncateBody(resp.Body))
+	}
+	return nil
+}
+
+// CheckError 断言错误 envelope：HTTP + code + trace_id 非空 + message（可选）+ details 排他边界（E5/FE7）。
+// 返回解码 map 供进一步断言。仅 40002（价格复核）/40003（起订量）允许带 details 差异行，其余不得含 details。
+func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
+	if err := CheckStatus(resp, want.HTTP); err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(resp.Body, &m); err != nil {
+		return nil, fmt.Errorf("错误体非 JSON envelope: %w (body=%s)", err, truncateBody(resp.Body))
+	}
+	codeF, ok := m["code"].(float64)
+	if !ok {
+		return nil, fmt.Errorf("错误体缺 code 字段: %s", truncateBody(resp.Body))
+	}
+	if int(codeF) != want.Code {
+		return nil, fmt.Errorf("错误 code = %d, want %d", int(codeF), want.Code)
+	}
+	if tid, _ := m["trace_id"].(string); tid == "" {
+		return nil, fmt.Errorf("错误体 trace_id 为空（须非空）")
+	}
+	if want.Message != "" {
+		if msg, _ := m["message"].(string); msg != want.Message {
+			return nil, fmt.Errorf("错误 message = %q, want %q", msg, want.Message)
+		}
+	}
+	if len(want.MessageAnyOf) > 0 {
+		msg, _ := m["message"].(string)
+		matched := false
+		for _, alt := range want.MessageAnyOf {
+			if msg == alt {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("错误 message = %q, 不在登记同义文案集 %v", msg, want.MessageAnyOf)
+		}
+	}
+	// details 排他边界：仅 CR2② 价格复核 40002 / 起订量 40003 带差异行 details。
+	if _, hasDetails := m["details"]; hasDetails {
+		if want.Code != 40002 && want.Code != 40003 {
+			return nil, fmt.Errorf("code %d 不得含 details（E5 排他边界，仅 40002/40003 例外）", want.Code)
+		}
+	}
+	return m, nil
+}
+
+// CheckNoStore 断言 Cache-Control: no-store（三个 GET 例外，C.5⑧）。
+func CheckNoStore(resp *RawResponse) error {
+	cc := resp.Header.Get("Cache-Control")
+	if !strings.Contains(strings.ToLower(cc), "no-store") {
+		return fmt.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	return nil
+}
+
+// CheckDecimalEqual 以精确十进制（big.Rat）比较金额字符串，禁 float64（GC26）。
+func CheckDecimalEqual(got, want string) error {
+	g, ok := new(big.Rat).SetString(got)
+	if !ok {
+		return fmt.Errorf("金额 %q 非合法十进制", got)
+	}
+	w, ok := new(big.Rat).SetString(want)
+	if !ok {
+		return fmt.Errorf("期望金额 %q 非合法十进制", want)
+	}
+	if g.Cmp(w) != 0 {
+		return fmt.Errorf("金额 %s != %s（精确十进制）", got, want)
+	}
+	return nil
+}
+
+// CheckISO8601UTC 断言时间为 ISO 8601 UTC（Z 后缀，GC56/FE11）。
+func CheckISO8601UTC(s string) error {
+	if !strings.HasSuffix(s, "Z") {
+		return fmt.Errorf("时间 %q 须 ISO8601 UTC（Z 后缀）", s)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, s); err != nil {
+		return fmt.Errorf("时间 %q 非合法 ISO8601: %w", s, err)
+	}
+	return nil
+}
+
+// CheckExactKeys 断言原始 map 的精确键集合（封闭清单字段集；缺键/多键均失败）。
+func CheckExactKeys(m map[string]any, keys ...string) error {
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+	}
+	for k := range m {
+		if !want[k] {
+			return fmt.Errorf("多余键 %q（封闭清单精确键集合）", k)
+		}
+	}
+	for k := range want {
+		if _, ok := m[k]; !ok {
+			return fmt.Errorf("缺键 %q（封闭清单精确键集合）", k)
+		}
+	}
+	return nil
+}
+
+// CheckOffsetPage 断言 offset 分页响应 total/page/page_size（C.5②）。
+func CheckOffsetPage(m map[string]any, total, page, pageSize int) error {
+	for _, f := range []struct {
+		key  string
+		want int
+	}{{"total", total}, {"page", page}, {"page_size", pageSize}} {
+		v, ok := m[f.key].(float64)
+		if !ok {
+			return fmt.Errorf("分页缺 %s 字段", f.key)
+		}
+		if int(v) != f.want {
+			return fmt.Errorf("分页 %s = %d, want %d", f.key, int(v), f.want)
+		}
+	}
+	return nil
+}
+
+// CheckCursorPage 断言游标分页响应 items[]（next_cursor 缺省=无更多，合法）（C.5②）。
+func CheckCursorPage(m map[string]any) error {
+	if _, ok := m["items"].([]any); !ok {
+		return fmt.Errorf("游标分页缺 items[] 字段")
+	}
+	return nil
+}
+
+func truncateBody(b []byte) string {
+	const max = 256
+	if len(b) > max {
+		return string(b[:max]) + "…"
+	}
+	return string(b)
+}
+
+// ---- Expect* 薄包装（失败即 t.Fatal）----
+
+func ExpectStatus(t *testing.T, resp *RawResponse, want int) {
+	t.Helper()
+	if err := CheckStatus(resp, want); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExpectNoBody(t *testing.T, resp *RawResponse) {
+	t.Helper()
+	if err := CheckNoBody(resp); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExpectError(t *testing.T, resp *RawResponse, want ErrorWant) map[string]any {
+	t.Helper()
+	m, err := CheckError(resp, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func ExpectNoStore(t *testing.T, resp *RawResponse) {
+	t.Helper()
+	if err := CheckNoStore(resp); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExpectDecimalEqual(t *testing.T, got, want string) {
+	t.Helper()
+	if err := CheckDecimalEqual(got, want); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExpectISO8601UTC(t *testing.T, s string) {
+	t.Helper()
+	if err := CheckISO8601UTC(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExpectExactKeys(t *testing.T, m map[string]any, keys ...string) {
+	t.Helper()
+	if err := CheckExactKeys(m, keys...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DecodeJSON 解码响应体到 dst（失败 t.Fatal）。
+func DecodeJSON(t *testing.T, resp *RawResponse, dst any) {
+	t.Helper()
+	if err := json.Unmarshal(resp.Body, dst); err != nil {
+		t.Fatalf("解码响应 JSON: %v (body=%s)", err, truncateBody(resp.Body))
+	}
+}
