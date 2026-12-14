@@ -1,0 +1,206 @@
+package testkit
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func mustFactory(t *testing.T, runID string) *Factory {
+	t.Helper()
+	f, err := NewFactory(runID)
+	if err != nil {
+		t.Fatalf("NewFactory(%q): %v", runID, err)
+	}
+	return f
+}
+
+func TestNewFactory_RejectsInvalidRunID(t *testing.T) {
+	for _, bad := range []string{"", "toolongrunid123", "has space", "bad!char", "../escape"} {
+		if _, err := NewFactory(bad); err == nil {
+			t.Errorf("NewFactory(%q) expected error", bad)
+		}
+	}
+	if _, err := NewFactory("ab12_-XY"); err != nil {
+		t.Errorf("NewFactory(valid) error: %v", err)
+	}
+}
+
+func TestFixtures_EmailFormat(t *testing.T) {
+	f := mustFactory(t, "run1")
+	re := regexp.MustCompile(`^[a-z_]+-run1-\d+@e2e\.invalid$`)
+	for _, role := range []string{"customer", "sales", "inspector", "admin", "senior_admin", "supplier"} {
+		e := f.Email(role)
+		if !re.MatchString(e) {
+			t.Errorf("Email(%q) = %q, want <role>-run1-<seq>@e2e.invalid", role, e)
+		}
+	}
+}
+
+func TestFixtures_Password(t *testing.T) {
+	f := mustFactory(t, "run1")
+	for i := 0; i < 50; i++ {
+		p := f.Password()
+		if len(p) != 16 {
+			t.Errorf("Password len = %d, want 16", len(p))
+		}
+		if !strings.ContainsAny(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") || !strings.ContainsAny(p, "0123456789") {
+			t.Errorf("Password %q must contain letters and digits", p)
+		}
+	}
+}
+
+func TestFixtures_CountryRegionLanguage(t *testing.T) {
+	f := mustFactory(t, "run1")
+	if len(Countries) != 249 {
+		t.Errorf("Countries count = %d, want 249", len(Countries))
+	}
+	if len(Languages) != 13 {
+		t.Errorf("Languages count = %d, want 13", len(Languages))
+	}
+	cset := map[string]bool{}
+	for _, c := range Countries {
+		cset[c] = true
+	}
+	lset := map[string]bool{}
+	for _, l := range Languages {
+		lset[l] = true
+	}
+	for i := 0; i < 100; i++ {
+		if !cset[f.Country()] {
+			t.Errorf("Country not in whitelist")
+		}
+		if r := f.Region(); r < 1 || r > 9 {
+			t.Errorf("Region = %d, want 1..9", r)
+		}
+		if !lset[f.Language()] {
+			t.Errorf("Language not in whitelist")
+		}
+	}
+}
+
+func TestFixtures_EmployeeNoLe32(t *testing.T) {
+	f := mustFactory(t, "abcdefghijkl") // 12 字符上限
+	for i := 0; i < 200; i++ {
+		no := f.EmployeeNo()
+		if len(no) > 32 {
+			t.Errorf("EmployeeNo %q len %d > 32", no, len(no))
+		}
+		if !strings.HasPrefix(no, "E2E-abcdefghijkl-") {
+			t.Errorf("EmployeeNo %q want prefix E2E-<runid>-", no)
+		}
+	}
+}
+
+func TestFixtures_IdempotencyKeyUUID(t *testing.T) {
+	f := mustFactory(t, "run1")
+	for i := 0; i < 50; i++ {
+		k := f.IdempotencyKey()
+		if len(k) != 36 {
+			t.Errorf("IdempotencyKey %q len %d != 36", k, len(k))
+		}
+		if _, err := uuid.Parse(k); err != nil {
+			t.Errorf("IdempotencyKey %q not valid UUID: %v", k, err)
+		}
+	}
+}
+
+func TestFixtures_ClientMsgID(t *testing.T) {
+	f := mustFactory(t, "run1")
+	re := regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	for i := 0; i < 100; i++ {
+		id := f.ClientMsgID()
+		if len(id) < 1 || len(id) > 64 {
+			t.Errorf("ClientMsgID %q len %d not 1..64", id, len(id))
+		}
+		if !re.MatchString(id) {
+			t.Errorf("ClientMsgID %q invalid charset", id)
+		}
+		if !strings.Contains(id, "run1") {
+			t.Errorf("ClientMsgID %q must carry RunID", id)
+		}
+	}
+}
+
+func TestFixtures_OrderItems(t *testing.T) {
+	f := mustFactory(t, "run1")
+	for i := 0; i < 50; i++ {
+		items := f.OrderItems()
+		if len(items) < 1 || len(items) > 100 {
+			t.Fatalf("OrderItems count %d not 1..100", len(items))
+		}
+		for _, it := range items {
+			if it.MOQ < 1 {
+				t.Errorf("MOQ %d < 1", it.MOQ)
+			}
+			if it.Qty < it.MOQ || it.Qty > 2147483647 {
+				t.Errorf("Qty %d not in [MOQ %d, 2147483647]", it.Qty, it.MOQ)
+			}
+		}
+	}
+}
+
+func TestFixtures_Quote(t *testing.T) {
+	f := mustFactory(t, "run1")
+	for i := 0; i < 50; i++ {
+		amt := f.QuoteAmount()
+		if !isCanonicalDecimal(amt) || amt == "0.00" {
+			t.Errorf("QuoteAmount %q must be canonical positive decimal", amt)
+		}
+		if d := f.QuoteLeadDays(); d < 1 || d > 65535 {
+			t.Errorf("QuoteLeadDays %d not 1..65535", d)
+		}
+	}
+}
+
+func TestFixtures_AmountGC26(t *testing.T) {
+	f := mustFactory(t, "run1")
+	for i := 0; i < 200; i++ {
+		a := f.Amount()
+		if !isCanonicalDecimal(a) {
+			t.Errorf("Amount %q not GC26 canonical decimal", a)
+		}
+	}
+}
+
+// isCanonicalDecimal：非负、整数位<=10、无多余前导零、小数<=2 位。
+func isCanonicalDecimal(s string) bool {
+	return regexp.MustCompile(`^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$`).MatchString(s)
+}
+
+func TestFixtures_TwoRoundsNoUniqueKeyCollision(t *testing.T) {
+	roles := []string{"customer", "sales", "inspector", "admin", "senior_admin", "supplier"}
+	emails := map[string]bool{}
+	empNos := map[string]bool{}
+	idemKeys := map[string]bool{}
+	msgIDs := map[string]bool{}
+	for _, runID := range []string{"roundA", "roundB"} {
+		f := mustFactory(t, runID)
+		for i := 0; i < 30; i++ {
+			for _, role := range roles {
+				e := f.Email(role)
+				if emails[e] {
+					t.Errorf("email collision across rounds: %s", e)
+				}
+				emails[e] = true
+			}
+			no := f.EmployeeNo()
+			if empNos[no] {
+				t.Errorf("employee_no collision: %s", no)
+			}
+			empNos[no] = true
+			k := f.IdempotencyKey()
+			if idemKeys[k] {
+				t.Errorf("idempotency key collision: %s", k)
+			}
+			idemKeys[k] = true
+			m := f.ClientMsgID()
+			if msgIDs[m] {
+				t.Errorf("client_msg_id collision: %s", m)
+			}
+			msgIDs[m] = true
+		}
+	}
+}

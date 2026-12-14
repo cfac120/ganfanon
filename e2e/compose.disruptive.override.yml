@@ -1,0 +1,11 @@
+# 测试专用 compose override —— 仅 `make e2e-disruptive` 显式 `-f` 加载（总述 §4.3 纪律 8 / 阶段 3 步骤 6）。
+# 不改根 docker-compose*.yml。调小报价窗口以加速「截止后」链路；order 与 sourcing 必须同值（正整数，最小 1）。
+# 注意：EV8② SOURCING 卡单阈值 = SOURCING_QUOTE_WINDOW_HOURS + 24h，随本值变化——执行证据须记录取值与该影响。
+# 双副本扩缩所需的 container_name 置空在 disruptive 执行阶段按需补充（B 段：compose 固定 container_name 阻止 --scale）。
+services:
+  order-svc:
+    environment:
+      SOURCING_QUOTE_WINDOW_HOURS: "1"
+  sourcing-svc:
+    environment:
+      SOURCING_QUOTE_WINDOW_HOURS: "1"

@@ -106,6 +106,9 @@ clean: ## 清理构建产物
 
 # === E2E 黑盒测试（独立 module，GOWORK=off；不含在 make test 中，须显式运行）===
 # 总述 §5.2：显式列包、-p=1 串行；运行前置 = 全栈已按准备链启动。
+e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只查规格不查许可）
+	python3 e2e/tools/verify_assets.py e2e/testdata/media
+
 e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
