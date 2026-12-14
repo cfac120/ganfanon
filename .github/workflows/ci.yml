@@ -968,6 +968,10 @@ jobs:
       - name: Run e2e smoke
         run: cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
+      # testkit 单测（阶段4 真实单测入库同提交启用；阶段2 第8条预留）。全栈已起，证据头部实测可采集。
+      - name: Run e2e testkit unit tests
+        run: cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./internal/...
+
   # ==================== CI 结果报告（供无浏览器环境经 git 读取） ====================
   # 把各 job 结论 + 失败 job 的步骤清单与日志尾部写到专用分支 `ci-report`。
   # 用途：本地 / IDE 侧无需 GitHub token、无需浏览器登录，直接

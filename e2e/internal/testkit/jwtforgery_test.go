@@ -1,0 +1,106 @@
+package testkit
+
+import (
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const testSecret = "dev-secret-for-forgery-test-32bytes!!"
+
+func parseForged(tok, secret string, at time.Time) (*forgeClaims, *jwt.Token, error) {
+	c := &forgeClaims{}
+	t, err := jwt.ParseWithClaims(tok, c, func(*jwt.Token) (any, error) {
+		return []byte(secret), nil
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(forgeIssuer), jwt.WithAudience(forgeAudience),
+		jwt.WithTimeFunc(func() time.Time { return at }))
+	return c, t, err
+}
+
+func TestNewTokenForger_EmptySecretFails(t *testing.T) {
+	if _, err := NewTokenForger(""); err == nil {
+		t.Error("空密钥应报错（调用方 Fatal）")
+	}
+}
+
+func TestForger_LegitShortExpValidThenExpired(t *testing.T) {
+	f, err := NewTokenForger(testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tok, err := f.Legit("u1", "customer", 1, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Legit: %v", err)
+	}
+	// 同密钥验签 + claims 通过
+	c, _, err := parseForged(tok, testSecret, now)
+	if err != nil {
+		t.Fatalf("合法 token 应验签通过: %v", err)
+	}
+	if c.Subject != "u1" || c.Role != "customer" || c.TokenType != "access" || c.RegionID != 1 {
+		t.Errorf("claims 不符: %+v", c)
+	}
+	// 到期后失效（用时间函数模拟，不真实 sleep）
+	if _, _, err := parseForged(tok, testSecret, now.Add(3*time.Second)); err == nil {
+		t.Error("短 exp token 到期后应失效")
+	}
+}
+
+func TestForger_IllegalVectorsRejected(t *testing.T) {
+	f, _ := NewTokenForger(testSecret)
+	now := time.Now()
+	// 这些向量在验签/标准 claims 校验阶段即被拒。
+	for _, vec := range []struct {
+		name string
+		gen  func() (string, error)
+	}{
+		{"alg=none", func() (string, error) { return f.AlgNone("u1") }},
+		{"non-HS256", func() (string, error) { return f.WrongAlg("u1") }},
+		{"wrong-signature", func() (string, error) { return f.WrongSignature("u1") }},
+		{"expired", func() (string, error) { return f.Expired("u1") }},
+		{"wrong-iss", func() (string, error) { return f.WrongIssuer("u1") }},
+		{"wrong-aud", func() (string, error) { return f.WrongAudience("u1") }},
+	} {
+		tok, err := vec.gen()
+		if err != nil {
+			t.Fatalf("%s gen: %v", vec.name, err)
+		}
+		if _, _, err := parseForged(tok, testSecret, now); err == nil {
+			t.Errorf("向量 %s 应被拒绝", vec.name)
+		}
+	}
+}
+
+func TestForger_TokenTypeIatKidRejected(t *testing.T) {
+	f, _ := NewTokenForger(testSecret)
+	now := time.Now()
+	// token_type 非 access：验签通过但 token_type 判定拒。
+	tok, _ := f.WrongTokenType("u1")
+	c, _, err := parseForged(tok, testSecret, now)
+	if err != nil {
+		t.Fatalf("wrong-token-type 验签应通过（仅 token_type 不符）: %v", err)
+	}
+	if c.TokenType == "access" {
+		t.Error("wrong-token-type 向量 token_type 应非 access")
+	}
+	// iat 在未来：验签通过但 iat>now 拒。
+	tok2, _ := f.FutureIat("u1")
+	c2, _, err := parseForged(tok2, testSecret, now)
+	if err != nil {
+		t.Fatalf("future-iat 验签应通过: %v", err)
+	}
+	if !c2.IssuedAt.After(now) {
+		t.Error("future-iat 向量 iat 应在未来")
+	}
+	// kid=k0：验签通过但 kid 路由不符。
+	tok3, _ := f.KidPrev("u1")
+	_, tk3, err := parseForged(tok3, testSecret, now)
+	if err != nil {
+		t.Fatalf("kid-prev 验签应通过: %v", err)
+	}
+	if tk3.Header["kid"] != forgeKidPrev {
+		t.Errorf("kid-prev 向量 kid 应 k0, got %v", tk3.Header["kid"])
+	}
+}
