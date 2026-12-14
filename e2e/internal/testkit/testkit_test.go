@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,5 +59,44 @@ func TestNew_CleanupClosesEvidence(t *testing.T) {
 	// inner 的 t.Cleanup 已执行 → 证据文件应已关闭，再写应失败。
 	if err := kit.evidence.Record(RequestEvidence{Method: "GET", Path: "/x", Status: 200}); err == nil {
 		t.Error("expected Record to fail after cleanup closed evidence; cleanup not registered?")
+	}
+}
+
+// TestNew_WritesEvidenceHeaderAndWiresBudget 证据头部与预算必须由 New 接线（纪律 9 / 纪律 2）。
+func TestNew_WritesEvidenceHeaderAndWiresBudget(t *testing.T) {
+	clearE2EEnv(t)
+	t.Setenv("E2E_RUN_ID", "hdrun")
+	dir := t.TempDir()
+	t.Setenv("E2E_EVIDENCE_DIR", dir)
+	kit := New(t)
+
+	if kit.Header == nil || kit.Budget == nil {
+		t.Fatal("Header/Budget 未接线")
+	}
+	if kit.Header.RunID != "hdrun" || kit.Header.TestName != t.Name() {
+		t.Errorf("header RunID/TestName = %q/%q, want hdrun/%s", kit.Header.RunID, kit.Header.TestName, t.Name())
+	}
+	if len(kit.Header.BusinessImages) != 8 {
+		t.Errorf("须 8 业务镜像 ID, got %d", len(kit.Header.BusinessImages))
+	}
+	if kit.Header.Commit == "" || kit.Header.OpenAPISha256 == "" || kit.Header.ProtoGenTreeSha256 == "" {
+		t.Error("header commit/契约生成物 hash 为空（证据不完整）")
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "header.json"))
+	if err != nil {
+		t.Fatalf("header.json 未落盘: %v", err)
+	}
+	var got EvidenceHeader
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("header.json 非 JSON: %v", err)
+	}
+	if got.RunID != "hdrun" || got.TestName != t.Name() || len(got.BusinessImages) != 8 {
+		t.Errorf("落盘 header 不符: %+v", got)
+	}
+
+	// 预算状态文件跨轮累计，余量不得超过配置额度（不假定初始为满）。
+	if rem := kit.Budget.RemainingNegativeLogin(); rem < 0 || rem > kit.Cfg.NegativeLoginBudget {
+		t.Errorf("预算余量 = %d, 须在 [0, %d]", rem, kit.Cfg.NegativeLoginBudget)
 	}
 }

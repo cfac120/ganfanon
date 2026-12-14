@@ -1,12 +1,40 @@
 package testkit
 
 import (
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
-// sharedRateLimiter 每进程一个两层限速器：所有 HTTP（含 fixture 准备）统一经过（纪律 2）。
-var sharedRateLimiter = sync.OnceValue(DefaultRateLimiter)
+var (
+	sharedRLOnce sync.Once
+	sharedRL     *RateLimiter
+)
+
+// sharedRateLimiterFor 每进程一个两层限速器：所有 HTTP（含 fixture 准备）统一经过（纪律 2）。
+// 全局 rps 取配置 E2E_RATE_LIMIT_RPS（默认 8，< IP 桶 10），burst 与账号桶沿用默认常量。
+func sharedRateLimiterFor(cfg *Config) *RateLimiter {
+	sharedRLOnce.Do(func() {
+		sharedRL = NewRateLimiter(float64(cfg.RateLimitRPS), defaultAccountRPS, defaultGlobalBurst, defaultAccountBurst)
+	})
+	return sharedRL
+}
+
+// sharedHeader 每进程采集一次被测构建事实（commit / 工作区状态 / 8 业务镜像 ID / 契约生成物 hash）；
+// 各测试复用同一采集结果，仅覆盖 RunID 与测试名（纪律 9）。
+var sharedHeader = sync.OnceValues(func() (*EvidenceHeader, error) {
+	root, err := findRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	return CollectEvidenceHeader("", "", root)
+})
+
+// budgetStatePath 预算状态文件：相对仓库根解析、不落 e2e/，跨 RunID 跨轮累计（纪律 2 / 总述 §5.4）。
+func budgetStatePath(repoRoot string) string {
+	return filepath.Join(repoRoot, "tmp", "e2e", "budget.json")
+}
 
 // Kit 是单个测试的命名空间与底座句柄（总述 §5.3 / 阶段 1 步骤 3）。
 type Kit struct {
@@ -17,17 +45,32 @@ type Kit struct {
 	Namespace   string // runID/testName，唯一命名空间
 	EvidenceDir string
 	HTTP        *Client
+	Budget      *Budget         // 负向登录 IP 预算与邮箱/账号闸门（纪律 2）
+	Header      *EvidenceHeader // 本轮证据头部（纪律 9）
 
 	evidence *EvidenceWriter
 }
 
-// New 加载配置（失败即 Fatal，不 Skip）、生成唯一命名空间、建证据写入器与 HTTP 客户端，
-// 并注册 t.Cleanup 关闭证据文件。
+// New 加载配置（失败即 Fatal，不 Skip）、生成唯一命名空间、采集并写证据头部、加载预算状态、
+// 建证据写入器与 HTTP 客户端，并注册 t.Cleanup 关闭证据文件。
 func New(t *testing.T) *Kit {
 	t.Helper()
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("E2E 配置加载失败（检查 E2E_ 环境变量与全栈准备链）: %v", err)
+	}
+
+	// 证据头部绑定被测构建（纪律 9）：取不到镜像 ID 或契约生成物即证据不完整，
+	// 直接 Fatal——不得以不完整证据继续跑出 PASS。
+	base, err := sharedHeader()
+	if err != nil {
+		t.Fatalf("采集证据头部失败（须全栈运行且 make proto/make swag 生成物在；证据不完整不得继续）: %v", err)
+	}
+	hdr := *base
+	hdr.RunID = cfg.RunID
+	hdr.TestName = t.Name()
+	if err := WriteHeader(cfg.EvidenceDir, &hdr); err != nil {
+		t.Fatalf("写证据头部失败: %v", err)
 	}
 
 	ev, err := NewEvidenceWriter(cfg.EvidenceDir, t.Name())
@@ -38,7 +81,14 @@ func New(t *testing.T) *Kit {
 	if err != nil {
 		t.Fatalf("创建 HTTP 客户端失败: %v", err)
 	}
-	client.WithRateLimiter(sharedRateLimiter(), "anonymous")
+	client.WithRateLimiter(sharedRateLimiterFor(cfg), "anonymous")
+
+	budget, err := NewBudget(budgetStatePath(cfg.RepoRoot), time.Now, cfg.NegativeLoginBudget)
+	if err != nil {
+		t.Fatalf("加载预算状态失败: %v", err)
+	}
+	t.Logf("预算余量：负向登录 IP %d/%d（滚动 1h 窗口，跨轮累计）",
+		budget.RemainingNegativeLogin(), cfg.NegativeLoginBudget)
 
 	kit := &Kit{
 		T:           t,
@@ -48,6 +98,8 @@ func New(t *testing.T) *Kit {
 		Namespace:   cfg.RunID + "/" + t.Name(),
 		EvidenceDir: cfg.EvidenceDir,
 		HTTP:        client,
+		Budget:      budget,
+		Header:      &hdr,
 		evidence:    ev,
 	}
 	t.Cleanup(func() { _ = ev.Close() })

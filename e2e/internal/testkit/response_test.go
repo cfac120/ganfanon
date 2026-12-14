@@ -45,6 +45,19 @@ func TestCheckError_TraceIDRequired(t *testing.T) {
 	}
 }
 
+// TestCheckError_MessageRequired E5 三字段：⑯ 只断言 code 时 message 仍须存在且非空。
+func TestCheckError_MessageRequired(t *testing.T) {
+	for _, body := range []string{
+		`{"code":40900,"trace_id":"t"}`,
+		`{"code":40900,"message":"","trace_id":"t"}`,
+		`{"code":40900,"message":123,"trace_id":"t"}`,
+	} {
+		if _, err := CheckError(resp(409, body), ErrorWant{HTTP: 409, Code: 40900}); err == nil {
+			t.Errorf("message 缺失/空/非字符串应报错: %s", body)
+		}
+	}
+}
+
 func TestCheckError_DetailsExclusiveBoundary(t *testing.T) {
 	// 40002 价格复核 / 40003 起订量：允许带 details 差异行。
 	for _, code := range []int{40002, 40003} {
@@ -168,6 +181,14 @@ func TestCheckCursorPage(t *testing.T) {
 	m3 := map[string]any{"next_cursor": "abc"} // 缺 items
 	if err := CheckCursorPage(m3); err == nil {
 		t.Error("missing items should error")
+	}
+	m4 := map[string]any{"items": []any{}, "next_cursor": float64(7)} // next_cursor 非字符串
+	if err := CheckCursorPage(m4); err == nil {
+		t.Error("non-string next_cursor should error")
+	}
+	m5 := map[string]any{"items": []any{}, "next_cursor": ""} // 空串=无更多，合法
+	if err := CheckCursorPage(m5); err != nil {
+		t.Errorf("empty next_cursor should pass: %v", err)
 	}
 }
 

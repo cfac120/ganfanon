@@ -1,8 +1,13 @@
 package testkit
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -75,12 +80,117 @@ func TestCloseCodes(t *testing.T) {
 	}
 }
 
-func TestNoAutoPongHandler(t *testing.T) {
-	// 禁止自动回 pong 的测试开关：handler 不回 pong（返回 nil 且不写）。
-	h := NoAutoPongHandler()
-	if h == nil {
-		t.Fatal("NoAutoPongHandler 应返回非 nil handler")
+// wsEchoServer 起一个 WS 服务端：建连后执行 onConn（由用例决定发 ping / pong 与读循环）。
+func wsServer(t *testing.T, onConn func(conn *websocket.Conn)) *httptest.Server {
+	t.Helper()
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		onConn(conn)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func wsURL(srv *httptest.Server) string { return "ws" + strings.TrimPrefix(srv.URL, "http") }
+
+// drainReads 启动客户端读循环（gorilla 的 ping/pong handler 只在读期间触发）。
+func drainReads(c *WSClient) {
+	go func() {
+		for {
+			if _, err := c.ReadFrame(); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// TestNoAutoPongHandler_SuppressesPong 禁自动回 pong 的开关须真的生效（阶段 4.5 判据）：
+// 服务端发 ping 后，默认 handler 会回 pong，NoAutoPongHandler 不回。
+func TestNoAutoPongHandler_SuppressesPong(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		autoPong bool
+		wantPong bool
+	}{
+		{"auto pong", true, true},
+		{"no auto pong", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pong := make(chan struct{}, 1)
+			srv := wsServer(t, func(conn *websocket.Conn) {
+				conn.SetPongHandler(func(string) error {
+					select {
+					case pong <- struct{}{}:
+					default:
+					}
+					return nil
+				})
+				_ = conn.WriteControl(websocket.PingMessage, []byte("p"), time.Now().Add(time.Second))
+				_ = conn.SetReadDeadline(time.Now().Add(700 * time.Millisecond))
+				for {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						return
+					}
+				}
+			})
+
+			c, err := DialWS(t, context.Background(), wsURL(srv), tc.autoPong)
+			if err != nil {
+				t.Fatalf("DialWS: %v", err)
+			}
+			drainReads(c)
+
+			select {
+			case <-pong:
+				if !tc.wantPong {
+					t.Error("禁自动回 pong 时不应收到 pong")
+				}
+			case <-time.After(time.Second):
+				if tc.wantPong {
+					t.Error("默认 handler 应自动回 pong")
+				}
+			}
+		})
 	}
-	// 调用 handler 不应 panic（无 conn 时仅验证可调用性，真实不回 pong 由阶段7验证）
-	_ = h
+}
+
+// TestWSClient_PongHandlerExposed pong handler 须可暴露（观测服务端心跳，N7）。
+func TestWSClient_PongHandlerExposed(t *testing.T) {
+	srv := wsServer(t, func(conn *websocket.Conn) {
+		_ = conn.WriteControl(websocket.PongMessage, []byte("pong-data"), time.Now().Add(time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(700 * time.Millisecond))
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
+
+	c, err := DialWS(t, context.Background(), wsURL(srv), true)
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	got := make(chan string, 1)
+	c.SetPongHandler(func(appData string) error {
+		select {
+		case got <- appData:
+		default:
+		}
+		return nil
+	})
+	drainReads(c)
+
+	select {
+	case s := <-got:
+		if s != "pong-data" {
+			t.Errorf("pong appData = %q, want pong-data", s)
+		}
+	case <-time.After(time.Second):
+		t.Error("SetPongHandler 未被触发")
+	}
 }

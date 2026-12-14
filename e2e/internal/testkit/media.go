@@ -29,8 +29,16 @@ func ValidateLocalRustFSURL(raw string) error {
 
 var mediaHTTP = &http.Client{Timeout: 30 * time.Second}
 
+// presignURLValidator 预签名 URL 校验入口：生产路径恒为 ValidateLocalRustFSURL，
+// 单测可替换以指向 httptest（避免与本地 RustFS 抢 9000 端口）。
+var presignURLValidator = ValidateLocalRustFSURL
+
 // PutPresigned 向预签名 URL 发真实 PUT（仅标准库 net/http，不引入 S3 SDK），严格用预签名 Content-Type。
+// 发出前先校验 URL 指向本地 RustFS，防止误打远程/生产对象存储。
 func PutPresigned(ctx context.Context, rawurl, contentType string, data []byte) (int, error) {
+	if err := presignURLValidator(rawurl); err != nil {
+		return 0, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawurl, bytes.NewReader(data))
 	if err != nil {
 		return 0, err
@@ -46,8 +54,11 @@ func PutPresigned(ctx context.Context, rawurl, contentType string, data []byte) 
 	return resp.StatusCode, nil
 }
 
-// GetPresigned 向预签名 URL 发真实 GET，返回状态与 body。
+// GetPresigned 向预签名 URL 发真实 GET，返回状态与 body；发出前同样校验本地 RustFS。
 func GetPresigned(ctx context.Context, rawurl string) (int, []byte, error) {
+	if err := presignURLValidator(rawurl); err != nil {
+		return 0, nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawurl, nil)
 	if err != nil {
 		return 0, nil, err
@@ -62,4 +73,18 @@ func GetPresigned(ctx context.Context, rawurl string) (int, []byte, error) {
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, body, nil
+}
+
+// AcquirePresign 校验并登记一次预签名签发（GC29a：按账号日 50 / 在飞 5）；
+// 超限返回 ErrBlocked，不继续签发。签发身份用本轮创建的 admin 员工，不用引导管理员。
+func AcquirePresign(b *Budget, userID string) error {
+	if err := b.CheckPresign(userID); err != nil {
+		return err
+	}
+	return b.RecordPresign(userID)
+}
+
+// ReleasePresign 释放一个在飞额度（上传完成或失败后）。
+func ReleasePresign(b *Budget, userID string) error {
+	return b.ReleasePresign(userID)
 }

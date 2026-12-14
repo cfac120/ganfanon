@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -41,12 +42,13 @@ type RawResponse struct {
 
 // Client 是最小 HTTP 客户端：不自动重试，每请求落脱敏证据，经两层限速。
 type Client struct {
-	baseURL  *url.URL
-	hc       *http.Client
-	ev       *EvidenceWriter
-	rl       *RateLimiter
-	userID   string
-	count429 atomic.Int64
+	baseURL     *url.URL
+	hc          *http.Client
+	ev          *EvidenceWriter
+	rl          *RateLimiter
+	userID      string
+	count429    atomic.Int64 // 非预期 429（经两层限速的请求）
+	expected429 atomic.Int64 // 预期 429（BypassRateLimit 故意击穿桶的请求，单独登记）
 }
 
 // WithRateLimiter 绑定两层限速器与账号标识（所有 HTTP 统一经过；纪律 2）。
@@ -56,9 +58,12 @@ func (c *Client) WithRateLimiter(rl *RateLimiter, userID string) *Client {
 	return c
 }
 
-// Unexpected429Count 返回本客户端收到的 429 计数（限流契约/伪造 XFF 用例的预期 429
-// 经 BypassRateLimit 单独登记，不计入此处的非预期统计需由调用方扣除）。
+// Unexpected429Count 返回非预期 429 计数（§7 判据：须为 0）。
 func (c *Client) Unexpected429Count() int64 { return c.count429.Load() }
+
+// Expected429Count 返回预期 429 计数（限流契约 E10⑥/GW3 与伪造 XFF 用例经 BypassRateLimit
+// 故意击穿服务端桶，单独登记、不计入非预期统计）。
+func (c *Client) Expected429Count() int64 { return c.expected429.Load() }
 
 // NewClient 以 base URL 与证据写入器构造客户端。
 func NewClient(baseURL string, ev *EvidenceWriter) (*Client, error) {
@@ -73,11 +78,16 @@ func NewClient(baseURL string, ev *EvidenceWriter) (*Client, error) {
 	}, nil
 }
 
-// Do 执行请求并记录脱敏证据（method/path/status/duration/trace_id）。
+// Do 执行请求并记录脱敏证据（method/path/status/duration/trace_id + 脱敏头与响应体副本）。
 func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error) {
 	ref, err := url.Parse(spec.Path)
 	if err != nil {
 		return nil, fmt.Errorf("解析请求 path %q: %w", spec.Path, err)
+	}
+	// Path 须为相对路径：绝对 URL 会整体覆盖 base，绕过 Load 的 loopback 启动保护
+	// （预签名 S3 直传走 media 入口，不经本 client）。
+	if ref.IsAbs() || ref.Host != "" {
+		return nil, fmt.Errorf("请求 path %q 须为相对路径（完整 URL 走 media 预签名入口），不得绕过 base URL 的 loopback 启动保护", spec.Path)
 	}
 	full := c.baseURL.ResolveReference(ref)
 
@@ -139,7 +149,11 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	defer func() { _ = resp.Body.Close() }()
 	dur := time.Since(start)
 	if resp.StatusCode == http.StatusTooManyRequests {
-		c.count429.Add(1)
+		if spec.BypassRateLimit {
+			c.expected429.Add(1)
+		} else {
+			c.count429.Add(1)
+		}
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -164,11 +178,49 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 			Status:     resp.StatusCode,
 			DurationMS: dur.Milliseconds(),
 			TraceID:    requestTraceID, // 请求注入的 trace ID（OBS-001 检索源）
+			Headers:    redactHeaders(resp.Header),
+			Body:       redactBody(body),
 		}); recErr != nil {
 			return rr, fmt.Errorf("记录请求证据失败: %w", recErr)
 		}
 	}
 	return rr, nil
+}
+
+// maxEvidenceBody 响应体副本上限（证据可读性；超大响应不整份落盘）。
+const maxEvidenceBody = 2048
+
+// redactHeaders 响应头脱敏：GC46 禁入头（authorization/cookie/set-cookie 等）整值替换，
+// 其余保留以支持 Retry-After / CORS / CSP / Cache-Control 断言。
+func redactHeaders(h http.Header) map[string]string {
+	if len(h) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h))
+	for k, vs := range h {
+		if IsSensitiveKey(k) {
+			out[k] = redactedPlaceholder
+			continue
+		}
+		out[k] = strings.Join(vs, ", ")
+	}
+	return out
+}
+
+// redactBody 响应体副本脱敏：JSON 走键级脱敏 + 邮箱掩码；非 JSON 原样保留会泄漏，
+// 故再过一遍邮箱掩码与 URL token 剥离，最后截断。
+func redactBody(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	out := RedactJSON(b)
+	if !json.Valid(out) {
+		out = []byte(RedactURLToken(MaskEmailInString(string(out))))
+	}
+	if len(out) > maxEvidenceBody {
+		out = out[:maxEvidenceBody]
+	}
+	return string(out)
 }
 
 // extractTraceID 从响应体 JSON 提取 trace_id（best-effort；成功响应可能无 trace_id）。
