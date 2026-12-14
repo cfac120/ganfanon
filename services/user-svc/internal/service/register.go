@@ -266,6 +266,12 @@ func (s *RegisterService) precheckEmailAndOTP(ctx context.Context, req RegisterR
 	}
 
 	if err := s.otp.VerifyOTP(ctx, req.Email, req.Code, OTPPurposeRegister); err != nil {
+		if errors.Is(err, apperr.ErrServiceUnavailable) {
+			// Redis 故障（U2「Redis 故障分支」）：基础设施失败，fail-closed 503 透传，
+			// 不得记成 rejected（那是客户端输入问题）。
+			s.auditRegisterFailure(ctx, "", req.Email, "failed")
+			return err
+		}
 		if _, ok := errors.AsType[*apperr.AppError](err); ok {
 			s.auditRegisterFailure(ctx, "", req.Email, "rejected")
 			return err

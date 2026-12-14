@@ -158,8 +158,16 @@ func (s *SagaService) refundAfterCompletedOnce(ctx context.Context, row model.Sa
 		if _, err := s.deps.Payments.Refund(ctx, &paymentv1.RefundRequest{RefundNo: refundNo, BizNo: bizNo}); err != nil {
 			return err
 		}
-		if err := s.writeBackStatus(ctx, row, model.PaymentRefunded); err != nil {
+		var reported bool
+		if err := s.deps.Tx(ctx, func(tx *sql.Tx) error {
+			var err error
+			reported, err = s.deps.Store.MarkPaymentRefundedReportedTx(ctx, tx, row.OrderID, bizNo)
 			return err
+		}); err != nil {
+			return err
+		}
+		if !reported {
+			return nil
 		}
 		s.deps.Metrics.IncPaymentSucceededAfterCompleted()
 		logger.Audit(logger.LFromContext(ctx), systemUser, ActionAutoRefundAfterCompleted, s.sagaResource(ctx, row.OrderID), ResultSuccess)

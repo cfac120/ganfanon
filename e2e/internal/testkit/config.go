@@ -1,0 +1,228 @@
+// Package testkit 提供 E2E 黑盒测试的公共底座：配置、命名空间、HTTP 客户端与证据。
+// 阶段 1 建立 Config.Load / New / 最小 HTTP client；后续阶段在此扩展。
+package testkit
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// defaultRunID 每进程生成一次：未显式设 E2E_RUN_ID 时，一轮内全部测试共享同一 RunID，
+// 证据落单一 tmp/e2e/<RunID>（总述 §5.4），避免按测试碎片化。
+var defaultRunID = sync.OnceValue(genRunID)
+
+// Config 是 E2E 测试专用配置（E2E_ 前缀，避免与 GC43 业务 env 混淆）。
+// 相对路径一律相对仓库根解析（总述 §5.4），不依赖 go test 工作目录。
+type Config struct {
+	RepoRoot string
+
+	BaseURL       string
+	WSURL         string
+	MailpitURL    string
+	ESURL         string
+	PrometheusURL string
+	JaegerURL     string
+
+	RunID       string
+	EvidenceDir string // 绝对路径
+	MediaDir    string // 绝对路径
+
+	AsyncTimeout        time.Duration
+	RateLimitRPS        int
+	NegativeLoginBudget int
+
+	BootstrapAdminEmail    string
+	BootstrapAdminPassword string
+	JWTSecret              string
+
+	APIDocsEnabled  bool
+	AllowDisruption bool
+
+	// ./disruptive 专用 Redis 凭据：仅 AllowDisruption=true 时解析（总述 §5.4）。
+	RedisAddr     string
+	RedisUsername string
+	RedisPassword string
+}
+
+// Load 解析配置并做安全启动检查。返回 error 由调用方（New）转 t.Fatal，
+// 不 Skip（总述 §5.4：必需 URL/身份缺失直接 Fatal）。
+func Load() (*Config, error) {
+	root, err := findRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+
+	runID := envOr("E2E_RUN_ID", "")
+	if runID == "" {
+		runID = defaultRunID()
+	}
+
+	cfg := &Config{
+		RepoRoot:               root,
+		RunID:                  runID,
+		AsyncTimeout:           envDuration("E2E_ASYNC_TIMEOUT", 45*time.Second),
+		RateLimitRPS:           envInt("E2E_RATE_LIMIT_RPS", 8),
+		NegativeLoginBudget:    envInt("E2E_NEGATIVE_LOGIN_BUDGET", 15),
+		APIDocsEnabled:         envBool("E2E_API_DOCS_ENABLED", true),
+		AllowDisruption:        envBool("E2E_ALLOW_DISRUPTION", false),
+		BootstrapAdminEmail:    os.Getenv("E2E_BOOTSTRAP_ADMIN_EMAIL"),
+		BootstrapAdminPassword: os.Getenv("E2E_BOOTSTRAP_ADMIN_PASSWORD"),
+		JWTSecret:              os.Getenv("E2E_JWT_SECRET"),
+	}
+
+	// URL 键：默认 loopback，拒绝非法 URL 与非本地地址（远程复用须后续显式许可）。
+	urlKeys := []struct {
+		env string
+		def string
+		dst *string
+	}{
+		{"E2E_BASE_URL", "http://127.0.0.1:8080", &cfg.BaseURL},
+		{"E2E_WS_URL", "ws://127.0.0.1:8089/ws/chat", &cfg.WSURL},
+		{"E2E_MAILPIT_URL", "http://127.0.0.1:8025", &cfg.MailpitURL},
+		{"E2E_ES_URL", "http://127.0.0.1:9200", &cfg.ESURL},
+		{"E2E_PROMETHEUS_URL", "http://127.0.0.1:9090", &cfg.PrometheusURL},
+		{"E2E_JAEGER_URL", "http://127.0.0.1:16686", &cfg.JaegerURL},
+	}
+	for _, uk := range urlKeys {
+		raw := envOr(uk.env, uk.def)
+		if err := validateLoopbackURL(raw); err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", uk.env, raw, err)
+		}
+		*uk.dst = raw
+	}
+
+	// 证据目录：相对仓库根解析；落在 e2e/ 内直接拒绝（污染源码 + 误提交风险）。
+	cfg.EvidenceDir = resolvePath(root, envOr("E2E_EVIDENCE_DIR", filepath.Join("tmp", "e2e", runID)))
+	if insideDir(cfg.EvidenceDir, filepath.Join(root, "e2e")) {
+		return nil, fmt.Errorf("E2E_EVIDENCE_DIR %q 落在 e2e/ 内：证据须落仓库根 tmp/，不得污染源码目录", cfg.EvidenceDir)
+	}
+	cfg.MediaDir = resolvePath(root, envOr("E2E_MEDIA_DIR", filepath.Join("e2e", "testdata", "media")))
+
+	// Redis 凭据仅在破坏性开关打开时解析，其余套件不读取（总述 §5.4）。
+	if cfg.AllowDisruption {
+		cfg.RedisAddr = envOr("E2E_REDIS_ADDR", "127.0.0.1:6379")
+		cfg.RedisUsername = os.Getenv("E2E_REDIS_USERNAME")
+		cfg.RedisPassword = os.Getenv("E2E_REDIS_PASSWORD")
+	}
+
+	return cfg, nil
+}
+
+// findRepoRoot 自工作目录向上定位首个含 go.work 的目录为仓库根（总述 §5.4）。
+func findRepoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("getwd: %w", err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("自工作目录向上未找到 go.work，无法定位仓库根")
+		}
+		dir = parent
+	}
+}
+
+// resolvePath 把相对路径相对仓库根转绝对路径；绝对路径原样清洁。
+func resolvePath(root, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(root, p)
+}
+
+// insideDir 判断 child 是否位于 parent 目录内（含自身）。
+func insideDir(child, parent string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
+}
+
+// validateLoopbackURL 拒绝非法 URL 与非 loopback 主机（默认只允许本地，总述 §5.4）。
+func validateLoopbackURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("非法 URL: %w", err)
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("URL 缺 scheme 或 host")
+	}
+	host := u.Hostname()
+	if !isLoopbackHost(host) {
+		return fmt.Errorf("非 loopback 主机 %q：默认只允许本地，远程复用须显式许可", host)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
+}
+
+func envInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
+}
+
+// genRunID 生成 ≤12 字符、[A-Za-z0-9_-] 的 RunID（YYMMDD + 6 位 hex），
+// 满足阶段 3 employee_no "E2E-<runid>-<seq>" 的 VARCHAR(32) 上限（U1）。
+func genRunID() string {
+	var b [3]byte
+	_, _ = rand.Read(b[:])
+	return time.Now().UTC().Format("060102") + hex.EncodeToString(b[:])
+}

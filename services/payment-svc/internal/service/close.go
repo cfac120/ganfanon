@@ -31,7 +31,7 @@ func (s *Service) Close(ctx context.Context, paymentNo string) (*paymentv1.Close
 
 	// 在飞判定与 CAS 的窗口口径登记（PAY12 / GC32）：本检查与下方 CAS 之间存在
 	// 「占位读取后、CAS 前 ConfirmPay 取得 CONFIRM 占位」的固有窗口；GC32 的硬断言由
-	// MySQL CAS 兜底——ClosePayment 只匹配 INIT，MarkPaymentSuccess 只匹配 INIT/FAILED，
+	// MySQL CAS 兜底——ClosePayment 只匹配 INIT，MarkPaymentSuccessTx 只匹配 INIT/FAILED，
 	// 故不覆盖 SUCCESS、不双重扣款；窗口内落败的 ConfirmPay 回读 CLOSED → FailedPrecondition。
 	if rec.Status == model.StatusInit || rec.Status == model.StatusFailed {
 		pending, perr := s.idem.Pending(ctx, rec.BizNo, opConfirm)

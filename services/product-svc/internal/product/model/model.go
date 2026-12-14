@@ -100,5 +100,6 @@ type Media struct {
 	DetailObjectKey    *string    `db:"detail_object_key"`
 	Usable             bool       `db:"usable"`
 	JudgedAt           *time.Time `db:"judged_at"`
+	CleanupClaimedAt   *time.Time `db:"cleanup_claimed_at"`
 	CreatedAt          time.Time  `db:"created_at"`
 }

@@ -13,7 +13,7 @@ import (
 
 var productTestCols = []string{"id", "category_id", "name", "description", "pattern", "status", "featured", "created_at", "updated_at"}
 var skuTestCols = []string{"id", "product_id", "shape_code", "size_label", "specs", "base_price", "moq", "created_at", "updated_at"}
-var mediaTestCols = []string{"object_key", "bucket", "product_id", "kind", "presigned_by", "thumbnail_object_key", "detail_object_key", "usable", "judged_at", "created_at"}
+var mediaTestCols = []string{"object_key", "bucket", "product_id", "kind", "presigned_by", "thumbnail_object_key", "detail_object_key", "usable", "judged_at", "cleanup_claimed_at", "created_at"}
 
 // TestCreateProductTx_InsertsProductThenSkus 锁同事务顺序：先 products 后逐行 skus。
 func TestCreateProductTx_InsertsProductThenSkus(t *testing.T) {
@@ -131,7 +131,7 @@ func TestGetCoefficients_Scan(t *testing.T) {
 // TestGetMediaByObjectKey_NotFound 锁媒体未命中哨兵（回流入口快速返回判据）。
 func TestGetMediaByObjectKey_NotFound(t *testing.T) {
 	s, _, mock := newTestStore(t)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE object_key = ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE object_key = ?")).
 		WithArgs("k-x").
 		WillReturnRows(sqlmock.NewRows(mediaTestCols))
 
@@ -142,7 +142,7 @@ func TestGetMediaByObjectKey_NotFound(t *testing.T) {
 // TestListMediaByProductAll_IncludesUnusable 锁删除/覆盖用全量枚举（含 unusable 行）。
 func TestListMediaByProductAll_IncludesUnusable(t *testing.T) {
 	s, _, mock := newTestStore(t)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE product_id = ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE product_id = ?")).
 		WithArgs("p-1").
 		WillReturnRows(sqlmock.NewRows(mediaTestCols))
 

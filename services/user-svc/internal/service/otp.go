@@ -158,8 +158,8 @@ return {'invalid'}
 // acquireSendGates 占用 U2 两道闸门（不投递、不写 OTP 键），返回闸门 token 供失败
 // 回滚定位：① 冷却 SET NX EX 60（键值 = 本请求随机 token，供 compare-and-del 只删
 // 自己的闸门）；② 自然日配额 INCR + 首次 EXPIREAT 次日零点（同一 Lua 原子，GC17 附表 A）。
-// 命中任一闸门返回 ErrRateLimitExceeded（E10 ① 两句可区分文案，英文）；日计数脚本
-// 失败先清冷却键再返回基础设施错误——不得留残键伪装成 60s 假 429。
+// 命中任一闸门返回 ErrRateLimitExceeded（E10 ① 两句可区分文案，英文）；脚本执行失败
+// （Redis 故障）一律 fail-closed 503——跳过闸门即放行无限量发送（U2「Redis 故障分支」）。
 func (s *OTPService) acquireSendGates(ctx context.Context, email string) (string, error) {
 	l := logger.LFromContext(ctx)
 	token, err := genToken()
@@ -174,7 +174,10 @@ func (s *OTPService) acquireSendGates(ctx context.Context, email string) (string
 		nextDay.UnixMilli(), nextDay.Sub(now).Milliseconds(),
 	).Slice()
 	if err != nil {
-		return "", fmt.Errorf("otp send gate: %w", err)
+		// Redis 故障（连接失败 / 超时 / noeviction 写满被拒）→ fail-closed 503：
+		// 跳过闸门即等于放行无限量发送（U2「Redis 故障分支」，口径同 GC29a）。
+		l.Warn("otp: send gate unavailable", zap.String("email", logger.MaskEmail(email)), zap.Error(err))
+		return "", apperr.ErrServiceUnavailable.WithMessage("otp service is unavailable")
 	}
 	status := fmt.Sprint(reply[0])
 	switch status {
@@ -199,7 +202,9 @@ func (s *OTPService) AcquireMailGate(ctx context.Context, email string) (func(),
 	pseudo := logger.Pseudonymize(email)
 	token, err := s.acquireSendGates(ctx, email)
 	if err != nil {
-		if _, ok := errors.AsType[*apperr.AppError](err); ok {
+		// 只有闸门命中（429）才审计 quota_exceeded；Redis 故障的 503 属基础设施错误，
+		// 不得记成配额超限（否则告警与统计被污染）。
+		if errors.Is(err, apperr.ErrRateLimitExceeded) {
 			logger.AuditFailure(logger.LFromContext(ctx), pseudo, auditActionOTPSend, "user:"+pseudo, "quota_exceeded")
 		}
 		return nil, err
@@ -223,7 +228,8 @@ func (s *OTPService) SendOTP(ctx context.Context, email, purpose string) (string
 	// ①② 闸门：命中任一闸门均 429 + 审计 quota_exceeded（基础设施错误不审计）
 	token, err := s.acquireSendGates(ctx, email)
 	if err != nil {
-		if _, ok := errors.AsType[*apperr.AppError](err); ok {
+		// 只有闸门命中（429）才审计 quota_exceeded；Redis 故障的 503 不记配额超限。
+		if errors.Is(err, apperr.ErrRateLimitExceeded) {
 			auditFail("quota_exceeded")
 		}
 		return "", err
@@ -280,7 +286,10 @@ func (s *OTPService) VerifyOTP(ctx context.Context, email, code, purpose string)
 		purpose, code, int(otpTTL.Seconds()), otpMaxTries,
 	).Slice()
 	if err != nil {
-		return fmt.Errorf("otp verify: %w", err)
+		// Redis 故障 → fail-closed 503（U2「Redis 故障分支」）：不得按「验证码不存在」
+		// 回落 400，否则故障期间可用错误码探测 OTP 状态。
+		logger.LFromContext(ctx).Warn("otp: verify unavailable", zap.String("email", logger.MaskEmail(email)), zap.Error(err))
+		return apperr.ErrServiceUnavailable.WithMessage("otp service is unavailable")
 	}
 	status := fmt.Sprint(reply[0])
 	switch status {

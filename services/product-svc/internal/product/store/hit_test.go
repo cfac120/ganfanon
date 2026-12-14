@@ -99,9 +99,9 @@ func TestGetCategoryByCode_Hit(t *testing.T) {
 func TestGetMediaByObjectKey_Hit(t *testing.T) {
 	s, _, mock := newTestStore(t)
 	now := time.Now()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE object_key = ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE object_key = ?")).
 		WithArgs("k-1").
-		WillReturnRows(sqlmock.NewRows(mediaTestCols).AddRow("k-1", "product-media", "p-1", "gallery", nil, nil, nil, true, &now, now))
+		WillReturnRows(sqlmock.NewRows(mediaTestCols).AddRow("k-1", "product-media", "p-1", "gallery", nil, nil, nil, true, &now, nil, now))
 	got, err := s.GetMediaByObjectKey(t.Context(), "k-1")
 	require.NoError(t, err)
 	require.True(t, got.Usable)
@@ -110,9 +110,9 @@ func TestGetMediaByObjectKey_Hit(t *testing.T) {
 func TestListMediaByProductAll_Hit(t *testing.T) {
 	s, _, mock := newTestStore(t)
 	now := time.Now()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE product_id = ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE product_id = ?")).
 		WithArgs("p-1").
-		WillReturnRows(sqlmock.NewRows(mediaTestCols).AddRow("k-1", "product-media", "p-1", "gallery", nil, nil, nil, false, nil, now))
+		WillReturnRows(sqlmock.NewRows(mediaTestCols).AddRow("k-1", "product-media", "p-1", "gallery", nil, nil, nil, false, nil, nil, now))
 	got, err := s.ListMediaByProductAll(t.Context(), "p-1")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
@@ -163,7 +163,7 @@ func TestUpdateMediaRejectedTx_CAS(t *testing.T) {
 	s, sqlDB, mock := newTestStore(t)
 	tx := mustBegin(t, mock, sqlDB)
 	now := time.Now()
-	q := regexp.QuoteMeta("UPDATE media SET usable = 0, judged_at = ? WHERE object_key = ? AND judged_at IS NULL")
+	q := regexp.QuoteMeta("UPDATE media SET usable = 0, judged_at = ? WHERE object_key = ? AND judged_at IS NULL AND cleanup_claimed_at IS NULL")
 
 	mock.ExpectExec(q).WithArgs(now, "k-1").WillReturnResult(sqlmock.NewResult(0, 1))
 	first, err := s.UpdateMediaRejectedTx(t.Context(), tx, "k-1", now)

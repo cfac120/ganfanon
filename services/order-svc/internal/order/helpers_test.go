@@ -163,6 +163,15 @@ func (f *fakeStore) UpdatePaymentByBizNoTx(ctx context.Context, tx *sql.Tx, row 
 	}
 	return nil
 }
+func (f *fakeStore) MarkPaymentRefundedReportedTx(ctx context.Context, tx *sql.Tx, orderID, bizNo string) (bool, error) {
+	f.log.add("UpdatePaymentByBizNoTx")
+	if f.updatePayment != nil {
+		if err := f.updatePayment(ctx, tx, model.PaymentRef{OrderID: orderID, BizNo: bizNo, Status: model.PaymentRefunded}); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
 func (f *fakeStore) DeletePendingPaymentTx(ctx context.Context, tx *sql.Tx, orderID string, kind model.PaymentType, seq int) error {
 	f.log.add("DeletePendingPaymentTx")
 	if f.deletePending != nil {

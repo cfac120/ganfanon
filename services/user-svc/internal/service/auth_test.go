@@ -531,6 +531,23 @@ func TestResetPassword_RevokeFailsNoHash(t *testing.T) {
 	assert.Empty(t, st.updated, "吊销失败不得落新 hash")
 }
 
+// TestResetPassword_OTPVerifyUnavailable OTP 核验遇 Redis 故障 → fail-closed 503
+// （U2「Redis 故障分支」）：不落新 hash、不吊销会话。
+func TestResetPassword_OTPVerifyUnavailable(t *testing.T) {
+	newObserverLogger(t)
+	st := &authStore{byEmail: map[string]*model.User{testEmail: activeUser(testUserID, testEmail, model.UserStatusActive)}}
+	ts := &fakeTokenStore{}
+	svc, rdb, _ := newResetAuthSvc(t, st, ts)
+	require.NoError(t, svc.SendResetOTP(t.Context(), testEmail))
+	code := otpCodeFromRaw(t, rdb.Get(t.Context(), "user:otp:"+testEmail).Val())
+	rdb.AddHook(failCmdHook{names: map[string]bool{"eval": true, "evalsha": true}})
+
+	err := svc.ResetPassword(t.Context(), testEmail, code, "NewPass456")
+	assertAppErr(t, err, apperr.ErrServiceUnavailable.Code, "otp service is unavailable")
+	assert.Empty(t, st.updated, "Redis 故障不得落新 hash")
+	assert.Empty(t, ts.revoked, "Redis 故障不得吊销会话")
+}
+
 // --- ChangePassword（U6 fail-closed 时序）---
 
 func TestChangePassword(t *testing.T) {

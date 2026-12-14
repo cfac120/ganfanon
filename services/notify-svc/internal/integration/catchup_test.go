@@ -347,7 +347,7 @@ type gapClient struct {
 }
 
 func newGapClient(last uint64) *gapClient {
-	return &gapClient{lastSeq: last, seen: map[uint64]bool{}, now: time.UnixMilli(1764115200000).UTC()}
+	return &gapClient{lastSeq: last, seen: map[uint64]bool{}, now: time.UnixMilli(seedBaseMS).UTC()}
 }
 
 func (c *gapClient) observe(seq uint64) {

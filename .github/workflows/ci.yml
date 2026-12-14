@@ -105,6 +105,17 @@ jobs:
           # 勿改回通配）；新增服务须同步本列表（与 Makefile lint 同步维护）；./web/... = gateway 的模板 / 静态资源 embed 模块（ST12）
           args: --timeout=5m ./pkg/... ./proto/... ./web/... ./services/ca-svc/... ./services/gateway/... ./services/notify-svc/... ./services/order-svc/... ./services/payment-svc/... ./services/product-svc/... ./services/sourcing-svc/... ./services/user-svc/...
 
+      # e2e 是独立 module（GOWORK=off，不在 go.work）：上面 workspace 模式的根 lint 不覆盖它，
+      # 须单独一步在 e2e 目录内运行（同 SHA v8 / 同 GOLANGCI_LINT_VERSION）。与 Makefile lint 的 e2e 入口同步维护。
+      - name: golangci-lint (e2e)
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: e2e
+          args: --timeout=5m ./...
+        env:
+          GOWORK: "off"
+
   # ==================== Proto 规范检查（P1：buf lint + breaking） ====================
   proto-check:
     name: Proto Lint & Breaking
@@ -205,6 +216,10 @@ jobs:
     # 新增非 dev 硬门键时须同步在此登记测试占位（否则 CI 恒红）。
     env:
       CI_HELM_SETS: >-
+        --set global.smtp.username=ci-test-smtp-pw
+        --set global.mysql.rootPassword=ci-test-mysql-pw
+        --set global.mongodb.rootUser=ci-test-mongo-pw
+        --set global.mongodb.rootPassword=ci-test-mongo-pw
         --set networkPolicy.kubeletPodCIDR=10.0.0.0/24
         --set global.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
         --set services.gateway.ssrCookieKey=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
@@ -381,7 +396,7 @@ jobs:
           done
 
       # 回归门（模板内渲染期 fail 的反向验证）：每条 override 必须使 helm template 失败。
-      # 覆盖面 = 模板内全部 6 文件 13 处 fail（configmap.yaml / secrets.yaml / networkpolicy.yaml /
+      # 覆盖面 = 模板内全部 6 文件 16 处 fail（configmap.yaml / secrets.yaml / networkpolicy.yaml /
       # deployments.yaml / ingress-controller-configmap.yaml / infra-statefulsets.yaml）；
       # 新增模板 fail 时须同步在此登记，否则删除该 fail 后 CI 不报错。
       # 两条 override 用 `--set a --set b` 形式（不加引号，交给 shell 分词）。
@@ -399,6 +414,9 @@ jobs:
               "services.order-svc.trustedProxyCIDRs=" \
               "services.notify-svc.kafkaTopics=null" \
               "ingress.controllerConfigMapName=" \
+              "services.gateway.restAddrs[0]=ghost-svc" \
+              "services.user-svc.grpcAddrs[0]=ghost-svc" \
+              "services.user-svc.grpcAddrs[0]=notify-svc" \
               "ingress.useForwardedHeaders=true"; do
               if helm template ceramic helm/ceramic-trade \
                    -f helm/ceramic-trade/values-$v.yaml \
@@ -415,6 +433,29 @@ jobs:
               $CI_HELM_SETS --set ingress.useForwardedHeaders=true \
               --set ingress.proxyRealIPCIDR=10.0.0.0/8 > /dev/null
             echo "  [$v] 正向对照 OK：useForwardedHeaders=true + proxyRealIPCIDR"
+          done
+
+      # 正向对照：可选集群内 MySQL / MongoDB 提供合法 CI 凭据时必须渲染成功；
+      # seedadmin 7 项齐全且 regionId 为数字时同样必须成功（U18a / DP3）。
+      - name: Hard gate positive controls（可选基础设施 / seedadmin）
+        run: |
+          set -e
+          for v in staging prod; do
+            helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
+              $CI_HELM_SETS --set infra.mysql.enabled=true > /dev/null
+            helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
+              $CI_HELM_SETS --set infra.mongodb.enabled=true > /dev/null
+            helm template ceramic helm/ceramic-trade -f helm/ceramic-trade/values-$v.yaml \
+              $CI_HELM_SETS \
+              --set bootstrapAdmin.enabled=true \
+              --set bootstrapAdmin.email=admin@example.invalid \
+              --set bootstrapAdmin.password=ci-test-raw-secret-0123456789abcdefghij \
+              --set bootstrapAdmin.name=CIAdmin \
+              --set bootstrapAdmin.employeeNo=E2E001 \
+              --set bootstrapAdmin.regionId=1 \
+              --set bootstrapAdmin.country=CN \
+              --set bootstrapAdmin.language=zh > /dev/null
+            echo "  [$v] 正向对照 OK：infra.mysql / infra.mongodb / seedadmin（数字 regionId）"
           done
 
       # 回归门（secrets.yaml 的非 dev 必填密钥 / 凭据硬门）：空值、随仓占位值与长度不足均须失败。
@@ -461,6 +502,15 @@ jobs:
               "global.smtp.password=change-me-in-production" \
               "infra.grafana.adminPassword=" \
               "infra.grafana.adminPassword=CHANGE_ME" \
+              "global.smtp.username=" \
+              "global.smtp.username=CHANGE_ME" \
+              "global.jwt.secret=not-base64!" \
+              "infra.mysql.enabled=true --set global.mysql.rootPassword=" \
+              "infra.mysql.enabled=true --set global.mysql.rootPassword=CHANGE_ME" \
+              "infra.mongodb.enabled=true --set global.mongodb.rootUser=" \
+              "infra.mongodb.enabled=true --set global.mongodb.rootUser=CHANGE_ME" \
+              "infra.mongodb.enabled=true --set global.mongodb.rootPassword=" \
+              "infra.mongodb.enabled=true --set global.mongodb.rootPassword=CHANGE_ME" \
               "bootstrapAdmin.enabled=true --set bootstrapAdmin.email="; do
               if helm template ceramic helm/ceramic-trade \
                    -f helm/ceramic-trade/values-$v.yaml \
@@ -791,7 +841,7 @@ jobs:
       - name: Run integration tests (shared packages)
         run: go test ./pkg/... -tags=integration -count=1
 
-  # ==================== E2E 测试（CI3：PR → main 必需状态检查；e2e/ 尚未落地时跳过） ====================
+  # ==================== E2E 测试（CI3：PR → main 必需状态检查） ====================
   e2e:
     name: E2E Tests
     runs-on: ubuntu-latest
@@ -799,48 +849,32 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # e2e/ 目录尚无测试时整体跳过，避免门禁长期红灯（审查 P0#5）
-      - name: Check e2e tests exist
-        id: check
-        run: |
-          if find e2e -name '*_test.go' -print -quit 2>/dev/null | grep -q .; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "e2e/ has no tests yet, skipping"
-          fi
-
       - name: Set up Go
-        if: steps.check.outputs.exists == 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.3"
+          cache: true
 
       - name: Install buf and protoc plugins
-        if: steps.check.outputs.exists == 'true'
         run: |
           go install github.com/bufbuild/buf/cmd/buf@${BUF_VERSION}
           go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
 
       - name: Install golang-migrate CLI
-        if: steps.check.outputs.exists == 'true'
         run: go install -tags 'mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@${MIGRATE_VERSION}
 
       - name: Generate proto code
-        if: steps.check.outputs.exists == 'true'
         run: cd proto && buf generate
 
       # gateway Dockerfile COPY docs/api/；干净 checkout 必须先生成，不能依赖本地生成物。
       - name: Generate OpenAPI 3.1
-        if: steps.check.outputs.exists == 'true'
         run: make swag
 
       # .env 由 .env.example 提供，与本地 make setup 同源（compose 含多个无默认值的必填变量）。
       # 业务容器以 runner 实际 uid/gid 写 ./logs，不能沿用开发机常见的 1000；
       # payment / CA 的模板刻意将必填密钥留空，E2E 在临时 checkout 内生成一次性随机值。
       - name: Create .env from template
-        if: steps.check.outputs.exists == 'true'
         run: |
           cp .env.example .env
           for env_example in services/*/.env.example; do
@@ -859,7 +893,6 @@ jobs:
       # 首个 senior_admin 由 U18a 独立二进制创建；随机口令仅存在于本次隔离 runner，
       # 同时经 GITHUB_ENV 供 E2E 登录/首改密流程使用，不落仓库、不写日志。
       - name: Generate ephemeral E2E admin credentials
-        if: steps.check.outputs.exists == 'true'
         run: |
           password="E2e$(openssl rand -hex 24)"
           echo "::add-mask::${password}"
@@ -874,29 +907,49 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Start infrastructure and wait for health
-        if: steps.check.outputs.exists == 'true'
         run: make dev-up
 
       # schema 与 Mongo 索引必须先于业务消费者启动；migrate.sh 不含 mongo-init（CI1 / INF4）。
       - name: Run migrations
-        if: steps.check.outputs.exists == 'true'
         env:
           MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
 
       - name: Initialize MongoDB indexes
-        if: steps.check.outputs.exists == 'true'
         run: make mongo-init
 
+      # 8 个业务服务在同一 runner 经 compose --build 构建，各自 go mod download 完整依赖树
+      # （docker/docker、envoyproxy/go-control-plane 等含大量 testdata，单份数百 MB），8 份 module cache
+      # + 镜像层会填满标准 runner 磁盘（no space left on device）。docker-build job 用 buildx+GHA 缓存+
+      # matrix（每 runner 单服务）故无此问题；e2e job 须先清理预装软件腾空间，并限制构建并行度降峰值。
+      - name: Free disk space for full-stack build
+        run: |
+          echo "Before:"; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
+            /usr/local/lib/node_modules
+          sudo docker image prune --all --force || true
+          echo "After:"; df -h /
+
+      # 8 服务并发 go build 会在私有仓 runner（2vCPU/7GB）上耗尽内存（链接阶段每次数 GB），且 buildx bake
+      # 不受 COMPOSE_PARALLEL_LIMIT 限制（实测 8 个 build step 同时跑）。改为顺序 docker build（docker driver，
+      # 镜像直接入 daemon）：Dockerfile 的 buildkit 缓存挂载跨服务共享，依赖只下载/编译一次，后续服务复用 →
+      # 快且无 OOM。镜像名 ganfanon-<svc>:latest 与 compose 一致，随后 up 不再 --build、直接复用。
+      - name: Build service images sequentially (shared cache, avoid runner OOM)
+        run: |
+          set -e
+          for s in user-svc product-svc order-svc sourcing-svc payment-svc ca-svc notify-svc gateway; do
+            echo "=== building ganfanon-$s ==="
+            docker build -f services/$s/Dockerfile -t ganfanon-$s:latest .
+          done
+
       - name: Start full stack and wait for health
-        if: steps.check.outputs.exists == 'true'
         # 不用 `docker compose up --wait`：compose v5.0.2 在「最后一个 depends_on 的 init 容器退出」事件时
         # 立即评估，而 filebeat 等 es-init 完成才启动，此刻 healthcheck 尚处 starting → 判失败且不打印
-        # 原因。改用 Makefile 的 compose-up-wait 自行轮询。
-        run: make compose-up-wait FILE=docker-compose.yml ARGS="--build" TIMEOUT=300
+        # 原因。改用 Makefile 的 compose-up-wait 自行轮询。镜像已顺序构建，up 不再 --build。
+        run: make compose-up-wait FILE=docker-compose.yml TIMEOUT=300
 
       - name: Bootstrap first senior admin
-        if: steps.check.outputs.exists == 'true'
         run: |
           timeout 90s docker compose exec -T \
             -e BOOTSTRAP_ADMIN_EMAIL -e BOOTSTRAP_ADMIN_PASSWORD \
@@ -905,9 +958,11 @@ jobs:
             -e BOOTSTRAP_ADMIN_LANGUAGE \
             user-svc user-svc-seedadmin
 
-      - name: Run e2e tests
-        if: steps.check.outputs.exists == 'true'
-        run: go test ./e2e/... -v -count=1
+      - name: Download e2e module deps
+        run: cd e2e && GOWORK=off go mod download
+
+      - name: Run e2e smoke
+        run: cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
   # ==================== CI 结果报告（供无浏览器环境经 git 读取） ====================
   # 把各 job 结论 + 失败 job 的步骤清单与日志尾部写到专用分支 `ci-report`。

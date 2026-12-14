@@ -38,9 +38,9 @@ func TestBatchProductAndMediaLists(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, skus["p-1"], 1)
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE product_id IN (?,?) AND usable = 1 ORDER BY product_id ASC, judged_at ASC, object_key ASC")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE product_id IN (?,?) AND usable = 1 ORDER BY product_id ASC, judged_at ASC, object_key ASC")).
 		WithArgs("p-1", "p-2").
-		WillReturnRows(sqlmock.NewRows(mediaTestCols).AddRow("k-1", "product-media", "p-1", "gallery", nil, "card.webp", nil, true, now, now))
+		WillReturnRows(sqlmock.NewRows(mediaTestCols).AddRow("k-1", "product-media", "p-1", "gallery", nil, "card.webp", nil, true, now, nil, now))
 	media, err := s.ListUsableMediaByProducts(t.Context(), []string{"p-1", "p-2"})
 	require.NoError(t, err)
 	require.Equal(t, "k-1", media["p-1"][0].ObjectKey)
@@ -79,7 +79,7 @@ func TestBatchReads_QueryErrors(t *testing.T) {
 			_, err := s.ListSkusByProducts(t.Context(), []string{"p-1"})
 			return err
 		}},
-		{name: "media", arg: "p-1", query: "SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at FROM media WHERE product_id IN (?) AND usable = 1 ORDER BY product_id ASC, judged_at ASC, object_key ASC", call: func(s Store) error {
+		{name: "media", arg: "p-1", query: "SELECT object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at FROM media WHERE product_id IN (?) AND usable = 1 ORDER BY product_id ASC, judged_at ASC, object_key ASC", call: func(s Store) error {
 			_, err := s.ListUsableMediaByProducts(t.Context(), []string{"p-1"})
 			return err
 		}},

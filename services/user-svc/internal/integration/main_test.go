@@ -407,10 +407,11 @@ func init() {
 	itPubPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
-// itPopSig 按邮箱现算 PoP 签名（SHA-256(email ‖ pem ‖ nonce)）。
+// itPopSig 按邮箱现算 PoP 签名（U2 双重哈希：SHA256(SHA256(email ‖ pem ‖ nonce))）。
 func itPopSig(email string) []byte {
-	digest := sha256.Sum256([]byte(email + itPubPEM + "it-pop-nonce"))
-	sig, err := rsa.SignPKCS1v15(crand.Reader, itRSAKey, crypto.SHA256, digest[:])
+	inner := sha256.Sum256([]byte(email + itPubPEM + "it-pop-nonce"))
+	outer := sha256.Sum256(inner[:])
+	sig, err := rsa.SignPKCS1v15(crand.Reader, itRSAKey, crypto.SHA256, outer[:])
 	if err != nil {
 		panic(err)
 	}

@@ -107,6 +107,7 @@ type fakeCouponServer struct {
 	productv1.UnimplementedCouponServiceServer
 	validateFn func(context.Context, *productv1.ValidateCouponRequest) (*productv1.ValidateCouponResponse, error)
 	redeemFn   func(context.Context, *productv1.RedeemCouponRequest) (*productv1.RedeemCouponResponse, error)
+	queryFn    func(context.Context, *productv1.QueryCouponOperationRequest) (*productv1.QueryCouponOperationResponse, error)
 }
 
 func (f *fakeCouponServer) ValidateCoupon(ctx context.Context, req *productv1.ValidateCouponRequest) (*productv1.ValidateCouponResponse, error) {
@@ -124,7 +125,10 @@ func (f *fakeCouponServer) RedeemCoupon(ctx context.Context, req *productv1.Rede
 func (f *fakeCouponServer) RollbackCoupon(_ context.Context, _ *productv1.RollbackCouponRequest) (*productv1.RollbackCouponResponse, error) {
 	return &productv1.RollbackCouponResponse{Result: productv1.RollbackResult_ROLLBACK_RESULT_ROLLED_BACK}, nil
 }
-func (f *fakeCouponServer) QueryCouponOperation(_ context.Context, _ *productv1.QueryCouponOperationRequest) (*productv1.QueryCouponOperationResponse, error) {
+func (f *fakeCouponServer) QueryCouponOperation(ctx context.Context, req *productv1.QueryCouponOperationRequest) (*productv1.QueryCouponOperationResponse, error) {
+	if f.queryFn != nil {
+		return f.queryFn(ctx, req)
+	}
 	return &productv1.QueryCouponOperationResponse{Result: productv1.RedeemResult_REDEEM_RESULT_UNSPECIFIED}, nil
 }
 

@@ -157,7 +157,7 @@ func newDirectCron(t *testing.T, fs *directCronStore, pub *directCronPublisher) 
 	loc := mustLoc(t)
 	svc := NewService(Deps{Store: fs, Publisher: pub, Tx: func(ctx context.Context, fn func(tx *sql.Tx) error) error { return fn(nil) }, Now: time.Now, Loc: loc})
 	svc.user = &fakeUser{ids: []string{"c-1", "c-2"}}
-	return NewCron(&directCronRedis{}, svc, loc)
+	return NewCron(&directCronRedis{}, svc, nil, loc)
 }
 
 func TestCronDirect_StartStopAndLeaderFailures(t *testing.T) {

@@ -135,7 +135,7 @@ services:
       - ./scripts/init-mongo.js:/docker-entrypoint-initdb.d/01-users.js
     healthcheck:
       # db.adminCommand('ping') 验证认证成功且 replica set 可用（社区版 8.0 默认运行在 replica set 模式）
-      test: ["CMD", "mongosh", "-u", "${MONGO_ROOT_USER}", "-p", "${MONGO_ROOT_PASSWORD}", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD-SHELL", "mongosh -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --eval 'db.adminCommand(\"ping\")'"]
       interval: 5s
       timeout: 5s
       retries: 10

@@ -195,7 +195,9 @@ func main() {
 	if err != nil {
 		l.Fatal(fmt.Sprintf("product-svc: NewOrderConsumer: %s", err.Error()))
 	}
-	cron := coupon.NewCron(rdb, cpnSvc, bizLoc)
+	// 任务 C（PR5 24h 未回流媒体清理）经 mediaReaper 窄端口注入 prodSvc：
+	// product 包 import coupon（CouponCounter），反向 import 会成环，故此处按接口注入。
+	cron := coupon.NewCron(rdb, cpnSvc, prodSvc, bizLoc)
 
 	shuttingDown := &atomic.Bool{}
 	httpHandler := handler.NewServer(router, grpcServer)

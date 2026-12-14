@@ -117,6 +117,7 @@ type Store interface {
 	ListPayments(ctx context.Context, orderID string, kind model.PaymentType) ([]model.PaymentRef, error)
 	InsertPaymentTx(ctx context.Context, tx *sql.Tx, row model.PaymentRef) error
 	UpdatePaymentByBizNoTx(ctx context.Context, tx *sql.Tx, row model.PaymentRef) error
+	MarkPaymentRefundedReportedTx(ctx context.Context, tx *sql.Tx, orderID, bizNo string) (bool, error)
 	DeletePendingPaymentTx(ctx context.Context, tx *sql.Tx, orderID string, kind model.PaymentType, seq int) error
 
 	// —— DB 降级序号（OR18：同连接 INSERT ... LAST_INSERT_ID，首插显式回读 seq=1）——

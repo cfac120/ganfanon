@@ -16,7 +16,7 @@ const (
 	productCols  = "id, category_id, name, description, pattern, status, featured, created_at, updated_at"
 	skuCols      = "id, product_id, shape_code, size_label, specs, base_price, moq, created_at, updated_at"
 	categoryCols = "id, code, name_i18n, parent_id"
-	mediaCols    = "object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, created_at"
+	mediaCols    = "object_key, bucket, product_id, kind, presigned_by, thumbnail_object_key, detail_object_key, usable, judged_at, cleanup_claimed_at, created_at"
 )
 
 type mysqlStore struct {
@@ -350,10 +350,11 @@ func (s *mysqlStore) ListPromotionCards(ctx context.Context, limit int) ([]model
 }
 
 // UpdateMediaRejectedTx 失败判定行 CAS：usable=0 + judged_at=now（只写判定时刻，不写派生键）。
-// 与 UpdateMediaJudgedTx 同款 judged_at IS NULL 守卫——重复回流不再判定（GC29a 幂等）。
+// 与 UpdateMediaJudgedTx 同款 judged_at IS NULL 守卫——重复回流不再判定（GC29a 幂等）；
+// **cleanup_claimed_at IS NULL 守卫**：已被 24h 未回流清理认领的行禁止回流（§9.2 该行）。
 func (s *mysqlStore) UpdateMediaRejectedTx(ctx context.Context, tx *sql.Tx, objectKey string, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx,
-		"UPDATE media SET usable = 0, judged_at = ? WHERE object_key = ? AND judged_at IS NULL",
+		"UPDATE media SET usable = 0, judged_at = ? WHERE object_key = ? AND judged_at IS NULL AND cleanup_claimed_at IS NULL",
 		now, objectKey)
 	if err != nil {
 		return false, fmt.Errorf("product store: update media rejected: %w", err)
@@ -367,7 +368,7 @@ func (s *mysqlStore) UpdateMediaRejectedTx(ctx context.Context, tx *sql.Tx, obje
 
 func (s *mysqlStore) UpdateMediaJudgedTx(ctx context.Context, tx *sql.Tx, m model.Media, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx,
-		"UPDATE media SET usable = 1, judged_at = ?, thumbnail_object_key = ?, detail_object_key = ? WHERE object_key = ? AND judged_at IS NULL",
+		"UPDATE media SET usable = 1, judged_at = ?, thumbnail_object_key = ?, detail_object_key = ? WHERE object_key = ? AND judged_at IS NULL AND cleanup_claimed_at IS NULL",
 		now, m.ThumbnailObjectKey, m.DetailObjectKey, m.ObjectKey)
 	if err != nil {
 		return false, fmt.Errorf("product store: update media judged: %w", err)
@@ -377,6 +378,53 @@ func (s *mysqlStore) UpdateMediaJudgedTx(ctx context.Context, tx *sql.Tx, m mode
 		return false, fmt.Errorf("product store: update media judged rows: %w", err)
 	}
 	return n > 0, nil
+}
+
+// ListMediaCleanupCandidates 24h 未回流清理候选（PR5 任务 C / §9.2 该行）：
+// usable=0 且从未判定且登记超 24h；崩溃认领超 5min 可重认——与 ClaimMediaCleanupTx 同谓词。
+// 已判定行（judged_at 非空，含失败判定 usable=0）保留不清理，供 GC29a 重复回流幂等与审计追溯。
+func (s *mysqlStore) ListMediaCleanupCandidates(ctx context.Context, limit int) ([]model.Media, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT "+mediaCols+" FROM media WHERE usable = 0 AND judged_at IS NULL"+
+			" AND created_at < NOW(3) - INTERVAL 24 HOUR"+
+			" AND (cleanup_claimed_at IS NULL OR cleanup_claimed_at < NOW(3) - INTERVAL 5 MINUTE)"+
+			" ORDER BY created_at ASC LIMIT ?", limit)
+	if err != nil {
+		return nil, fmt.Errorf("product store: media cleanup candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*model.Media
+	if err := db.ScanRows(rows, &out); err != nil {
+		return nil, fmt.Errorf("product store: scan media cleanup candidates: %w", err)
+	}
+	return derefAll(out), nil
+}
+
+// ClaimMediaCleanupTx 24h 未回流清理的 CAS 认领（PR5 任务 C / §9.2 该行）：
+// usable=0 且从未判定且登记超 24h；崩溃认领超 5min 可被下轮重认（避免多副本重复删除）。
+// 认领后回流必须拒绝（UpdateMediaJudgedTx / UpdateMediaRejectedTx 的 cleanup_claimed_at IS NULL 守卫）。
+func (s *mysqlStore) ClaimMediaCleanupTx(ctx context.Context, tx *sql.Tx, objectKey string) (bool, error) {
+	res, err := tx.ExecContext(ctx,
+		"UPDATE media SET cleanup_claimed_at = NOW(3) WHERE object_key = ? AND usable = 0 AND judged_at IS NULL"+
+			" AND created_at < NOW(3) - INTERVAL 24 HOUR"+
+			" AND (cleanup_claimed_at IS NULL OR cleanup_claimed_at < NOW(3) - INTERVAL 5 MINUTE)",
+		objectKey)
+	if err != nil {
+		return false, fmt.Errorf("product store: claim media cleanup: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("product store: claim media cleanup rows: %w", err)
+	}
+	return n > 0, nil
+}
+
+// ClearMediaCleanupClaimTx 对象删除失败时保留登记行并清空本次认领（待下轮重试）。
+func (s *mysqlStore) ClearMediaCleanupClaimTx(ctx context.Context, tx *sql.Tx, objectKey string) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE media SET cleanup_claimed_at = NULL WHERE object_key = ?", objectKey); err != nil {
+		return fmt.Errorf("product store: clear media cleanup claim: %w", err)
+	}
+	return nil
 }
 
 // --- 统计（PR9） ---

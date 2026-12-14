@@ -28,7 +28,7 @@ func TestMetrics_Registered(t *testing.T) {
 func TestMetrics_Preinitialized(t *testing.T) {
 	checkCounterVec(t, "upload_rejected_total", "reason", uploadRejectReasons)
 	checkCounterVec(t, "upload_presign_rejected_total", "reason", presignRejectReasons)
-	checkCounterVec(t, "redis_write_failed_total", "op", []string{"coupon_lock", "coupon_idem", "presign_daily", "presign_pend", "cron_leader"})
+	checkCounterVec(t, "redis_write_failed_total", "op", []string{"coupon_lock", "coupon_idem", "presign_daily", "presign_pend", "lock_acquire", "lock_renew"})
 }
 
 func checkCounterVec(t *testing.T, name, label string, want []string) {

@@ -82,7 +82,7 @@ infra:
     enabled: false
   elasticsearch:
     # 生产用外部托管 ES（global.elasticsearch.url 已覆盖）：
-    # 集群内 ES 只能以 xpack.security.enabled=false 运行（§13.8 明文），违反 INF5 → 此处必须 false
+    # 非 dev 一律不得部署集群内 ES（infra-statefulsets.yaml 硬门；GC40 / INF5）→ 此处必须 false
     enabled: false
   jaeger:
     enabled: true

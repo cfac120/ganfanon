@@ -73,6 +73,8 @@ lint: ensure-golangci-lint ## 运行 lint（全部 Go module；各服务在自�
 	cd proto && golangci-lint run ./...
 	@echo "Linting web/..."
 	cd web && golangci-lint run ./...
+	@echo "Linting e2e/ (独立 module, GOWORK=off)..."
+	cd e2e && GOWORK=off golangci-lint run ./...
 
 test: ## 运行全部 Go module 测试（各服务在自身模块上下文执行）
 	@set -e; \
@@ -101,6 +103,11 @@ clean: ## 清理构建产物
 	@find services -name '*.exe' -delete
 	@find services -name '*.test' -delete
 	@find services -type f -executable -not -name '*.sh' -not -name '*.js' -path '*/cmd/*' -delete 2>/dev/null || true
+
+# === E2E 黑盒测试（独立 module，GOWORK=off；不含在 make test 中，须显式运行）===
+# 总述 §5.2：显式列包、-p=1 串行；运行前置 = 全栈已按准备链启动。
+e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
 setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已有文件）
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env"; else echo ".env already exists, skipping"; fi
@@ -138,7 +145,7 @@ dev-up: ## 启动基础设施并有界等待健康（含一次性初始化容器
 # （`interval: 30s`）尚未首次执行、状态为 `starting` → 被判失败，**且不打印任何原因**（exit 1，
 # 而其余 14 个容器全部 healthy / exited 0）。`--wait-timeout` 与 `--scale filebeat=0` 均无法规避。
 # 改为自行轮询：长生命周期服务须 `running` +（`healthy` 或无 healthcheck），一次性容器须 `exited 0`；
-# 遇 `unhealthy` / 非 0 退出立即失败，`starting` / `restarting` 继续等，超时报错。
+# 遇 `unhealthy` / 非 0 退出 / `restarting` / `dead` 立即失败，`starting` 继续等，超时报错。
 # 用法：make compose-up-wait FILE=docker-compose.infra.yml [ARGS="--build"] [TIMEOUT=300]
 FILE ?= docker-compose.infra.yml
 ARGS ?=

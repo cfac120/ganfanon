@@ -42,7 +42,7 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		seq    uint64
 		sender string
 		at     int64
-	}{{1, custA, 1764115200000}, {3, custA, 1764115202000}, {4, me, 1764115203000}} {
+	}{{1, custA, seedBaseMS}, {3, custA, (seedBaseMS + 2000)}, {4, me, (seedBaseMS + 3000)}} {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: convA.ID, Seq: s.seq, Kind: model.KindText, Payload: "x",
 			ClientMsgID: fmt.Sprintf("a%d", s.seq), SenderID: s.sender, SentAt: msTime(s.at),
@@ -50,11 +50,11 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		require.NoError(t, err)
 	}
 	// B：seq 1、2，位点推进到 1 → 未读 1
-	seedMessage(t, a.store, convB.ID, custB, "b1", msTime(1764115204000))
-	seedMessage(t, a.store, convB.ID, custB, "b2", msTime(1764115205000))
+	seedMessage(t, a.store, convB.ID, custB, "b1", msTime((seedBaseMS + 4000)))
+	seedMessage(t, a.store, convB.ID, custB, "b2", msTime((seedBaseMS + 5000)))
 	require.NoError(t, a.store.AdvanceReadSeq(context.Background(), convB.ID, me, 1))
 	// C：消息被 TTL 清空 → 会话仍可见、未读 0、排序置后
-	seedMessage(t, a.store, convC.ID, custC, "c1", msTime(1764115206000))
+	seedMessage(t, a.store, convC.ID, custC, "c1", msTime((seedBaseMS + 6000)))
 	_, err := a.client.Database(a.dbName).Collection(model.CollMessages).
 		DeleteMany(context.Background(), bson.M{"conversation_id": convC.ID})
 	require.NoError(t, err)
@@ -66,7 +66,7 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: fmt.Sprintf("noise-%03d", i%50), Seq: uint64(i/50 + 1),
 			Kind: model.KindText, Payload: "n", ClientMsgID: fmt.Sprintf("n%d", i),
-			SenderID: "noise", SentAt: msTime(1764115200000 + int64(i)),
+			SenderID: "noise", SentAt: msTime(seedBaseMS + int64(i)),
 		})
 		require.NoError(t, err)
 	}
@@ -106,14 +106,14 @@ func TestUnreadAggregate_UsesIndex(t *testing.T) {
 		for _, seq := range []uint64{1, 2} {
 			_, err := a.store.InsertMessage(context.Background(), &model.Message{
 				ConversationID: conv.ID, Seq: seq, Kind: model.KindText, Payload: fmt.Sprintf("s%d", seq),
-				ClientMsgID: fmt.Sprintf("k%d", seq), SenderID: conv.CustomerID, SentAt: msTime(1764115200000),
+				ClientMsgID: fmt.Sprintf("k%d", seq), SenderID: conv.CustomerID, SentAt: msTime(seedBaseMS),
 			})
 			require.NoError(t, err)
 		}
 		// 逆序落库：seq=3 但 sent_at 更早 → 最新行仍是 seq=2
 		_, err := a.store.InsertMessage(context.Background(), &model.Message{
 			ConversationID: conv.ID, Seq: 3, Kind: model.KindText, Payload: "s3",
-			ClientMsgID: "k3", SenderID: conv.CustomerID, SentAt: msTime(1764115199000),
+			ClientMsgID: "k3", SenderID: conv.CustomerID, SentAt: msTime((seedBaseMS - 1000)),
 		})
 		require.NoError(t, err)
 		latest, err := a.store.LatestMessages(context.Background(), []string{conv.ID})
@@ -152,9 +152,9 @@ func TestCursorPagination_NoSkipNoDup(t *testing.T) {
 	// 45 条 inbox（前 10 条同毫秒，_id 决胜）
 	const total = 45
 	for i := range total {
-		at := msTime(1764115200000 + int64(i)*1000)
+		at := msTime(seedBaseMS + int64(i)*1000)
 		if i < 10 {
-			at = msTime(1764115200000)
+			at = msTime(seedBaseMS)
 		}
 		_, err := a.store.InsertNotifications(context.Background(), []*model.Notification{{
 			UserID: uid, Type: model.NtfDepositPaid, Title: fmt.Sprintf("t%d", i), Body: "b",
@@ -170,12 +170,12 @@ func TestCursorPagination_NoSkipNoDup(t *testing.T) {
 		convs = append(convs, c.ID)
 		if i == 0 {
 			for j := range 45 {
-				seedMessage(t, a.store, c.ID, c.CustomerID, fmt.Sprintf("m%d", j), msTime(1764115200000+int64(j)*1000))
+				seedMessage(t, a.store, c.ID, c.CustomerID, fmt.Sprintf("m%d", j), msTime(seedBaseMS+int64(j)*1000))
 			}
 		} else if i == 1 {
-			seedMessage(t, a.store, c.ID, c.CustomerID, "x", msTime(1764115209000))
+			seedMessage(t, a.store, c.ID, c.CustomerID, "x", msTime((seedBaseMS + 9000)))
 		} else {
-			seedMessage(t, a.store, c.ID, c.CustomerID, "y", msTime(1764115210000))
+			seedMessage(t, a.store, c.ID, c.CustomerID, "y", msTime((seedBaseMS + 10000)))
 			_, err := a.client.Database(a.dbName).Collection(model.CollMessages).
 				DeleteMany(context.Background(), bson.M{"conversation_id": c.ID})
 			require.NoError(t, err)
@@ -183,9 +183,9 @@ func TestCursorPagination_NoSkipNoDup(t *testing.T) {
 	}
 	// 5 条死信（含同毫秒）
 	for i := range 5 {
-		at := msTime(1764115200000 + int64(i)*1000)
+		at := msTime(seedBaseMS + int64(i)*1000)
 		if i < 2 {
-			at = msTime(1764115200000)
+			at = msTime(seedBaseMS)
 		}
 		_, err := a.store.InsertDeadLetter(context.Background(), &model.DeadLetter{
 			ID: fmt.Sprintf("dl-%d", i), EventID: fmt.Sprintf("dle-%d", i), EventType: "order.shipped",
@@ -247,8 +247,10 @@ func assertCursorPagination(t *testing.T, a *testApp, cases []cursorPaginationCa
 	}
 }
 
-// TestGracefulShutdown_ClosesWS — GC53：/ready 先 503 → HTTP 停止新连接并排空 →
-// 消费端 commit 后退出 → 客户端才收到 close frame 1001 going away。
+// TestGracefulShutdown_ClosesWS — GC53 各步组件行为（门闸 /ready 503、消费端 commit、
+// HTTP 停止新连接、WS 关闭帧 1001 going away）。
+// **步骤顺序为模拟装配（commit 先于 HTTP 排空），不等于 cmd 的 gracefulShutdown 真实顺序**；
+// 真实顺序由 TestGracefulShutdown_RealOrder（本文件）与 cmd 的 TestGracefulShutdownOrder 断言。
 // **必须用 http.Server.Shutdown**：它不关 hijacked 连接（WS），而 httptest.Server.Close
 // 会强关全部连接、把关闭帧变成 1006 abnormal closure，测不到真实停机路径。
 func TestGracefulShutdown_ClosesWS(t *testing.T) {
@@ -314,4 +316,138 @@ func TestGracefulShutdown_ClosesWS(t *testing.T) {
 	processed, err := a.store.IsProcessed(context.Background(), "ev-shutdown")
 	require.NoError(t, err)
 	require.True(t, processed)
+}
+
+// TestGracefulShutdown_RealOrder — GC53 真实顺序（与 cmd 的 gracefulShutdown 同序）：
+// ① 门闸置位 /ready 503 → ② HTTP 停止新连接并排空在飞请求 → ③ 消费端处理完已拉取批次并
+// commit → ⑤ WS 关闭帧 1001 going away。逐段断言可观察结果：在飞请求必须排空完成（不得被
+// Shutdown 强断）、新连接被拒、commit 落库、WS 客户端收到 1001（连接在 HTTP 排空后仍存活，
+// 否则只会看到网络错误而非 1001 关闭帧）。编排器自身的调用顺序由 cmd 的
+// TestGracefulShutdownOrder 断言（真实 gracefulShutdown + 真实 http.Server）。
+func TestGracefulShutdown_RealOrder(t *testing.T) {
+	a := newApp(t)
+	const uid = "aaaaaaaa-1111-4111-8111-111111111111"
+	a.seedUser(uid, jwtx.RoleSales, "", "sales-real-order@example.com")
+
+	// 在飞请求闸门：让 /api/v1/conversations 在进入真实 router 前阻塞，构造排空窗口内的进行中请求。
+	inflightStarted := make(chan struct{}, 1)
+	inflightRelease := make(chan struct{})
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(inflightRelease)
+		}
+	}
+	t.Cleanup(release)
+	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/conversations" {
+			select {
+			case inflightStarted <- struct{}{}:
+			default:
+			}
+			<-inflightRelease
+		}
+		a.router.ServeHTTP(w, r)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := &http.Server{
+		Handler:           gated,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	go func() { _ = srv.Serve(ln) }()
+	base := "http://" + ln.Addr().String()
+
+	// 真实 WS 连接（hijacked，不受 HTTP Shutdown 影响）
+	wsURL := "ws://" + ln.Addr().String() + "/ws/chat?token=" + a.token(uid, jwtx.RoleSales)
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	// 发起在飞请求：进入闸门后阻塞，等待排空窗口（token 在测试 goroutine 预签发，
+	// 避免在非测试 goroutine 调 require）。
+	type inflightResult struct {
+		status int
+		err    error
+	}
+	inflightToken := a.token(uid, jwtx.RoleSales)
+	inflightDone := make(chan inflightResult, 1)
+	go func() {
+		req, rerr := newJSONRequest(http.MethodGet, base+"/api/v1/conversations", "", inflightToken)
+		if rerr != nil {
+			inflightDone <- inflightResult{err: rerr}
+			return
+		}
+		r, rerr := http.DefaultClient.Do(req)
+		if rerr != nil {
+			inflightDone <- inflightResult{err: rerr}
+			return
+		}
+		_ = r.Body.Close()
+		inflightDone <- inflightResult{status: r.StatusCode}
+	}()
+	select {
+	case <-inflightStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("在飞请求未进入闸门")
+	}
+
+	// ① 门闸置位 → /ready 503（先摘流量）；/health 仍 200
+	a.shut.Store(true)
+	r, err := http.Get(base + "/ready")
+	require.NoError(t, err)
+	_ = r.Body.Close()
+	require.Equal(t, http.StatusServiceUnavailable, r.StatusCode)
+	r, err = http.Get(base + "/health")
+	require.NoError(t, err)
+	_ = r.Body.Close()
+	require.Equal(t, http.StatusOK, r.StatusCode)
+
+	// ② HTTP 停止新连接并排空：Shutdown 立即关监听（新连接被拒），在飞请求放行后正常完成
+	shutdownDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutdownDone <- srv.Shutdown(ctx)
+	}()
+	waitUntil(t, 2*time.Second, func() bool {
+		resp, gerr := http.Get(base + "/health")
+		if gerr == nil {
+			_ = resp.Body.Close()
+			return false
+		}
+		return true
+	}, "Shutdown 期间新连接必须被拒")
+
+	release()
+	got := <-inflightDone
+	require.NoError(t, got.err, "在飞请求必须排空完成，不得被 Shutdown 强断")
+	require.Equal(t, http.StatusOK, got.status)
+	require.NoError(t, <-shutdownDone, "排空完成后 Shutdown 正常返回")
+
+	// ③ 消费端处理完已拉取批次并 commit（HTTP 排空之后）
+	commits, err := a.deliverEventWithCommit("order.deposit.paid", "ev-real-order",
+		map[string]any{"event_id": "ev-real-order", "order_id": "o", "target_user_ids": []string{uid}})
+	require.NoError(t, err)
+	require.Equal(t, 1, commits)
+	processed, err := a.store.IsProcessed(context.Background(), "ev-real-order")
+	require.NoError(t, err)
+	require.True(t, processed, "commit 后事件不得重复处理")
+
+	// ⑤ WS 关闭帧 1001 going away（commit 之后）
+	a.hub.CloseAll(1001, "going away")
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, _, err = conn.ReadMessage()
+	require.Error(t, err)
+	require.True(t, websocket.IsCloseError(err, websocket.CloseGoingAway),
+		"须 1001 going away（连接在 HTTP 排空后仍存活），实得 %v", err)
 }
