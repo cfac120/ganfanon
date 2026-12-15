@@ -3,6 +3,7 @@ package testkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,7 +103,7 @@ func wsURL(srv *httptest.Server) string { return "ws" + strings.TrimPrefix(srv.U
 func drainReads(c *WSClient) {
 	go func() {
 		for {
-			if _, err := c.ReadFrame(); err != nil {
+			if _, err := c.ReadFrame(context.Background()); err != nil {
 				return
 			}
 		}
@@ -156,6 +157,25 @@ func TestNoAutoPongHandler_SuppressesPong(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWSClient_ReadFrameHonorsContextDeadline(t *testing.T) {
+	srv := wsServer(t, func(conn *websocket.Conn) {
+		_, _, _ = conn.ReadMessage()
+	})
+	c, err := DialWS(t, context.Background(), wsURL(srv), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := c.ReadFrame(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("读帧应随 context 超时退出，err=%v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("读帧超时退出耗时 %v", elapsed)
 	}
 }
 

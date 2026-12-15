@@ -39,6 +39,7 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
+	dirty := strings.TrimSpace(string(status)) != ""
 	images := map[string]string{}
 	for _, svc := range businessServices {
 		out, err := exec.Command("docker", "inspect", "-f", "{{.Image}}", "ceramic-"+svc).Output()
@@ -59,11 +60,19 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 		RunID:              runID,
 		TestName:           testName,
 		Commit:             strings.TrimSpace(string(commit)),
-		WorkspaceDirty:     strings.TrimSpace(string(status)) != "",
+		WorkspaceDirty:     dirty,
 		BusinessImages:     images,
 		OpenAPISha256:      openapiSha,
 		ProtoGenTreeSha256: protoSha,
+		BuildNote:          evidenceBuildNote(dirty),
 	}, nil
+}
+
+func evidenceBuildNote(dirty bool) string {
+	if dirty {
+		return "工作区存在未提交改动；须确认 8 个容器镜像已包含当前改动，结论仅对记录的镜像 ID 成立"
+	}
+	return "结论仅对记录的 8 个容器镜像 ID 与契约生成物 hash 成立"
 }
 
 func hashFile(path string) (string, error) {
@@ -114,7 +123,15 @@ func hashTree(root string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// WriteHeader 把证据头部写入 dir/header.json。
+func headerPath(dir string, h *EvidenceHeader) string {
+	name := "header.json"
+	if h.TestName != "" {
+		name = sanitizeName(h.TestName) + ".header.json"
+	}
+	return filepath.Join(dir, name)
+}
+
+// WriteHeader 把证据头部写入独立文件，避免同 RunID 的测试互相覆盖。
 func WriteHeader(dir string, h *EvidenceHeader) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -123,5 +140,5 @@ func WriteHeader(dir string, h *EvidenceHeader) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "header.json"), data, 0o644)
+	return os.WriteFile(headerPath(dir, h), data, 0o644)
 }

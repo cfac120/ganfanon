@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
 
 // ErrorWant 描述期望的错误 envelope（E5/E10）。Message 精确锁；MessageAnyOf 接受同义文案（⑱）；
-// 均空则不锁 message（⑯ 只断言 code）。details 排他边界按 code 自动判定（仅 40002/40003 允许）。
+// 均空则不锁 message（⑯ 只断言 code）。40002/40003 必须携带非空 details，其余错误仅三字段。
 type ErrorWant struct {
 	HTTP         int
 	Code         int
@@ -36,7 +37,7 @@ func CheckNoBody(resp *RawResponse) error {
 }
 
 // CheckError 断言错误 envelope：HTTP + code + trace_id 非空 + message（可选）+ details 排他边界（E5/FE7）。
-// 返回解码 map 供进一步断言。仅 40002（价格复核）/40003（起订量）允许带 details 差异行，其余不得含 details。
+// 返回解码 map 供进一步断言。40002/40003 必须带非空 details 差异行，其余错误仅允许三字段。
 func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 	if err := CheckStatus(resp, want.HTTP); err != nil {
 		return nil, err
@@ -46,11 +47,8 @@ func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 		return nil, fmt.Errorf("错误体非 JSON envelope: %w (body=%s)", err, truncateBody(resp.Body))
 	}
 	codeF, ok := m["code"].(float64)
-	if !ok {
-		return nil, fmt.Errorf("错误体缺 code 字段: %s", truncateBody(resp.Body))
-	}
-	if int(codeF) != want.Code {
-		return nil, fmt.Errorf("错误 code = %d, want %d", int(codeF), want.Code)
+	if !ok || codeF != float64(want.Code) {
+		return nil, fmt.Errorf("错误 code = %v, want %d", m["code"], want.Code)
 	}
 	if tid, _ := m["trace_id"].(string); tid == "" {
 		return nil, fmt.Errorf("错误体 trace_id 为空（须非空）")
@@ -75,10 +73,17 @@ func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 			return nil, fmt.Errorf("错误 message = %q, 不在登记同义文案集 %v", msg, want.MessageAnyOf)
 		}
 	}
-	// details 排他边界：仅 CR2② 价格复核 40002 / 起订量 40003 带差异行 details。
-	if _, hasDetails := m["details"]; hasDetails {
-		if want.Code != 40002 && want.Code != 40003 {
-			return nil, fmt.Errorf("code %d 不得含 details（E5 排他边界，仅 40002/40003 例外）", want.Code)
+	keys := []string{"code", "message", "trace_id"}
+	if want.Code == 40002 || want.Code == 40003 {
+		keys = append(keys, "details")
+	}
+	if err := CheckExactKeys(m, keys...); err != nil {
+		return nil, fmt.Errorf("错误 envelope 字段集不符: %w", err)
+	}
+	if want.Code == 40002 || want.Code == 40003 {
+		details, ok := m["details"].([]any)
+		if !ok || len(details) == 0 {
+			return nil, fmt.Errorf("code %d 须含非空 details 差异行", want.Code)
 		}
 	}
 	return m, nil
@@ -93,8 +98,16 @@ func CheckNoStore(resp *RawResponse) error {
 	return nil
 }
 
+var decimalStringRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$`)
+
 // CheckDecimalEqual 以精确十进制（big.Rat）比较金额字符串，禁 float64（GC26）。
 func CheckDecimalEqual(got, want string) error {
+	if !decimalStringRe.MatchString(got) {
+		return fmt.Errorf("金额 %q 非 GC26 规范十进制字符串", got)
+	}
+	if !decimalStringRe.MatchString(want) {
+		return fmt.Errorf("期望金额 %q 非 GC26 规范十进制字符串", want)
+	}
 	g, ok := new(big.Rat).SetString(got)
 	if !ok {
 		return fmt.Errorf("金额 %q 非合法十进制", got)
@@ -149,8 +162,8 @@ func CheckOffsetPage(m map[string]any, total, page, pageSize int) error {
 		if !ok {
 			return fmt.Errorf("分页缺 %s 字段", f.key)
 		}
-		if int(v) != f.want {
-			return fmt.Errorf("分页 %s = %d, want %d", f.key, int(v), f.want)
+		if v != float64(f.want) {
+			return fmt.Errorf("分页 %s = %v, want %d（须为整数）", f.key, v, f.want)
 		}
 	}
 	return nil
@@ -172,10 +185,11 @@ func CheckCursorPage(m map[string]any) error {
 
 func truncateBody(b []byte) string {
 	const max = 256
-	if len(b) > max {
-		return string(b[:max]) + "…"
+	redacted := redactBody(b)
+	if len(redacted) > max {
+		return redacted[:max] + "…"
 	}
-	return string(b)
+	return redacted
 }
 
 // ---- Expect* 薄包装（失败即 t.Fatal）----

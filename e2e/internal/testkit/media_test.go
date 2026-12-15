@@ -1,12 +1,14 @@
 package testkit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,6 +79,35 @@ func TestGetPresigned(t *testing.T) {
 	}
 	if status != 200 || string(body) != "downloaded" {
 		t.Errorf("GET 不符: status=%d body=%s", status, body)
+	}
+}
+
+func TestPresignedErrorsDoNotLeakURLQuery(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	raw := "http://127.0.0.1:9000/b/k?X-Amz-Credential=CANARY-CREDENTIAL&X-Amz-Signature=CANARY-SIGNATURE"
+	if _, err := PutPresigned(ctx, raw, "image/jpeg", []byte("x")); err == nil || strings.Contains(err.Error(), "CANARY-") {
+		t.Errorf("PUT 错误不得泄漏预签名 query: %v", err)
+	}
+	if _, _, err := GetPresigned(ctx, raw); err == nil || strings.Contains(err.Error(), "CANARY-") {
+		t.Errorf("GET 错误不得泄漏预签名 query: %v", err)
+	}
+}
+
+func TestOversizeJPEGGeneratedAtRuntime(t *testing.T) {
+	base := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xd9}
+	data, err := OversizeJPEG(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) <= 10*1024*1024 || len(data) != 11*1024*1024 {
+		t.Fatalf("oversize 长度 = %d，须为 11MiB", len(data))
+	}
+	if !bytes.Equal(data[:len(base)], base) {
+		t.Error("oversize 资产须保留合法 JPEG 头")
+	}
+	if _, err := OversizeJPEG([]byte("not jpeg")); err == nil {
+		t.Error("非 JPEG 基图应被拒绝")
 	}
 }
 

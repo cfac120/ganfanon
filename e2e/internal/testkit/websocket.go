@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -130,18 +131,56 @@ func DialWS(t *testing.T, ctx context.Context, url string, autoPong bool) (*WSCl
 // SetPongHandler 暴露 pong handler（观测服务端心跳回 pong，N7）；须在启动读循环前设置。
 func (c *WSClient) SetPongHandler(h func(string) error) { c.conn.SetPongHandler(h) }
 
-// ReadFrame 读一帧并解析类型。
-func (c *WSClient) ReadFrame() (*Frame, error) {
+const (
+	defaultWSReadTimeout  = 70 * time.Second
+	defaultWSWriteTimeout = 30 * time.Second
+)
+
+// ReadFrame 读一帧并解析类型；context 取消或无 deadline 时的默认预算均有界。
+func (c *WSClient) ReadFrame(ctx context.Context) (*Frame, error) {
+	deadline := time.Now().Add(defaultWSReadTimeout)
+	ctxDeadline, hasCtxDeadline := ctx.Deadline()
+	if hasCtxDeadline && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := c.conn.SetReadDeadline(deadline); err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetReadDeadline(time.Now()) })
+	defer stop()
 	_, data, err := c.conn.ReadMessage()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
+		if hasCtxDeadline && !time.Now().Before(ctxDeadline) {
+			return nil, context.DeadlineExceeded
+		}
 		return nil, err
 	}
 	return ParseFrame(data)
 }
 
-// WriteJSON 写一帧（调用方保证单 writer 或加锁）。
-func (c *WSClient) WriteJSON(v any) error {
-	return c.conn.WriteJSON(v)
+// WriteJSON 写一帧；context 取消或写 deadline 到达时退出。
+func (c *WSClient) WriteJSON(ctx context.Context, v any) error {
+	deadline := time.Now().Add(defaultWSWriteTimeout)
+	ctxDeadline, hasCtxDeadline := ctx.Deadline()
+	if hasCtxDeadline && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := c.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetWriteDeadline(time.Now()) })
+	defer stop()
+	err := c.conn.WriteJSON(v)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if err != nil && hasCtxDeadline && !time.Now().Before(ctxDeadline) {
+		return context.DeadlineExceeded
+	}
+	return err
 }
 
 // Close 关闭连接。

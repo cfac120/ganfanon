@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -42,6 +43,60 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 	if !ok || len(paths) == 0 {
 		t.Errorf("OpenAPI paths 为空或非对象")
 	}
+}
+
+// TestSmoke_OrderDetailNoStore 经真实登录与订单详情端点验证 no-store，并验证 logout 204 无响应体。
+func TestSmoke_OrderDetailNoStore(t *testing.T) {
+	kit := testkit.New(t)
+	if kit.Cfg.BootstrapAdminEmail == "" || kit.Cfg.BootstrapAdminPassword == "" {
+		t.Fatal("真实 no-store 验证须配置 E2E_BOOTSTRAP_ADMIN_EMAIL/PASSWORD")
+	}
+	body, err := json.Marshal(map[string]string{
+		"email": kit.Cfg.BootstrapAdminEmail, "password": kit.Cfg.BootstrapAdminPassword,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := kit.HTTP.Do(context.Background(), testkit.RequestSpec{
+		Method: http.MethodPost, Path: "/api/v1/auth/login", Body: body,
+		Header: http.Header{"Content-Type": []string{"application/json"}},
+	})
+	if err != nil {
+		t.Fatalf("引导管理员登录失败: %v", err)
+	}
+	testkit.ExpectStatus(t, resp, http.StatusOK)
+	var tokens struct {
+		AccessToken string `json:"access_token"`
+	}
+	testkit.DecodeJSON(t, resp, &tokens)
+	if tokens.AccessToken == "" {
+		t.Fatal("登录响应缺 access_token")
+	}
+	t.Cleanup(func() {
+		logoutResp, logoutErr := kit.HTTP.Do(context.Background(), testkit.RequestSpec{
+			Method: http.MethodPost, Path: "/api/v1/auth/logout",
+			Header: http.Header{"Authorization": []string{"Bearer " + tokens.AccessToken}},
+		})
+		if logoutErr != nil {
+			t.Errorf("管理员 logout 失败: %v", logoutErr)
+			return
+		}
+		if logoutResp.Status != http.StatusNoContent {
+			t.Errorf("管理员 logout status = %d, want 204", logoutResp.Status)
+			return
+		}
+		testkit.ExpectNoBody(t, logoutResp)
+	})
+
+	resp, err = kit.HTTP.Do(context.Background(), testkit.RequestSpec{
+		Method: http.MethodGet, Path: "/api/v1/orders/00000000-0000-0000-0000-000000000000",
+		Header: http.Header{"Authorization": []string{"Bearer " + tokens.AccessToken}},
+	})
+	if err != nil {
+		t.Fatalf("读取不存在订单失败: %v", err)
+	}
+	testkit.ExpectStatus(t, resp, http.StatusNotFound)
+	testkit.ExpectNoStore(t, resp)
 }
 
 // TestSmoke_ProtectedEndpointNoTokenIs401 验证受保护端点无 token 返回 401 标准错误体

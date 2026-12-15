@@ -23,6 +23,8 @@ type RequestSpec struct {
 	// BypassRateLimit 仅供显式声明的限流契约（E10⑥/GW3）与伪造 XFF（安全基线③）用例
 	// 故意击穿服务端桶时设置；其余请求一律经两层限速（纪律 2）。其 429 属预期、单独登记。
 	BypassRateLimit bool
+	// GlobalRateLimitOnly 仅用于两个 unread-count 端点：免角色桶但仍经全局限速。
+	GlobalRateLimitOnly bool
 	// Traceparent/Tracestate 显式 W3C trace 上下文；Traceparent 为空时 client 自动生成合法值注入。
 	Traceparent string
 	Tracestate  string
@@ -118,7 +120,11 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 
 	// 两层限速（全局 + 账号）；仅显式 BypassRateLimit 的击穿桶用例跳过（纪律 2）。
 	if c.rl != nil && !spec.BypassRateLimit {
-		if err := c.rl.Wait(ctx, c.userID); err != nil {
+		if spec.GlobalRateLimitOnly {
+			if err := c.rl.WaitGlobalOnly(ctx); err != nil {
+				return nil, fmt.Errorf("全局限速等待: %w", err)
+			}
+		} else if err := c.rl.Wait(ctx, c.userID); err != nil {
 			return nil, fmt.Errorf("限速等待: %w", err)
 		}
 	}
@@ -148,17 +154,17 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	dur := time.Since(start)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读响应体: %w", err)
+	}
+
 	if resp.StatusCode == http.StatusTooManyRequests {
-		if spec.BypassRateLimit {
+		if spec.BypassRateLimit && isGatewayRateLimitResponse(resp, body) {
 			c.expected429.Add(1)
 		} else {
 			c.count429.Add(1)
 		}
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("读响应体: %w", err)
 	}
 
 	traceID := extractTraceID(body)
@@ -221,6 +227,18 @@ func redactBody(b []byte) string {
 		out = out[:maxEvidenceBody]
 	}
 	return string(out)
+}
+
+func isGatewayRateLimitResponse(resp *http.Response, body []byte) bool {
+	if resp.Header.Get("Retry-After") == "" {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return false
+	}
+	code, ok := m["code"].(float64)
+	return ok && code == 42900
 }
 
 // extractTraceID 从响应体 JSON 提取 trace_id（best-effort；成功响应可能无 trace_id）。

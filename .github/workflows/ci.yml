@@ -966,7 +966,11 @@ jobs:
         run: cd e2e && GOWORK=off go mod download
 
       - name: Run e2e smoke
-        run: cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
+        run: |
+          cd e2e
+          E2E_BOOTSTRAP_ADMIN_EMAIL="$BOOTSTRAP_ADMIN_EMAIL" \
+          E2E_BOOTSTRAP_ADMIN_PASSWORD="$BOOTSTRAP_ADMIN_PASSWORD" \
+          GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
       # testkit 单测（阶段4 真实单测入库同提交启用；阶段2 第8条预留）。全栈已起，证据头部实测可采集。
       - name: Run e2e testkit unit tests

@@ -27,6 +27,7 @@ const (
 	loginFailDailyMax          = 5
 	presignDailyMax            = 50
 	presignInflightMax         = 5
+	presignInflightTTL         = 30 * time.Minute
 	defaultGlobalRPS           = 8  // < IP 桶 10
 	defaultGlobalBurst         = 15 // >= 阶段9全局齐射 15，<= IP 桶 burst 20
 	defaultAccountRPS          = 4  // < 最低角色桶 customer 5
@@ -83,11 +84,12 @@ func (rl *RateLimiter) WaitGlobalOnly(ctx context.Context) error {
 
 // budgetState 是持久化预算状态（相对仓库根的状态文件，不落 e2e/；跨轮累计）。
 type budgetState struct {
-	NegativeLogin   []int64            `json:"negative_login"`
-	OTP             map[string][]int64 `json:"otp"`
-	LoginFail       map[string][]int64 `json:"login_fail"`
-	Presign         map[string][]int64 `json:"presign"`
-	PresignInflight map[string]int     `json:"presign_inflight"`
+	NegativeLogin         []int64            `json:"negative_login"`
+	OTP                   map[string][]int64 `json:"otp"`
+	LoginFail             map[string][]int64 `json:"login_fail"`
+	Presign               map[string][]int64 `json:"presign"`
+	PresignInflight       map[string]int     `json:"presign_inflight,omitempty"`
+	PresignInflightEvents map[string][]int64 `json:"presign_inflight_events,omitempty"`
 }
 
 // Budget 登记负向登录 IP 预算与按邮箱/账号独立闸门（纪律 2）。各闸分别累计、不混计。
@@ -110,6 +112,7 @@ func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) 
 	b.state.LoginFail = map[string][]int64{}
 	b.state.Presign = map[string][]int64{}
 	b.state.PresignInflight = map[string]int{}
+	b.state.PresignInflightEvents = map[string][]int64{}
 	data, err := os.ReadFile(statePath)
 	if err == nil {
 		if err := json.Unmarshal(data, &b.state); err != nil {
@@ -130,6 +133,16 @@ func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) 
 	if b.state.PresignInflight == nil {
 		b.state.PresignInflight = map[string]int{}
 	}
+	if b.state.PresignInflightEvents == nil {
+		b.state.PresignInflightEvents = map[string][]int64{}
+	}
+	nowNano := b.now().UnixNano()
+	for userID, count := range b.state.PresignInflight {
+		for range count {
+			b.state.PresignInflightEvents[userID] = append(b.state.PresignInflightEvents[userID], nowNano)
+		}
+	}
+	b.state.PresignInflight = map[string]int{}
 	return b, nil
 }
 
@@ -199,11 +212,11 @@ func (b *Budget) CheckOTP(email string) error {
 	if len(events) > 0 {
 		last := time.Unix(0, events[len(events)-1])
 		if now.Sub(last) < otpCooldown {
-			return fmt.Errorf("%w: OTP 60s 冷却（%s）", ErrBlocked, email)
+			return fmt.Errorf("%w: OTP 60s 冷却（%s）", ErrBlocked, MaskEmailInString(email))
 		}
 	}
 	if countToday(events, now) >= otpDailyMax {
-		return fmt.Errorf("%w: OTP 日配额 %d（%s）", ErrBlocked, otpDailyMax, email)
+		return fmt.Errorf("%w: OTP 日配额 %d（%s）", ErrBlocked, otpDailyMax, MaskEmailInString(email))
 	}
 	return nil
 }
@@ -221,7 +234,7 @@ func (b *Budget) CheckLoginFail(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if countToday(b.state.LoginFail[email], b.now()) >= loginFailDailyMax {
-		return fmt.Errorf("%w: 登录邮箱锁日配额 %d（%s）", ErrBlocked, loginFailDailyMax, email)
+		return fmt.Errorf("%w: 登录邮箱锁日配额 %d（%s）", ErrBlocked, loginFailDailyMax, MaskEmailInString(email))
 	}
 	return nil
 }
@@ -234,25 +247,60 @@ func (b *Budget) RecordLoginFail(email string) error {
 	return b.save()
 }
 
-// CheckPresign 校验预签名闸门：在飞 5 + 上海自然日 50（GC29a）。
-func (b *Budget) CheckPresign(userID string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.state.PresignInflight[userID] >= presignInflightMax {
+func (b *Budget) prunePresignInflightLocked(userID string, now time.Time) {
+	events := b.state.PresignInflightEvents[userID]
+	cutoff := now.Add(-presignInflightTTL).UnixNano()
+	kept := events[:0]
+	for _, ts := range events {
+		if ts >= cutoff {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(b.state.PresignInflightEvents, userID)
+		return
+	}
+	b.state.PresignInflightEvents[userID] = kept
+}
+
+func (b *Budget) checkPresignLocked(userID string, now time.Time) error {
+	b.prunePresignInflightLocked(userID, now)
+	if len(b.state.PresignInflightEvents[userID]) >= presignInflightMax {
 		return fmt.Errorf("%w: 预签名在飞 %d（%s）", ErrBlocked, presignInflightMax, userID)
 	}
-	if countToday(b.state.Presign[userID], b.now()) >= presignDailyMax {
+	if countToday(b.state.Presign[userID], now) >= presignDailyMax {
 		return fmt.Errorf("%w: 预签名日配额 %d（%s）", ErrBlocked, presignDailyMax, userID)
 	}
 	return nil
 }
 
-// RecordPresign 登记一次预签名签发（在飞 +1）；持久化失败返回 error。
+// CheckPresign 校验预签名闸门：30min 在飞 5 + 上海自然日 50（GC29a）。
+func (b *Budget) CheckPresign(userID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.checkPresignLocked(userID, b.now())
+}
+
+func (b *Budget) acquirePresign(userID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	if err := b.checkPresignLocked(userID, now); err != nil {
+		return err
+	}
+	b.state.Presign[userID] = append(b.state.Presign[userID], now.UnixNano())
+	b.state.PresignInflightEvents[userID] = append(b.state.PresignInflightEvents[userID], now.UnixNano())
+	return b.save()
+}
+
+// RecordPresign 登记一次已签发的预签名（在飞 +1）；持久化失败返回 error。
 func (b *Budget) RecordPresign(userID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.state.Presign[userID] = append(b.state.Presign[userID], b.now().UnixNano())
-	b.state.PresignInflight[userID]++
+	now := b.now()
+	b.prunePresignInflightLocked(userID, now)
+	b.state.Presign[userID] = append(b.state.Presign[userID], now.UnixNano())
+	b.state.PresignInflightEvents[userID] = append(b.state.PresignInflightEvents[userID], now.UnixNano())
 	return b.save()
 }
 
@@ -260,8 +308,15 @@ func (b *Budget) RecordPresign(userID string) error {
 func (b *Budget) ReleasePresign(userID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.state.PresignInflight[userID] > 0 {
-		b.state.PresignInflight[userID]--
+	b.prunePresignInflightLocked(userID, b.now())
+	events := b.state.PresignInflightEvents[userID]
+	if len(events) > 0 {
+		events = events[:len(events)-1]
+		if len(events) == 0 {
+			delete(b.state.PresignInflightEvents, userID)
+		} else {
+			b.state.PresignInflightEvents[userID] = events
+		}
 	}
 	return b.save()
 }

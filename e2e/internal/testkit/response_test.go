@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -189,6 +190,57 @@ func TestCheckCursorPage(t *testing.T) {
 	m5 := map[string]any{"items": []any{}, "next_cursor": ""} // 空串=无更多，合法
 	if err := CheckCursorPage(m5); err != nil {
 		t.Errorf("empty next_cursor should pass: %v", err)
+	}
+}
+
+func TestCheckError_RejectsMalformedEnvelope(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want ErrorWant
+	}{
+		{"extra field", `{"code":40100,"message":"m","trace_id":"t","unexpected":true}`, ErrorWant{HTTP: 401, Code: 40100}},
+		{"fractional code", `{"code":40100.5,"message":"m","trace_id":"t"}`, ErrorWant{HTTP: 401, Code: 40100}},
+		{"price mismatch missing details", `{"code":40002,"message":"m","trace_id":"t"}`, ErrorWant{HTTP: 400, Code: 40002}},
+		{"price mismatch empty details", `{"code":40002,"message":"m","trace_id":"t","details":[]}`, ErrorWant{HTTP: 400, Code: 40002}},
+		{"price mismatch non-array details", `{"code":40002,"message":"m","trace_id":"t","details":{}}`, ErrorWant{HTTP: 400, Code: 40002}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.want.HTTP
+			r := resp(status, tc.body)
+			if _, err := CheckError(r, tc.want); err == nil {
+				t.Errorf("畸形错误 envelope 应被拒绝: %s", tc.body)
+			}
+		})
+	}
+}
+
+func TestCheckError_FailureMessagesAreRedacted(t *testing.T) {
+	r := resp(500, `{"access_token":"CANARY-STATUS-TOKEN"}`)
+	if err := CheckStatus(r, 200); err == nil || strings.Contains(err.Error(), "CANARY-STATUS-TOKEN") {
+		t.Errorf("状态断言错误不得泄漏 token: %v", err)
+	}
+	if err := CheckNoBody(resp(204, `{"refresh_token":"CANARY-NOBODY-TOKEN"}`)); err == nil || strings.Contains(err.Error(), "CANARY-NOBODY-TOKEN") {
+		t.Errorf("无体断言错误不得泄漏 token: %v", err)
+	}
+	_, err := CheckError(resp(401, `{"access_token":"CANARY-ERROR-TOKEN"}`), ErrorWant{HTTP: 401, Code: 40100})
+	if err == nil || strings.Contains(err.Error(), "CANARY-ERROR-TOKEN") {
+		t.Errorf("错误 envelope 断言不得泄漏 token: %v", err)
+	}
+}
+
+func TestCheckDecimalEqualRejectsNonCanonicalDecimal(t *testing.T) {
+	for _, got := range []string{"1/2", "1e2", "+1", "01.00", "-1.00", "1.234"} {
+		if err := CheckDecimalEqual(got, "1.00"); err == nil {
+			t.Errorf("非 GC26 十进制金额 %q 应被拒绝", got)
+		}
+	}
+}
+
+func TestCheckOffsetPageRejectsFractionalValues(t *testing.T) {
+	m := map[string]any{"total": 42.0, "page": 1.5, "page_size": 20.0}
+	if err := CheckOffsetPage(m, 42, 1, 20); err == nil {
+		t.Error("小数 page 应被拒绝")
 	}
 }
 

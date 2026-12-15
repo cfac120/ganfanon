@@ -17,7 +17,7 @@ func TestEvidenceHeader_WriteRead(t *testing.T) {
 	if err := WriteHeader(dir, h); err != nil {
 		t.Fatalf("WriteHeader: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "header.json"))
+	data, err := os.ReadFile(headerPath(dir, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +27,35 @@ func TestEvidenceHeader_WriteRead(t *testing.T) {
 	}
 	if got.RunID != "run1" || got.TestName != "TestX" || got.Commit != "abc123" || got.OpenAPISha256 != "oa" || got.ProtoGenTreeSha256 != "pg" {
 		t.Errorf("header 字段不符: %+v", got)
+	}
+}
+
+func TestWriteHeader_PerTestFilesDoNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"TestA", "TestB"} {
+		h := &EvidenceHeader{RunID: "run1", TestName: name}
+		if err := WriteHeader(dir, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"TestA", "TestB"} {
+		data, err := os.ReadFile(headerPath(dir, &EvidenceHeader{TestName: name}))
+		if err != nil {
+			t.Fatalf("读取 %s 证据头: %v", name, err)
+		}
+		var got EvidenceHeader
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.TestName != name {
+			t.Errorf("证据头 test_name = %q, want %q", got.TestName, name)
+		}
+	}
+}
+
+func TestEvidenceBuildNoteMarksDirtyWorkspace(t *testing.T) {
+	if note := evidenceBuildNote(true); note == "" {
+		t.Error("工作区有未提交改动时必须标注镜像一致性风险")
 	}
 }
 
