@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -224,6 +225,59 @@ func TestBudget_NegativeLoginBudgetFromConfig(t *testing.T) {
 	}
 	if _, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return now }, 0); err == nil {
 		t.Error("非正预算应报错")
+	}
+}
+
+func TestBudget_PresignInflightExpiresAfter30Minutes(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	for range 5 {
+		if err := AcquirePresign(b, "admin-ttl"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(29 * time.Minute)
+	if err := b.CheckPresign("admin-ttl"); !errors.Is(err, ErrBlocked) {
+		t.Errorf("29 分钟内在飞额度仍应占用: %v", err)
+	}
+	now = now.Add(2 * time.Minute)
+	if err := b.CheckPresign("admin-ttl"); err != nil {
+		t.Errorf("30 分钟后在飞额度应自动释放: %v", err)
+	}
+}
+
+func TestAcquirePresign_ConcurrentCheckAndRecordIsAtomic(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	for range 4 {
+		if err := AcquirePresign(b, "admin-race"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 20)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- AcquirePresign(b, "admin-race")
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	succeeded := 0
+	for err := range errs {
+		if err == nil {
+			succeeded++
+		} else if !errors.Is(err, ErrBlocked) {
+			t.Errorf("并发 AcquirePresign 返回非预期错误: %v", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Errorf("并发签发成功数 = %d, want 1（第 5 个名额只能被领取一次）", succeeded)
 	}
 }
 

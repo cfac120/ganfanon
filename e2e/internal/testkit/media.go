@@ -3,6 +3,7 @@ package testkit
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 func ValidateLocalRustFSURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("非法预签名 URL: %w", err)
+		return fmt.Errorf("非法预签名 URL")
 	}
 	host := u.Hostname()
 	if host != "localhost" && host != "127.0.0.1" {
@@ -28,6 +29,23 @@ func ValidateLocalRustFSURL(raw string) error {
 }
 
 var mediaHTTP = &http.Client{Timeout: 30 * time.Second}
+
+func safePresignError(op, rawurl string, err error) error {
+	cause := err
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		cause = urlErr.Err
+	}
+	u, parseErr := url.Parse(rawurl)
+	if parseErr != nil {
+		return fmt.Errorf("预签名 %s: %w", op, cause)
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return fmt.Errorf("预签名 %s %s: %w", op, u.String(), cause)
+}
 
 // presignURLValidator 预签名 URL 校验入口：生产路径恒为 ValidateLocalRustFSURL，
 // 单测可替换以指向 httptest（避免与本地 RustFS 抢 9000 端口）。
@@ -47,7 +65,7 @@ func PutPresigned(ctx context.Context, rawurl, contentType string, data []byte) 
 	req.ContentLength = int64(len(data))
 	resp, err := mediaHTTP.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("预签名 PUT: %w", err)
+		return 0, safePresignError("PUT", rawurl, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -65,7 +83,7 @@ func GetPresigned(ctx context.Context, rawurl string) (int, []byte, error) {
 	}
 	resp, err := mediaHTTP.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("预签名 GET: %w", err)
+		return 0, nil, safePresignError("GET", rawurl, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -75,13 +93,24 @@ func GetPresigned(ctx context.Context, rawurl string) (int, []byte, error) {
 	return resp.StatusCode, body, nil
 }
 
+// OversizeJPEG 从合法 JPEG 基图运行时派生 11MiB 负向资产，不入库。
+func OversizeJPEG(base []byte) ([]byte, error) {
+	if len(base) < 3 || !bytes.Equal(base[:3], []byte{0xff, 0xd8, 0xff}) {
+		return nil, fmt.Errorf("oversize 基图须为 JPEG")
+	}
+	const size = 11 * 1024 * 1024
+	if len(base) > size {
+		return nil, fmt.Errorf("基图已超过 11MiB")
+	}
+	out := make([]byte, size)
+	copy(out, base)
+	return out, nil
+}
+
 // AcquirePresign 校验并登记一次预签名签发（GC29a：按账号日 50 / 在飞 5）；
 // 超限返回 ErrBlocked，不继续签发。签发身份用本轮创建的 admin 员工，不用引导管理员。
 func AcquirePresign(b *Budget, userID string) error {
-	if err := b.CheckPresign(userID); err != nil {
-		return err
-	}
-	return b.RecordPresign(userID)
+	return b.acquirePresign(userID)
 }
 
 // ReleasePresign 释放一个在飞额度（上传完成或失败后）。

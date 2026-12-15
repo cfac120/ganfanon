@@ -136,6 +136,9 @@ func Load() (*Config, error) {
 	// Redis 凭据仅在破坏性开关打开时解析，其余套件不读取（总述 §5.4）。
 	if cfg.AllowDisruption {
 		cfg.RedisAddr = envOr("E2E_REDIS_ADDR", "127.0.0.1:6379")
+		if err := validateLoopbackHostPort(cfg.RedisAddr); err != nil {
+			return nil, fmt.Errorf("E2E_REDIS_ADDR=%q: %w", cfg.RedisAddr, err)
+		}
 		cfg.RedisUsername = os.Getenv("E2E_REDIS_USERNAME")
 		cfg.RedisPassword = os.Getenv("E2E_REDIS_PASSWORD")
 	}
@@ -200,6 +203,21 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func validateLoopbackHostPort(addr string) error {
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("地址须为 host:port: %w", err)
+	}
+	if !isLoopbackHost(host) {
+		return fmt.Errorf("非 loopback 主机 %q", host)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("非法端口 %q", portText)
+	}
+	return nil
 }
 
 func envOr(key, def string) string {

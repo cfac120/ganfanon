@@ -139,6 +139,30 @@ func TestRedact_JSONBody(t *testing.T) {
 	}
 }
 
+func TestRedact_JSONAndTextURLSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     string
+		canaries []string
+	}{
+		{"JSON WS URL", `{"url":"ws://127.0.0.1:8089/ws/chat?token=CANARY-WS-TOKEN&x=1"}`, []string{"CANARY-WS-TOKEN"}},
+		{"nested presigned URL", `{"items":[{"url":"http://localhost:9000/b/k?X-Amz-Credential=CANARY-CREDENTIAL&X-Amz-Signature=CANARY-SIGNATURE"}]}`, []string{"CANARY-CREDENTIAL", "CANARY-SIGNATURE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := string(RedactJSON([]byte(tc.body)))
+			for _, canary := range tc.canaries {
+				if strings.Contains(out, canary) {
+					t.Errorf("URL 敏感参数未脱敏: %s", out)
+				}
+			}
+		})
+	}
+	text := RedactURLToken(`request ws://localhost:8089/ws/chat?token=CANARY-TEXT-TOKEN&x=1 failed`)
+	if strings.Contains(text, "CANARY-TEXT-TOKEN") || !strings.Contains(text, "x=1") {
+		t.Errorf("文本内嵌 URL token 脱敏错误: %s", text)
+	}
+}
+
 func TestContainsCanary(t *testing.T) {
 	data := []byte("log line with CANARY-VALUE inside")
 	if !ContainsCanary(data, "CANARY-VALUE") {

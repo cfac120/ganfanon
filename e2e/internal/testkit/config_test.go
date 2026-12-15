@@ -161,6 +161,21 @@ func TestLoad_RedisCredsParsedWithDisruption(t *testing.T) {
 	}
 }
 
+func TestLoad_DisruptionRejectsNonLoopbackRedis(t *testing.T) {
+	clearE2EEnv(t)
+	t.Setenv("E2E_ALLOW_DISRUPTION", "true")
+	for _, addr := range []string{"redis.example.com:6379", "10.0.0.8:6379", "not-an-addr"} {
+		t.Setenv("E2E_REDIS_ADDR", addr)
+		if _, err := Load(); err == nil {
+			t.Errorf("破坏性 Redis 地址 %q 应被拒绝", addr)
+		}
+	}
+	t.Setenv("E2E_REDIS_ADDR", "127.0.0.1:6379")
+	if _, err := Load(); err != nil {
+		t.Errorf("loopback Redis 地址应合法: %v", err)
+	}
+}
+
 func TestLoad_RunIDGeneratedWhenAbsent(t *testing.T) {
 	clearE2EEnv(t)
 	cfg, err := Load()

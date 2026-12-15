@@ -83,7 +83,7 @@ func TestNew_WritesEvidenceHeaderAndWiresBudget(t *testing.T) {
 		t.Error("header commit/契约生成物 hash 为空（证据不完整）")
 	}
 
-	data, err := os.ReadFile(filepath.Join(dir, "header.json"))
+	data, err := os.ReadFile(headerPath(dir, kit.Header))
 	if err != nil {
 		t.Fatalf("header.json 未落盘: %v", err)
 	}

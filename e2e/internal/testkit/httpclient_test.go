@@ -155,24 +155,53 @@ func TestClient_EvidenceIsRedacted(t *testing.T) {
 	}
 }
 
-func TestClient_Expected429NotCountedAsUnexpected(t *testing.T) {
+func TestClient_Expected429OnlyForGatewayRateLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway" {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":42900,"message":"too many requests","trace_id":"t"}`))
+			return
+		}
 		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":42901,"message":"business quota","trace_id":"t"}`))
 	}))
 	defer srv.Close()
 	c, _ := newTestClient(t, srv)
 
-	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/x", BypassRateLimit: true}); err != nil {
-		t.Fatalf("Do(bypass) error = %v", err)
+	for _, path := range []string{"/gateway", "/business"} {
+		if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: path, BypassRateLimit: true}); err != nil {
+			t.Fatalf("Do(bypass %s): %v", path, err)
+		}
 	}
-	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/x"}); err != nil {
-		t.Fatalf("Do error = %v", err)
+	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/gateway"}); err != nil {
+		t.Fatalf("Do: %v", err)
 	}
-	if got := c.Unexpected429Count(); got != 1 {
-		t.Errorf("Unexpected429Count = %d, want 1（仅非 bypass 请求计入）", got)
+	if got := c.Unexpected429Count(); got != 2 {
+		t.Errorf("Unexpected429Count = %d, want 2（业务 429 与普通请求均非预期）", got)
 	}
 	if got := c.Expected429Count(); got != 1 {
-		t.Errorf("Expected429Count = %d, want 1（bypass 请求单独登记）", got)
+		t.Errorf("Expected429Count = %d, want 1（仅故意击穿的 Gateway 42900）", got)
+	}
+}
+
+func TestClient_GlobalRateLimitOnlySkipsAccountBucket(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c, _ := newTestClient(t, srv)
+	rl := DefaultRateLimiter()
+	c.WithRateLimiter(rl, "unread-user")
+	_, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/api/v1/notifications/unread-count", GlobalRateLimitOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rl.mu.Lock()
+	accounts := len(rl.accounts)
+	rl.mu.Unlock()
+	if accounts != 0 {
+		t.Errorf("免角色限流端点不应消耗账号桶，accounts=%d", accounts)
 	}
 }
 

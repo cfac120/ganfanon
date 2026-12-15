@@ -3,7 +3,6 @@ package testkit
 import (
 	"bytes"
 	"encoding/json"
-	"net/url"
 	"regexp"
 	"strings"
 )
@@ -97,7 +96,7 @@ func redactValue(key string, v any) any {
 		}
 		return out
 	case string:
-		return MaskEmailInString(val)
+		return MaskEmailInString(RedactURLToken(val))
 	default:
 		return v
 	}
@@ -119,6 +118,8 @@ func RedactJSON(data []byte) []byte {
 			out[i] = redactValue("", item)
 		}
 		red = out
+	case string:
+		red = MaskEmailInString(RedactURLToken(val))
 	default:
 		return data
 	}
@@ -129,18 +130,11 @@ func RedactJSON(data []byte) []byte {
 	return b
 }
 
-// RedactURLToken 剥离 URL query 中的 token 参数（GC46：WS URL token 禁入日志/证据）。
+var sensitiveURLParamRe = regexp.MustCompile(`(?i)([?&](?:token|access_token|refresh_token|pay_token|jwt|signature|x-amz-signature|x-amz-credential|x-amz-security-token|awsaccesskeyid)=)[^&\s<>"']+`)
+
+// RedactURLToken 脱敏完整 URL 或文本内嵌 URL 中的 token、签名与凭据 query 参数。
 func RedactURLToken(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	q := u.Query()
-	if q.Has("token") {
-		q.Set("token", redactedPlaceholder)
-		u.RawQuery = q.Encode()
-	}
-	return u.String()
+	return sensitiveURLParamRe.ReplaceAllString(raw, `${1}[REDACTED]`)
 }
 
 // ContainsCanary 检索数据中是否含 canary 值（observability 脱敏验证：命中须=0）。
