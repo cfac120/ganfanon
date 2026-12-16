@@ -52,6 +52,13 @@ func TestRedact_GC46SuffixKeys(t *testing.T) {
 	}
 }
 
+func TestRedact_MustChangePasswordPreserved(t *testing.T) {
+	out := RedactMap(map[string]any{"must_change_password": false})
+	if got, ok := out["must_change_password"].(bool); !ok || got {
+		t.Error("must_change_password 布尔标志不得被当作口令脱敏")
+	}
+}
+
 func TestRedact_NonSensitiveIdentifiersNotOverRedacted(t *testing.T) {
 	// token_id / password_updated_at / otp_expires_at 是标识符/时间戳，非凭据值，不得误伤。
 	for _, k := range []string{"token_id", "password_updated_at", "otp_expires_at", "user_id", "role"} {

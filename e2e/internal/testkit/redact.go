@@ -56,6 +56,9 @@ var sensitiveExactE2E = map[string]struct{}{
 // 连字符与下划线等价（HTTP 头 Set-Cookie / X-Api-Key 与 JSON 键 set_cookie / x_api_key 同判）。
 func IsSensitiveKey(key string) bool {
 	k := strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	if k == "must_change_password" {
+		return false
+	}
 	if _, ok := sensitiveExact[k]; ok {
 		return true
 	}

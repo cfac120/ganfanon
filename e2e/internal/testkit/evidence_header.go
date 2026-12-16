@@ -57,8 +57,12 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 			return nil, fmt.Errorf("docker inspect %s 返回空镜像 ID（证据不完整）", container)
 		}
 		images[container] = imageID
-		revision, err := exec.Command("docker", "inspect", "-f", `{{if .Config.Labels}}{{index .Config.Labels "org.opencontainers.image.revision"}}{{end}}`, imageID).Output()
+		revision, err := exec.Command("docker", "inspect", "-f", `{{if .Config.Labels}}{{index .Config.Labels "org.opencontainers.image.revision"}}{{end}}`, imageID).CombinedOutput()
 		if err != nil {
+			if isDockerImageMissing(revision, err) {
+				revisionKnown = false
+				continue
+			}
 			return nil, fmt.Errorf("读取 %s 镜像 revision（证据不完整）: %w", container, err)
 		}
 		rev := strings.TrimSpace(string(revision))
@@ -103,6 +107,10 @@ func evidenceBuildNote(dirty, revisionKnown, revisionMatches bool) string {
 		return "镜像 revision 与当前 commit 不一致，镜像偏离工作区；结论仅对记录的镜像 ID 成立"
 	}
 	return "8 个镜像 revision 均与当前 commit 一致；结论同时绑定镜像 ID 与契约生成物 hash"
+}
+
+func isDockerImageMissing(output []byte, err error) bool {
+	return err != nil && strings.Contains(string(output), "no such object")
 }
 
 func hashFile(path string) (string, error) {
