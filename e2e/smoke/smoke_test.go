@@ -95,7 +95,8 @@ func TestSmoke_OrderDetailNoStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取不存在订单失败: %v", err)
 	}
-	testkit.ExpectStatus(t, resp, http.StatusNotFound)
+	// 纪律 4：错误体必查 HTTP + code + 非空 trace_id + details 排他边界（40400 = apperr.ErrNotFound）。
+	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusNotFound, Code: 40400})
 	testkit.ExpectNoStore(t, resp)
 }
 

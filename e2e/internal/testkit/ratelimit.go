@@ -2,6 +2,8 @@ package testkit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,11 +30,17 @@ const (
 	loginFailDailyMax          = 5
 	presignDailyMax            = 50
 	presignInflightMax         = 5
-	presignInflightTTL         = 30 * time.Minute
-	defaultGlobalRPS           = 8  // < IP 桶 10
-	defaultGlobalBurst         = 15 // >= 阶段9全局齐射 15，<= IP 桶 burst 20
-	defaultAccountRPS          = 4  // < 最低角色桶 customer 5
-	defaultAccountBurst        = 6  // >= 单客户齐射 6，<= customer 桶 burst 10
+	// 预签名三组时效（阶段 3 第 4 条：明确区分、不得混写）——三者量纲不同，不得互相套用：
+	// ① 预签名 URL 有效期、② Redis 在飞键 TTL、③ 未回流 DB 登记行清理窗口。
+	PresignPUTValidity       = 5 * time.Minute  // ① PUT 预签名 URL 有效期（GC29）
+	PresignGETValidity       = time.Hour        // ① 客户端 GET 预签名 URL 有效期（GC29 / FF8）
+	PresignBLGETValidity     = 24 * time.Hour   // ① 唯一例外：#16 内部提单附件 GET
+	PresignInflightTTL       = 30 * time.Minute // ② Redis 在飞键 upload:presign_pend:{user_id} TTL（GC29a）
+	MediaOrphanCleanupWindow = 24 * time.Hour   // ③ 未回流 DB 登记行清理窗口（GC29 / GC39 ③）
+	defaultGlobalRPS         = 8                // < IP 桶 10
+	defaultGlobalBurst       = 15               // >= 阶段9全局齐射 15，<= IP 桶 burst 20
+	defaultAccountRPS        = 4                // < 最低角色桶 customer 5
+	defaultAccountBurst      = 6                // >= 单客户齐射 6，<= customer 桶 burst 10
 )
 
 // RateLimiter 两层令牌桶：全局（IP 桶下）+ 按账号（角色桶下）。所有 HTTP 统一经过。
@@ -171,6 +179,12 @@ func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) 
 	if b.state.PresignInflightEvents == nil {
 		b.state.PresignInflightEvents = map[string][]int64{}
 	}
+	// 旧版状态文件以明文邮箱为键；迁移为哈希键，既不落明文（GC46）也不重置跨轮累计。
+	if migratePlaintextEmailKeys(&b.state) {
+		if err := b.save(); err != nil {
+			return nil, fmt.Errorf("迁移预算状态 %q 的明文邮箱键: %w", statePath, err)
+		}
+	}
 	nowNano := b.now().UnixNano()
 	for userID, count := range b.state.PresignInflight {
 		for range count {
@@ -179,6 +193,31 @@ func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) 
 	}
 	b.state.PresignInflight = map[string]int{}
 	return b, nil
+}
+
+// emailGateKey 把邮箱换成 SHA-256 十六进制作闸门键：预算状态文件（tmp/e2e/budget.json）不得落明文
+// 邮箱（GC46 PII 脱敏 / 阶段 4.3）；哈希保持「一邮箱一闸门」的唯一性——掩码形态会撞键（a***@x）故不用。
+func emailGateKey(email string) string {
+	sum := sha256.Sum256([]byte(email))
+	return hex.EncodeToString(sum[:])
+}
+
+// migratePlaintextEmailKeys 把旧版状态文件里的明文邮箱键改写为哈希键（同键事件合并，不丢计数）；
+// 返回是否发生迁移（迁移时由调用方落盘）。
+func migratePlaintextEmailKeys(s *budgetState) bool {
+	migrated := false
+	for _, m := range []map[string][]int64{s.OTP, s.LoginFail} {
+		for k, events := range m {
+			if !strings.Contains(k, "@") {
+				continue
+			}
+			delete(m, k)
+			hashed := emailGateKey(k)
+			m[hashed] = append(m[hashed], events...)
+			migrated = true
+		}
+	}
+	return migrated
 }
 
 func (b *Budget) save() error {
@@ -305,7 +344,7 @@ func (b *Budget) CheckOTP(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	events := b.state.OTP[email]
+	events := b.state.OTP[emailGateKey(email)]
 	if len(events) > 0 {
 		last := time.Unix(0, events[len(events)-1])
 		if now.Sub(last) < otpCooldown {
@@ -322,7 +361,8 @@ func (b *Budget) CheckOTP(email string) error {
 func (b *Budget) RecordOTP(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.state.OTP[email] = append(b.state.OTP[email], b.now().UnixNano())
+	k := emailGateKey(email)
+	b.state.OTP[k] = append(b.state.OTP[k], b.now().UnixNano())
 	return b.save()
 }
 
@@ -330,7 +370,7 @@ func (b *Budget) RecordOTP(email string) error {
 func (b *Budget) CheckLoginFail(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if countToday(b.state.LoginFail[email], b.now()) >= loginFailDailyMax {
+	if countToday(b.state.LoginFail[emailGateKey(email)], b.now()) >= loginFailDailyMax {
 		return fmt.Errorf("%w: 登录邮箱锁日配额 %d（%s）", ErrBlocked, loginFailDailyMax, MaskEmailInString(email))
 	}
 	return nil
@@ -340,13 +380,14 @@ func (b *Budget) CheckLoginFail(email string) error {
 func (b *Budget) RecordLoginFail(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.state.LoginFail[email] = append(b.state.LoginFail[email], b.now().UnixNano())
+	k := emailGateKey(email)
+	b.state.LoginFail[k] = append(b.state.LoginFail[k], b.now().UnixNano())
 	return b.save()
 }
 
 func (b *Budget) prunePresignInflightLocked(userID string, now time.Time) {
 	events := b.state.PresignInflightEvents[userID]
-	cutoff := now.Add(-presignInflightTTL).UnixNano()
+	cutoff := now.Add(-PresignInflightTTL).UnixNano()
 	kept := events[:0]
 	for _, ts := range events {
 		if ts >= cutoff {

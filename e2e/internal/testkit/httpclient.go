@@ -24,8 +24,9 @@ type RequestSpec struct {
 	// 失败时按业务 ID 与 trace ID 定位，不必从响应体反猜（阶段 4.1 / OBS-001）。
 	BusinessID string
 	// BypassRateLimit 仅供显式声明的限流契约（E10⑥/GW3）与伪造 XFF（安全基线③）用例
-	// 故意击穿服务端桶时设置；其余请求一律经两层限速（纪律 2）。其 429 属预期、单独登记。
-	BypassRateLimit bool
+	// 故意击穿服务端桶时设置；其余请求一律经两层限速（纪律 2）。未声明（nil 或用例名不符）
+	// 即报错、不发请求；其 429 属预期、单独登记。WaitBucketRecovery 的探针不经本字段（见 probe）。
+	BypassRateLimit *RateLimitBypassCase
 	// GlobalRateLimitOnly 仅用于两个 unread-count 端点：免角色桶但仍经全局限速。
 	GlobalRateLimitOnly bool
 	// Traceparent/Tracestate 显式 W3C trace 上下文；Traceparent 为空时 client 自动生成合法值注入。
@@ -35,6 +36,21 @@ type RequestSpec struct {
 	// probe 标记 WaitBucketRecovery 的探测请求：恢复期间的 429 是被等待的状态本身，
 	// 不计入预期/非预期 429。仅包内设置。
 	probe bool
+}
+
+// RateLimitBypassCase 是「故意击穿服务端桶」用例的显式声明（阶段 3 第 4 条：只有显式声明为该用例时
+// 才跳过两层限速）。两类合法来源均落位 ./contract（覆盖台账 C.7 ①③ / 03 §8.3）：限流契约 E10⑥/GW3
+// 与伪造 XFF 安全基线③，故用例名须以 TestContract_ 开头。未声明或用例名不符即报错、不发请求、
+// 不计入预期 429——避免误设标志把 429 从「非预期 429=0」统计中摘除。
+type RateLimitBypassCase struct {
+	Name string // 用例名，须以 "TestContract_" 开头
+}
+
+func (c RateLimitBypassCase) validate() error {
+	if c.Name == "" || !strings.HasPrefix(c.Name, "TestContract_") {
+		return fmt.Errorf("跳过两层限速须由 ./contract 的用例显式声明（用例名以 TestContract_ 开头），got %q", c.Name)
+	}
+	return nil
 }
 
 // RawResponse 保留状态、头、体与 trace_id，供断言。非 2xx 不当 transport error。
@@ -125,8 +141,15 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 	requestTraceID := TraceIDFromTraceparent(tp)
 
-	// 两层限速（全局 + 账号）；仅显式 BypassRateLimit 的击穿桶用例跳过（纪律 2）。
-	if c.rl != nil && !spec.BypassRateLimit {
+	// 声明校验先于发请求：未声明的绕过一律拒绝，不静默放行、不发请求。
+	if spec.BypassRateLimit != nil {
+		if err := spec.BypassRateLimit.validate(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 两层限速（全局 + 账号）；仅显式声明成立的击穿桶用例与桶恢复探针跳过（纪律 2）。
+	if c.rl != nil && !spec.probe && spec.BypassRateLimit == nil {
 		if spec.GlobalRateLimitOnly {
 			if err := c.rl.WaitGlobalOnly(ctx); err != nil {
 				return nil, fmt.Errorf("全局限速等待: %w", err)
@@ -167,7 +190,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests && !spec.probe {
-		if spec.BypassRateLimit && isGatewayRateLimitResponse(resp, body) {
+		if spec.BypassRateLimit != nil && isGatewayRateLimitResponse(resp, body) {
 			c.expected429.Add(1)
 		} else {
 			c.count429.Add(1)
@@ -222,7 +245,8 @@ func (c *Client) WaitBucketRecovery(ctx context.Context, spec RequestSpec) error
 
 func (c *Client) waitBucketRecovery(ctx context.Context, spec RequestSpec, consecutive int, interval, budget time.Duration) error {
 	probe := spec
-	probe.BypassRateLimit = true // 探测按固定间隔发，不经本地限速器排队
+	// 探测按固定间隔发、不经本地限速器排队（probe 标记同时排除限速与 429 统计：
+	// 恢复期间的 429 正是被等待的状态本身）。
 	probe.probe = true
 	start := time.Now()
 	streak := 0

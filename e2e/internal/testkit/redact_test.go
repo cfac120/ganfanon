@@ -103,9 +103,9 @@ func TestRedact_SignatureBase64Hex(t *testing.T) {
 
 func TestMaskEmail(t *testing.T) {
 	cases := map[string]string{
-		"alice@example.com":       "a***@example.com",
-		"contact bob@x.io please": "contact b***@x.io please",
-		"no email here":           "no email here",
+		"alice@example.com":              "a***@example.com",
+		"contact bob@example.com please": "contact b***@example.com please",
+		"no email here":                  "no email here",
 	}
 	for in, want := range cases {
 		if got := MaskEmailInString(in); got != want {
@@ -231,11 +231,11 @@ func TestRedact_ErrorEnvelopeCodeNotMistakenForOTP(t *testing.T) {
 // 无点号域名同样掩码；保留 local 首字符与完整域名（GC46 / L21）。
 func TestMaskEmail_ParityWithLoggerRegex(t *testing.T) {
 	cases := map[string]string{
-		"alice@example.com":    "a***@example.com",
-		"张三@例子.中国":             "张***@例子.中国",
-		"root@localhost":       "r***@localhost",
-		"first.last+tag@x.io":  "f***@x.io",
-		"2026-12-14T08:30:00Z": "2026-12-14T08:30:00Z",
+		"alice@example.com":          "a***@example.com",
+		"张三@例子.invalid":              "张***@例子.invalid",
+		"root@localhost":             "r***@localhost",
+		"first.last+tag@example.com": "f***@example.com",
+		"2026-12-14T08:30:00Z":       "2026-12-14T08:30:00Z",
 	}
 	for in, want := range cases {
 		if got := MaskEmailInString(in); got != want {

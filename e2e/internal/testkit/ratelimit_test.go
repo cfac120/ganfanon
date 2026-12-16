@@ -3,7 +3,10 @@ package testkit
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -298,5 +301,68 @@ func TestBudget_GatesIndependent(t *testing.T) {
 	}
 	if err := b.CheckPresign("adminX"); err != nil {
 		t.Errorf("presign gate affected by IP budget: %v", err)
+	}
+}
+
+// TestBudget_StateFileHasNoPlaintextEmail 预算状态文件不得落明文邮箱（GC46 / 阶段 4.3）：
+// 键改 SHA-256 后闸门仍按该邮箱独立累计（60s 冷却与日配额不因换键失效）。
+func TestBudget_StateFileHasNoPlaintextEmail(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	path := filepath.Join(t.TempDir(), "budget.json")
+	b, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	const email = "customer-run1-1@e2e.invalid"
+	if err := b.RecordOTP(email); err != nil {
+		t.Fatalf("RecordOTP: %v", err)
+	}
+	for i := 0; i < loginFailDailyMax; i++ {
+		if err := b.RecordLoginFail(email); err != nil {
+			t.Fatalf("RecordLoginFail %d: %v", i, err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读状态文件: %v", err)
+	}
+	if strings.Contains(string(data), email) || strings.Contains(string(data), "@") {
+		t.Errorf("状态文件不得含明文邮箱: %s", data)
+	}
+	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("换键后 OTP 60s 冷却应仍生效: %v", err)
+	}
+	if err := b.CheckLoginFail(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("换键后登录邮箱锁日配额应仍生效: %v", err)
+	}
+}
+
+// TestBudget_MigratesPlaintextEmailKeys 旧版状态文件（明文邮箱键）迁移为哈希键：计数不丢、不重置。
+func TestBudget_MigratesPlaintextEmailKeys(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	path := filepath.Join(t.TempDir(), "budget.json")
+	const email = "legacy@e2e.invalid"
+	ts := now.UnixNano()
+	legacy := fmt.Sprintf(`{"otp":{%q:[%d]},"login_fail":{%q:[%d,%d,%d,%d,%d]}}`,
+		email, ts, email, ts, ts, ts, ts, ts)
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatalf("写旧版状态: %v", err)
+	}
+	b, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读状态文件: %v", err)
+	}
+	if strings.Contains(string(data), email) {
+		t.Errorf("迁移后状态文件不得含明文邮箱: %s", data)
+	}
+	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("迁移后 OTP 60s 冷却应仍生效: %v", err)
+	}
+	if err := b.CheckLoginFail(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("迁移后登录邮箱锁日配额（5 次）应仍生效: %v", err)
 	}
 }
