@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,18 @@ func TestEvidenceBuildNoteMarksDirtyWorkspace(t *testing.T) {
 				t.Errorf("BuildNote = %q, 缺少 %q", note, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsDockerImageMissing(t *testing.T) {
+	if !isDockerImageMissing([]byte("error: no such object: sha256:abc"), fmt.Errorf("exit status 1")) {
+		t.Error("容器仍在但镜像对象已清理时应识别为缺失")
+	}
+	if isDockerImageMissing([]byte("permission denied"), fmt.Errorf("exit status 1")) {
+		t.Error("权限等其它 Docker 错误不得当成镜像缺失")
+	}
+	if isDockerImageMissing(nil, nil) {
+		t.Error("无错误不得识别为镜像缺失")
 	}
 }
 
