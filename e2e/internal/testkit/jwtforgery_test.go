@@ -1,6 +1,8 @@
 package testkit
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -8,7 +10,15 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-const testSecret = "dev-secret-for-forgery-test-32bytes!!"
+// testSecret 每次进程启动随机生成（crypto/rand）：仓库不写死密钥形态字面量（阶段 3 第 3 条），
+// 签发与验签两侧同用该值。
+var testSecret = func() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic("jwtforgery test secret: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}()
 
 func parseForged(tok, secret string, at time.Time) (*forgeClaims, *jwt.Token, error) {
 	c := &forgeClaims{}

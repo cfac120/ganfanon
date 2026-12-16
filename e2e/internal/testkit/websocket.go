@@ -207,8 +207,18 @@ func (c *WSClient) readLocked(ctx context.Context) (*Frame, error) {
 	if err := c.conn.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetReadDeadline(time.Now()) })
-	defer stop()
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		_ = c.conn.SetReadDeadline(time.Now())
+	})
+	// stop() 只在收尾函数未启动时取消；已启动时必须等它结束，否则它可能与下一次读并发，
+	// 把新设的 read deadline 覆盖为 now（表现为「服务端没发帧」的假失败）。
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
 	_, data, err := c.conn.ReadMessage()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
@@ -310,8 +320,17 @@ func (c *WSClient) writeLocked(ctx context.Context, v any) error {
 	if err := c.conn.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetWriteDeadline(time.Now()) })
-	defer stop()
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		_ = c.conn.SetWriteDeadline(time.Now())
+	})
+	// 同 readLocked：收尾函数已启动时须等它结束，避免打掉下一次写的 deadline。
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
 	err := c.conn.WriteJSON(v)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -170,7 +171,10 @@ func TestClient_Expected429OnlyForGatewayRateLimit(t *testing.T) {
 	c, _ := newTestClient(t, srv)
 
 	for _, path := range []string{"/gateway", "/business"} {
-		if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: path, BypassRateLimit: true}); err != nil {
+		if _, err := c.Do(context.Background(), RequestSpec{
+			Method: http.MethodGet, Path: path,
+			BypassRateLimit: &RateLimitBypassCase{Name: "TestContract_RateLimitContract"},
+		}); err != nil {
 			t.Fatalf("Do(bypass %s): %v", path, err)
 		}
 	}
@@ -182,6 +186,52 @@ func TestClient_Expected429OnlyForGatewayRateLimit(t *testing.T) {
 	}
 	if got := c.Expected429Count(); got != 1 {
 		t.Errorf("Expected429Count = %d, want 1（仅故意击穿的 Gateway 42900）", got)
+	}
+}
+
+// TestClient_BypassRateLimitRequiresDeclaration 未显式声明（nil 以外但用例名不符）时不得跳过两层限速：
+// Do 直接报错、不发请求，两类 429 统计均不变；声明成立才放行并把 Gateway 429 单独登记为预期
+// （阶段 3 第 4 条：只有显式声明为该用例时才跳过两层限速）。
+func TestClient_BypassRateLimitRequiresDeclaration(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":42900,"message":"too many requests","trace_id":"t"}`))
+	}))
+	defer srv.Close()
+	c, _ := newTestClient(t, srv)
+	c.WithRateLimiter(DefaultRateLimiter(), "u1")
+
+	for _, decl := range []*RateLimitBypassCase{
+		{Name: ""},
+		{Name: "TestSmoke_Bypass"},
+		{Name: "testcontract_lower"},
+	} {
+		if _, err := c.Do(context.Background(), RequestSpec{
+			Method: http.MethodGet, Path: "/gateway", BypassRateLimit: decl,
+		}); err == nil {
+			t.Errorf("声明 %+v 应被拒绝（须 TestContract_ 前缀）", decl)
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("未声明的绕过不得发请求：服务端收到 %d 次", got)
+	}
+	if c.Unexpected429Count() != 0 || c.Expected429Count() != 0 {
+		t.Errorf("未声明的绕过不得计入任一 429 统计: unexpected=%d expected=%d",
+			c.Unexpected429Count(), c.Expected429Count())
+	}
+
+	if _, err := c.Do(context.Background(), RequestSpec{
+		Method: http.MethodGet, Path: "/gateway",
+		BypassRateLimit: &RateLimitBypassCase{Name: "TestContract_RateLimitContract"},
+	}); err != nil {
+		t.Fatalf("声明成立的绕过应放行: %v", err)
+	}
+	if c.Unexpected429Count() != 0 || c.Expected429Count() != 1 {
+		t.Errorf("声明成立的 Gateway 429 应只计入预期: unexpected=%d expected=%d",
+			c.Unexpected429Count(), c.Expected429Count())
 	}
 }
 

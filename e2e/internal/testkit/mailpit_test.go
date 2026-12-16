@@ -118,7 +118,7 @@ func TestExtractOTP_DigitBoundaries(t *testing.T) {
 	}{
 		{"This is your verification code: 012345", "012345", true},
 		{"Use this code to reset your password: 654321.", "654321", true},
-		{"contact 13800138000 for help", "", false},
+		{"contact 00000000000 for help", "", false},
 		{"ref 20261215 / code 112233", "112233", true},
 		{"id 1234567", "", false},
 		{"no code here", "", false},

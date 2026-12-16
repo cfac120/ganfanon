@@ -110,6 +110,14 @@ func New(t *testing.T) *Kit {
 		evidence:    ev,
 		state:       state,
 	}
+	// 非预期 429 计数=0（阶段 3 判据 / 总述 §7）：每用例收尾统一断言，覆盖本用例经该 Client 发出的
+	// 全部请求——只由个别用例读计数会漏掉其余请求。预期 429（声明成立的击穿桶用例）与
+	// WaitBucketRecovery 探针不计入。
+	t.Cleanup(func() {
+		if n := kit.HTTP.Unexpected429Count(); n != 0 {
+			t.Errorf("非预期 429 计数 = %d, want 0（限流契约与伪造 XFF 的预期 429 须经 RateLimitBypassCase 声明）", n)
+		}
+	})
 	t.Cleanup(func() {
 		_ = ev.Close()
 		_ = state.Close()

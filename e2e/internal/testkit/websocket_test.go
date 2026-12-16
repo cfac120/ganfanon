@@ -530,3 +530,44 @@ func TestWSClient_PongHandlerExposed(t *testing.T) {
 		t.Error("SetPongHandler 未被触发")
 	}
 }
+
+// TestWSClient_CloseCodesRecognized 关闭码识别：服务端分别以 1001 / 4401 / 1009 关闭时，
+// 客户端读到的错误须被 IsCloseCode 按各自关闭码识别，且互不误判（阶段 4 判据）。
+func TestWSClient_CloseCodesRecognized(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"1001 going away", CloseGoingAway},
+		{"4401 token expired", CloseTokenExpired},
+		{"1009 message too big", CloseMessageTooBig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := wsServer(t, func(conn *websocket.Conn) {
+				_ = conn.WriteControl(websocket.CloseMessage,
+					websocket.FormatCloseMessage(tc.code, "bye"), time.Now().Add(time.Second))
+				_, _, _ = conn.ReadMessage()
+			})
+			c, err := DialWS(t, context.Background(), wsURL(srv), true)
+			if err != nil {
+				t.Fatalf("DialWS: %v", err)
+			}
+			_, err = c.ReadFrame(context.Background())
+			if err == nil {
+				t.Fatal("服务端关闭后读应返回错误")
+			}
+			if !IsCloseCode(err, tc.code) {
+				t.Errorf("IsCloseCode(err, %d) = false, err=%v", tc.code, err)
+			}
+			for _, other := range []int{CloseGoingAway, CloseTokenExpired, CloseMessageTooBig} {
+				if other != tc.code && IsCloseCode(err, other) {
+					t.Errorf("关闭码 %d 不应被误判为 %d", tc.code, other)
+				}
+			}
+		})
+	}
+}
+
+// 注：gorilla 的读/写错误是**一次性缓存**的（conn.go：`for c.readErr == nil` / `prepWrite` 读 `c.writeErr`），
+// 一次读或写失败后连接即不可复用，故「取消读/写之后的下一次读/写仍成功」在任何实现下都不成立，
+// 无法为 websocket.go 的 AfterFunc 收尾等待写确定性回归用例；该收尾等待由真实连接用例（阶段 5/7）覆盖。
