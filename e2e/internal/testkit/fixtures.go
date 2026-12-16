@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	crand "crypto/rand"
 	"fmt"
 	"math/rand/v2"
 	"regexp"
@@ -83,15 +84,28 @@ const passwordLetters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const passwordDigits = "0123456789"
 
 // Password 生成 16 位含字母+数字的随机口令（U25/GC33：10–128 位）。
+// 口令是账号凭据，用 crypto/rand（CSPRNG）取值；其余非凭据的随机项仍用 math/rand/v2。
 func (f *Factory) Password() string {
 	all := passwordLetters + passwordDigits
 	b := make([]byte, 16)
 	for i := range b {
-		b[i] = all[rand.IntN(len(all))]
+		b[i] = all[cryptoIndex(len(all))]
 	}
-	b[0] = passwordLetters[rand.IntN(len(passwordLetters))] // 保证含字母
-	b[1] = passwordDigits[rand.IntN(len(passwordDigits))]   // 保证含数字
+	b[0] = passwordLetters[cryptoIndex(len(passwordLetters))] // 保证含字母
+	b[1] = passwordDigits[cryptoIndex(len(passwordDigits))]   // 保证含数字
 	return string(b)
+}
+
+// cryptoIndex 用 crypto/rand 取 [0, n) 的无偏随机下标（拒绝采样，避免 256 % n 的取模偏差）。
+func cryptoIndex(n int) int {
+	limit := 256 - 256%n
+	for {
+		var b [1]byte
+		_, _ = crand.Read(b[:])
+		if int(b[0]) < limit {
+			return int(b[0]) % n
+		}
+	}
 }
 
 // Country 取 ISO 3166-1 白名单随机成员。

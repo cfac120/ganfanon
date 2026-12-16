@@ -16,8 +16,11 @@ import (
 	"time"
 )
 
-// defaultRunID 每进程生成一次：未显式设 E2E_RUN_ID 时，一轮内全部测试共享同一 RunID，
-// 证据落单一 tmp/e2e/<RunID>（总述 §5.4），避免按测试碎片化。
+// defaultRunID 每个测试进程生成一次：未显式设 E2E_RUN_ID 时，同一进程内全部测试共享同一 RunID，
+// 证据落同一 tmp/e2e/<RunID>（总述 §5.4），避免按测试碎片化。
+// 进程边界：`go test -p=1` 下每个包是独立进程，各自生成 RunID → 证据目录按包分裂、fixture
+// 命名空间也不一致。一轮跨多包时须由入口统一导出 E2E_RUN_ID（make e2e* 与 CI 的 E2E Tests
+// job 已这样做）；直接调 go test 跑多包时没有这层入口，是最小入口而非完整一轮。
 var defaultRunID = sync.OnceValue(genRunID)
 
 // Config 是 E2E 测试专用配置（E2E_ 前缀，避免与 GC43 业务 env 混淆）。

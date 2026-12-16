@@ -168,12 +168,148 @@ func TestContainsCanary(t *testing.T) {
 	if !ContainsCanary(data, "CANARY-VALUE") {
 		t.Error("canary should be found")
 	}
-	if ContainsCanary([]byte("clean log"), "CANARY-VALUE") {
+	if ContainsCanary([]byte("clean data"), "CANARY-VALUE") {
 		t.Error("canary should not be found in clean data")
 	}
 	// 脱敏后 canary 命中=0
 	red := RedactJSON([]byte(`{"password":"CANARY-VALUE"}`))
 	if ContainsCanary(red, "CANARY-VALUE") {
 		t.Errorf("canary survives redaction: %s", red)
+	}
+}
+
+// TestRedact_GC46Carriers 按 GC46「禁止入日志字段」的类别逐项验证，载体名取自需求与各服务 REST DTO
+// （不是 redact.go 自己的键表——那张表与本用例同源时只是自己比自己）。每类一独立断言：canary 值不得残留。
+func TestRedact_GC46Carriers(t *testing.T) {
+	for _, tc := range []struct {
+		category string
+		body     string
+		canary   string
+	}{
+		{"口令", `{"email":"a@e2e.invalid","password":"CANARY-PW","old_password":"CANARY-PW","new_password":"CANARY-PW"}`, "CANARY-PW"},
+		{"OTP code（请求体键名为 code，与 email 同对象）", `{"email":"a@e2e.invalid","code":"012345"}`, "012345"},
+		{"access / refresh token", `{"access_token":"CANARY-AT","refresh_token":"CANARY-AT"}`, "CANARY-AT"},
+		{"pay_token", `{"pay_token":"CANARY-PAY"}`, "CANARY-PAY"},
+		{"私钥 PEM", `{"private_key":"-----BEGIN PRIVATE KEY-----\nCANARY-PEM\n-----END PRIVATE KEY-----"}`, "CANARY-PEM"},
+		{"证书 PEM", `{"cert_pem":"-----BEGIN CERTIFICATE-----\nCANARY-PEM\n-----END CERTIFICATE-----"}`, "CANARY-PEM"},
+		{"客户数字签名值 base64", `{"signature":"Q0FOQVJZLVNJRw==","pop_signature":"Q0FOQVJZLVNJRw=="}`, "Q0FOQVJZLVNJRw=="},
+		{"客户数字签名值 hex", `{"contract_signature":"43414e415259"}`, "43414e415259"},
+		{"S3 凭据（键）", `{"aws_access_key_id":"CANARY-AKID","aws_secret_access_key":"CANARY-SK"}`, "CANARY-SK"},
+		{"S3 凭据（预签名 URL）", `{"url":"http://localhost:9000/b/k?X-Amz-Credential=CANARY-CRED&X-Amz-Signature=CANARY-SIG"}`, "CANARY-SIG"},
+		{"SMTP 凭据", `{"smtp_password":"CANARY-SMTP"}`, "CANARY-SMTP"},
+		{"DB 凭据（键）", `{"E2E_DB_ADMIN_DSN":"CANARY-DSN","database_url":"CANARY-DSN"}`, "CANARY-DSN"},
+		{"DB 凭据（Go DSN 值形态）", `{"note":"e2e_ro:CANARY-DSN@tcp(127.0.0.1:3306)/ganfanon"}`, "CANARY-DSN"},
+		{"DB 凭据（URL userinfo 值形态）", `{"note":"mysql://e2e:CANARY-DSN@127.0.0.1:3306/ganfanon"}`, "CANARY-DSN"},
+		{"WS URL 的 token 参数", `{"url":"ws://127.0.0.1:8089/ws/chat?token=CANARY-WS"}`, "CANARY-WS"},
+		{"authorization / cookie / set-cookie 请求头载体", `{"Authorization":"Bearer CANARY-H","Cookie":"sid=CANARY-H","Set-Cookie":"sid=CANARY-H"}`, "CANARY-H"},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			out := string(RedactJSON([]byte(tc.body)))
+			if ContainsCanary([]byte(out), tc.canary) {
+				t.Errorf("GC46 类别「%s」的 canary 残留: %s", tc.category, out)
+			}
+		})
+	}
+}
+
+// TestRedact_ErrorEnvelopeCodeNotMistakenForOTP 错误 envelope 的 code 是数字且无 email 同对象：
+// 不得被「OTP 的 code」规则误伤（否则所有错误码在证据里都成 [REDACTED]）；无 email 的业务 code 同理。
+func TestRedact_ErrorEnvelopeCodeNotMistakenForOTP(t *testing.T) {
+	for _, body := range []string{
+		`{"code":40100,"message":"authorization token required","trace_id":"t"}`,
+		`{"code":"SAVE10","discount":"0.10"}`,
+		`{"email":"a@e2e.invalid","code":"SAVE10"}`,
+	} {
+		out := string(RedactJSON([]byte(body)))
+		if strings.Contains(out, "[REDACTED]") {
+			t.Errorf("非 OTP 的 code 被误脱敏: %s -> %s", body, out)
+		}
+	}
+}
+
+// TestMaskEmail_ParityWithLoggerRegex 与 pkg/logger/audit.go 的 emailRe 同款：Unicode（EAI）邮箱、
+// 无点号域名同样掩码；保留 local 首字符与完整域名（GC46 / L21）。
+func TestMaskEmail_ParityWithLoggerRegex(t *testing.T) {
+	cases := map[string]string{
+		"alice@example.com":    "a***@example.com",
+		"张三@例子.中国":             "张***@例子.中国",
+		"root@localhost":       "r***@localhost",
+		"first.last+tag@x.io":  "f***@x.io",
+		"2026-12-14T08:30:00Z": "2026-12-14T08:30:00Z",
+	}
+	for in, want := range cases {
+		if got := MaskEmailInString(in); got != want {
+			t.Errorf("MaskEmailInString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRedactString_CredentialShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"URL userinfo", "https://e2e:CANARY@localhost:9000/b/k", "https://e2e:[REDACTED]@localhost:9000/b/k"},
+		{"presigned query", "http://localhost:9000/b/k?X-Amz-Credential=a&X-Amz-Signature=CANARY", "http://localhost:9000/b/k?X-Amz-Credential=[REDACTED]&X-Amz-Signature=[REDACTED]"},
+		{"host:port 不受影响", "http://localhost:9000/b/k", "http://localhost:9000/b/k"},
+		{"wss 带 token 参数", "wss://127.0.0.1:8080/ws/chat?token=CANARY&x=1", "wss://127.0.0.1:8080/ws/chat?token=[REDACTED]&x=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactString(tc.in); got != tc.want {
+				t.Errorf("RedactString(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRedactText_EmbeddedJSONIsKeyRedacted 快照 / 错误文案常是「响应体原文」或「说明 + 响应体」的字符串：
+// 整体与内嵌的 JSON（含嵌套、数组）都须按键级规则脱敏；非 JSON 的花括号原样保留。
+func TestRedactText_EmbeddedJSONIsKeyRedacted(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, keep string
+	}{
+		{"整体 JSON 字符串", `{"status":"PENDING","access_token":"CANARY-AT"}`, "PENDING"},
+		{"说明 + 内嵌 JSON", `eventually 超时：最后快照 {"status":"PENDING","access_token":"CANARY-AT"}`, "eventually 超时"},
+		{"内嵌嵌套 JSON", `x {"a":{"refresh_token":"CANARY-AT","n":1}} y`, `"n":1`},
+		{"内嵌数组", `items [{"pay_token":"CANARY-AT"},{"code":"SAVE10"}]`, "SAVE10"},
+		{"内嵌含邮箱", `{"email":"alice@example.com","code":"012345"}`, "a***@example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := redactText(tc.in)
+			if strings.Contains(out, "CANARY-AT") || strings.Contains(out, "012345") && tc.keep != "012345" {
+				t.Errorf("内嵌 JSON 的禁入值残留: %s", out)
+			}
+			if !strings.Contains(out, tc.keep) {
+				t.Errorf("非敏感内容应保留 %q: %s", tc.keep, out)
+			}
+		})
+	}
+	for _, in := range []string{`status={open}`, `<p>hello {a}</p>`, `2026-12-14T08:30:00Z`} {
+		if got := redactText(in); got != in {
+			t.Errorf("非 JSON 花括号不应被改写: %q -> %q", in, got)
+		}
+	}
+}
+
+func TestRedactAny(t *testing.T) {
+	type loginReq struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	out := redactAny(loginReq{Email: "alice@example.com", Password: "CANARY-PW"})
+	m, ok := out.(map[string]any)
+	if !ok {
+		t.Fatalf("redactAny 结构体应得 map, got %T", out)
+	}
+	if m["password"] != "[REDACTED]" || m["email"] != "a***@example.com" {
+		t.Errorf("结构体字段未按 json tag 脱敏: %v", m)
+	}
+	if got := redactAny(nil); got != nil {
+		t.Errorf("nil 应保持 nil, got %v", got)
+	}
+	if got := redactAny(map[string]any{"code": 40100}); got.(map[string]any)["code"] != float64(40100) {
+		t.Errorf("非敏感数值不应被改写: %v", got)
+	}
+	if got := redactAny(make(chan int)); got != "[REDACTED]" {
+		t.Errorf("不可序列化的值应整值 [REDACTED], got %v", got)
 	}
 }

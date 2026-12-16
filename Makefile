@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / swag / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait
+.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait e2e-verify-assets e2e-smoke
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -106,6 +106,16 @@ clean: ## 清理构建产物
 
 # === E2E 黑盒测试（独立 module，GOWORK=off；不含在 make test 中，须显式运行）===
 # 总述 §5.2：显式列包、-p=1 串行；运行前置 = 全栈已按准备链启动。
+# 一轮 = 一次 make 调用：请求 e2e* 目标且未显式给 E2E_RUN_ID 时，在此生成一次并导出给各 go test 进程，
+# 使 -p=1 下各包共享同一 RunID（证据落单一 tmp/e2e/<RunID>、fixture 命名空间一致）。
+# 仅 e2e* 目标才求值（其它 make 目标不跑 shell）；直接调 go test 没有这层入口，各包进程各生成一个 RunID。
+ifneq ($(filter e2e%,$(MAKECMDGOALS)),)
+ifeq ($(origin E2E_RUN_ID),undefined)
+E2E_RUN_ID := $(shell date -u +%y%m%d$$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n'))
+endif
+export E2E_RUN_ID
+endif
+
 e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只查规格不查许可）
 	python3 e2e/tools/verify_assets.py e2e/testdata/media
 

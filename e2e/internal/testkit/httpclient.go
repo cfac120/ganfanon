@@ -20,6 +20,9 @@ type RequestSpec struct {
 	Path   string // 可含 query；证据中剥离 query
 	Body   []byte
 	Header http.Header
+	// BusinessID 是本请求关联的业务实体 ID（订单号、证书 ID 等），随请求步骤记入证据——
+	// 失败时按业务 ID 与 trace ID 定位，不必从响应体反猜（阶段 4.1 / OBS-001）。
+	BusinessID string
 	// BypassRateLimit 仅供显式声明的限流契约（E10⑥/GW3）与伪造 XFF（安全基线③）用例
 	// 故意击穿服务端桶时设置；其余请求一律经两层限速（纪律 2）。其 429 属预期、单独登记。
 	BypassRateLimit bool
@@ -28,6 +31,10 @@ type RequestSpec struct {
 	// Traceparent/Tracestate 显式 W3C trace 上下文；Traceparent 为空时 client 自动生成合法值注入。
 	Traceparent string
 	Tracestate  string
+
+	// probe 标记 WaitBucketRecovery 的探测请求：恢复期间的 429 是被等待的状态本身，
+	// 不计入预期/非预期 429。仅包内设置。
+	probe bool
 }
 
 // RawResponse 保留状态、头、体与 trace_id，供断言。非 2xx 不当 transport error。
@@ -143,7 +150,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 		if c.ev != nil {
 			// transport 失败也留痕（status=0），保留请求轨迹。
 			if recErr := c.ev.Record(RequestEvidence{
-				Method: spec.Method, Path: ref.Path, Status: 0,
+				Method: spec.Method, Path: ref.Path, BusinessID: spec.BusinessID, Status: 0,
 				DurationMS: time.Since(start).Milliseconds(),
 				TraceID:    requestTraceID,
 			}); recErr != nil {
@@ -159,7 +166,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 		return nil, fmt.Errorf("读响应体: %w", err)
 	}
 
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode == http.StatusTooManyRequests && !spec.probe {
 		if spec.BypassRateLimit && isGatewayRateLimitResponse(resp, body) {
 			c.expected429.Add(1)
 		} else {
@@ -181,6 +188,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 		if recErr := c.ev.Record(RequestEvidence{
 			Method:     spec.Method,
 			Path:       ref.Path, // 剥离 query，避免 token 入证据
+			BusinessID: spec.BusinessID,
 			Status:     resp.StatusCode,
 			DurationMS: dur.Milliseconds(),
 			TraceID:    requestTraceID, // 请求注入的 trace ID（OBS-001 检索源）
@@ -191,6 +199,59 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 		}
 	}
 	return rr, nil
+}
+
+// 桶恢复默认参数（纪律 2 / 03 §8.3「有界轮询至连续 200」）：服务端 IP 桶 10 rps / burst 20、
+// 最低角色桶 5 rps / burst 10，排空后数秒内回满；探测间隔 1s 远低于两桶速率。
+// 预算是测试预算非生产 SLO；30s 内未恢复说明不是令牌桶未回满（如 IP 锁 900s），返回 BLOCKED。
+const (
+	bucketRecoveryConsecutive = 3
+	bucketRecoveryInterval    = time.Second
+	bucketRecoveryBudget      = 30 * time.Second
+)
+
+// WaitBucketRecovery 有界轮询至探测请求连续 3 次 200 才返回：
+//   - 故意击穿服务端桶的用例（限流契约 E10⑥/GW3、伪造 XFF）末尾必须等 IP/角色桶恢复后才继续后续用例；
+//   - 阶段 9 竞态齐射起跑前同样先等桶恢复，避免非预期 429。
+//
+// spec 由调用方给出：等 IP 桶用匿名公开读（如 GET /api/v1/categories），等某账号的角色桶须带该账号的
+// Authorization。探测请求固定 1s 间隔、不计入预期/非预期 429（恢复期间的 429 正是被等待的状态）。
+func (c *Client) WaitBucketRecovery(ctx context.Context, spec RequestSpec) error {
+	return c.waitBucketRecovery(ctx, spec, bucketRecoveryConsecutive, bucketRecoveryInterval, bucketRecoveryBudget)
+}
+
+func (c *Client) waitBucketRecovery(ctx context.Context, spec RequestSpec, consecutive int, interval, budget time.Duration) error {
+	probe := spec
+	probe.BypassRateLimit = true // 探测按固定间隔发，不经本地限速器排队
+	probe.probe = true
+	start := time.Now()
+	streak := 0
+	var lastStatus int
+	var lastRetryAfter string
+	for {
+		resp, err := c.Do(ctx, probe)
+		if err != nil {
+			return fmt.Errorf("桶恢复探测: %w", err)
+		}
+		lastStatus, lastRetryAfter = resp.Status, resp.Header.Get("Retry-After")
+		if resp.Status == http.StatusOK {
+			streak++
+		} else {
+			streak = 0
+		}
+		if streak >= consecutive {
+			return nil
+		}
+		if time.Since(start) >= budget {
+			return fmt.Errorf("%w: 等桶恢复超时（预算 %v，须连续 %d 次 200）：最后 status=%d retry_after=%q",
+				ErrBlocked, budget, consecutive, lastStatus, lastRetryAfter)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("等桶恢复: %w（最后 status=%d）", ctx.Err(), lastStatus)
+		case <-time.After(interval):
+		}
+	}
 }
 
 // maxEvidenceBody 响应体副本上限（证据可读性；超大响应不整份落盘）。
@@ -221,7 +282,7 @@ func redactBody(b []byte) string {
 	}
 	out := RedactJSON(b)
 	if !json.Valid(out) {
-		out = []byte(RedactURLToken(MaskEmailInString(string(out))))
+		out = []byte(redactText(string(out)))
 	}
 	if len(out) > maxEvidenceBody {
 		out = out[:maxEvidenceBody]

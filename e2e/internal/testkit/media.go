@@ -12,11 +12,16 @@ import (
 )
 
 // ValidateLocalRustFSURL 校验预签名 URL 指向本地 RustFS（S3_PUBLIC_ENDPOINT=http://localhost:9000）。
-// 拒绝远程主机与非 9000 端口（防误打生产/远程对象存储）。
+// 拒绝远程主机与非 9000 端口（防误打生产/远程对象存储）；须为 http/https 绝对地址
+// （协议相对 //host:9000/x、ftp:// 等同样拒绝，不留到发请求时才由 net/http 报错）。
+// 错误信息不含原始 URL（query 带签名值，GC46）。
 func ValidateLocalRustFSURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("非法预签名 URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("预签名 URL 须为 http/https 绝对地址")
 	}
 	host := u.Hostname()
 	if host != "localhost" && host != "127.0.0.1" {
