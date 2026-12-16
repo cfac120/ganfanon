@@ -127,6 +127,114 @@ func TestPoPContract_PathsNotMixed(t *testing.T) {
 	}
 }
 
+// 已知答案向量（KAT）：公钥为一次性生成的 RSA-2048 公钥（私钥已弃，不入库）；期望摘要由独立实现
+// （Python hashlib / openssl）离线算出，用来锚定拼接顺序与哈希层数——不靠与实现同公式的即时重算。
+const (
+	katPublicKeyPEM = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlOZTQtiP7EO5xzBHtqUL
+jEbOvjeHHQJ6sAGoyvPBz51i3mZRxFC1OIcrLueSPzTIo49OAYwfW7pib2ru2MX8
+YmAWzw6sSYr1ghfFaRjV/HrrymVVP4caWZUXTYc/zRSuGoElBGzPBqucfldbImCX
+mm56V2u34BF/zPEd/8f9KaJrBp1sWbo/08ad0XX5oDt3FBSLKBtYFiA/cLcQ54Ok
+9vwmxDIG1nD3qY1Md3lUDDEK66WEmsGHb2/oC6isNbO299PwFzRFpF3fJwIOMaJU
+tKrA34RrMforA/+z9Eip90ViWEtKQqho8Q5JEW7268B56MaSi4DDqlPFsoawfo+W
+zwIDAQAB
+-----END PUBLIC KEY-----
+`
+	katEmail    = "kat@e2e.invalid"
+	katNonce    = "e2e-pop-kat-nonce-0001"
+	katInnerHex = "9fc669253f8b9f4bf6cee4115855babf1c8268d3b960122caf92a12f82aebe41" // SHA256(email‖pem‖nonce)
+	katOuterHex = "2347e53fdf9739b3dce31873954f5045e8004394500807b1f30d1e8e7513ada1" // SHA256(inner)
+	katDocHash  = "544b2448c5599fb1e8f56f611ef38bf4bb5f14ccc125738c16f41d5374630cc6" // 64 字符小写 hex
+	katContract = "9b3f77f5f5462c8a38c8f4a587b058fa641f53bdf11301851ebfc5213784293a" // SHA256(hexdecode(doc_hash))
+)
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatalf("hex: %v", err)
+	}
+	return b
+}
+
+// TestPoP_KnownAnswer_FixedVector 固定向量锚定 U2 双重哈希的拼接顺序与层数：
+// PoPDigest 须等于独立算出的 outer；PoPSign 的签名须对外层摘要验签通过、对单层 inner 失败
+// （rsa.SignPKCS1v15 不再哈希入参，必须显式传外层 32 字节）。
+func TestPoP_KnownAnswer_FixedVector(t *testing.T) {
+	inner, outer := mustHex(t, katInnerHex), mustHex(t, katOuterHex)
+	if got := PoPDigest(katEmail, katPublicKeyPEM, katNonce); hex.EncodeToString(got[:]) != katOuterHex {
+		t.Fatalf("PoPDigest = %x, want %s（email‖pem‖nonce 的双层哈希）", got, katOuterHex)
+	}
+	k := testRSAKey(t)
+	sig, err := base64.StdEncoding.DecodeString(mustPoPSign(t, k))
+	if err != nil {
+		t.Fatalf("PoP 签名须标准 base64: %v", err)
+	}
+	if err := rsa.VerifyPKCS1v15(&k.PublicKey, crypto.SHA256, outer, sig); err != nil {
+		t.Fatalf("PoP 签名须对已知答案 outer 验签通过: %v", err)
+	}
+	if err := rsa.VerifyPKCS1v15(&k.PublicKey, crypto.SHA256, inner, sig); err == nil {
+		t.Error("PoP 签名不得对单层 inner 验签通过")
+	}
+}
+
+func mustPoPSign(t *testing.T, k *rsa.PrivateKey) string {
+	t.Helper()
+	sig, err := PoPSign(k, katEmail, katPublicKeyPEM, katNonce)
+	if err != nil {
+		t.Fatalf("PoPSign: %v", err)
+	}
+	return sig
+}
+
+// TestContract_KnownAnswer_FixedVector 固定向量锚定 CT3 ③：document_hash hex 解码为 32 字节后再取
+// SHA256；签名对该 digest 验签通过、对原始 docHashBytes 失败。
+func TestContract_KnownAnswer_FixedVector(t *testing.T) {
+	digest, docHashBytes := mustHex(t, katContract), mustHex(t, katDocHash)
+	got, err := ContractDigest(katDocHash)
+	if err != nil {
+		t.Fatalf("ContractDigest: %v", err)
+	}
+	if hex.EncodeToString(got[:]) != katContract {
+		t.Fatalf("ContractDigest = %x, want %s", got[:], katContract)
+	}
+	k := testRSAKey(t)
+	sigB64, err := ContractSign(k, katDocHash)
+	if err != nil {
+		t.Fatalf("ContractSign: %v", err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		t.Fatalf("合同签名须标准 base64: %v", err)
+	}
+	if err := rsa.VerifyPKCS1v15(&k.PublicKey, crypto.SHA256, digest, sig); err != nil {
+		t.Fatalf("合同签名须对已知答案 digest 验签通过: %v", err)
+	}
+	if err := rsa.VerifyPKCS1v15(&k.PublicKey, crypto.SHA256, docHashBytes, sig); err == nil {
+		t.Error("合同签名不得对原始 docHashBytes 验签通过")
+	}
+}
+
+// TestPoPContract_FixedVectorsNotInterchangeable 两套已知答案互不通用：PoP 签名过不了合同 digest，反之亦然。
+func TestPoPContract_FixedVectorsNotInterchangeable(t *testing.T) {
+	k := testRSAKey(t)
+	outer, digest := mustHex(t, katOuterHex), mustHex(t, katContract)
+	popSig, _ := base64.StdEncoding.DecodeString(mustPoPSign(t, k))
+	contractSig, _ := base64.StdEncoding.DecodeString(func() string {
+		s, err := ContractSign(k, katDocHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}())
+	if err := rsa.VerifyPKCS1v15(&k.PublicKey, crypto.SHA256, digest, popSig); err == nil {
+		t.Error("PoP 签名不应对合同 digest 验签通过")
+	}
+	if err := rsa.VerifyPKCS1v15(&k.PublicKey, crypto.SHA256, outer, contractSig); err == nil {
+		t.Error("合同签名不应对 PoP outer 验签通过")
+	}
+}
+
 func TestContractDigest_RejectsInvalidHex(t *testing.T) {
 	if _, err := ContractDigest("not-hex"); err == nil {
 		t.Error("ContractDigest 非法 hex 应报错")

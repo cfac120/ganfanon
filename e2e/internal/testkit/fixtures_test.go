@@ -176,6 +176,7 @@ func TestFixtures_TwoRoundsNoUniqueKeyCollision(t *testing.T) {
 	empNos := map[string]bool{}
 	idemKeys := map[string]bool{}
 	msgIDs := map[string]bool{}
+	skus := map[string]bool{}
 	for _, runID := range []string{"roundA", "roundB"} {
 		f := mustFactory(t, runID)
 		for i := 0; i < 30; i++ {
@@ -201,6 +202,14 @@ func TestFixtures_TwoRoundsNoUniqueKeyCollision(t *testing.T) {
 				t.Errorf("client_msg_id collision: %s", m)
 			}
 			msgIDs[m] = true
+			s := f.SKU()
+			if skus[s] {
+				t.Errorf("SKU collision: %s", s)
+			}
+			skus[s] = true
 		}
+	}
+	if len(skus) != 60 {
+		t.Errorf("两轮共 60 个 SKU，去重后 %d 个", len(skus))
 	}
 }

@@ -48,7 +48,9 @@ type Kit struct {
 	Budget      *Budget         // 负向登录 IP 预算与邮箱/账号闸门（纪律 2）
 	Header      *EvidenceHeader // 本轮证据头部（纪律 9）
 
-	evidence *EvidenceWriter
+	evidence  *EvidenceWriter // 每请求脱敏记录 <测试名>.requests.jsonl
+	state     *EvidenceWriter // 失败现场公开状态 <测试名>.state.jsonl
+	baselines []baselineEntry // 轮首只读基线快照（失败时取当前值对比）
 }
 
 // New 加载配置（失败即 Fatal，不 Skip）、生成唯一命名空间、采集并写证据头部、加载预算状态、
@@ -77,6 +79,11 @@ func New(t *testing.T) *Kit {
 	if err != nil {
 		t.Fatalf("创建证据写入器失败: %v", err)
 	}
+	state, err := NewStateWriter(cfg.EvidenceDir, t.Name())
+	if err != nil {
+		_ = ev.Close()
+		t.Fatalf("创建状态证据写入器失败: %v", err)
+	}
 	client, err := NewClient(cfg.BaseURL, ev)
 	if err != nil {
 		t.Fatalf("创建 HTTP 客户端失败: %v", err)
@@ -101,7 +108,13 @@ func New(t *testing.T) *Kit {
 		Budget:      budget,
 		Header:      &hdr,
 		evidence:    ev,
+		state:       state,
 	}
-	t.Cleanup(func() { _ = ev.Close() })
+	t.Cleanup(func() {
+		_ = ev.Close()
+		_ = state.Close()
+	})
+	// 后注册的 Cleanup 先执行：失败现场（基线 vs 当前值）写完再关证据文件。
+	t.Cleanup(kit.dumpBaselinesOnFailure)
 	return kit
 }

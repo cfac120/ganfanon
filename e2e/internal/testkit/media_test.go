@@ -22,15 +22,38 @@ func allowAnyPresignURL(t *testing.T) {
 }
 
 func TestValidateLocalRustFSURL(t *testing.T) {
-	for _, ok := range []string{"http://localhost:9000/bucket/key", "http://127.0.0.1:9000/b/k?X-Amz-Signature=x"} {
+	for _, ok := range []string{
+		"http://localhost:9000/bucket/key",
+		"http://127.0.0.1:9000/b/k?X-Amz-Signature=x",
+		"https://localhost:9000/b/k",
+	} {
 		if err := ValidateLocalRustFSURL(ok); err != nil {
 			t.Errorf("%q 应合法（本地 RustFS）: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"http://remote.example.com:9000/b/k", "http://localhost:9999/b/k", "http://localhost/b/k", "://bad"} {
+	for _, bad := range []string{
+		"http://remote.example.com:9000/b/k",
+		"http://localhost:9999/b/k",
+		"http://localhost/b/k",
+		"://bad",
+		// 非 http/https 绝对地址：协议相对、其它协议、无协议
+		"//localhost:9000/b/k",
+		"ftp://localhost:9000/b/k",
+		"file:///tmp/x",
+		"localhost:9000/b/k",
+	} {
 		if err := ValidateLocalRustFSURL(bad); err == nil {
-			t.Errorf("%q 应拒绝（须本地 localhost:9000）", bad)
+			t.Errorf("%q 应拒绝（须 http/https 本地 localhost:9000）", bad)
 		}
+	}
+}
+
+// TestValidateLocalRustFSURL_ErrorOmitsURL 拒绝原因不含原始 URL（query 带签名值，GC46）。
+func TestValidateLocalRustFSURL_ErrorOmitsURL(t *testing.T) {
+	raw := "ftp://localhost:9000/b/k?X-Amz-Signature=CANARY-SIGNATURE"
+	err := ValidateLocalRustFSURL(raw)
+	if err == nil || strings.Contains(err.Error(), "CANARY-") {
+		t.Errorf("拒绝错误不得回显预签名 URL: %v", err)
 	}
 }
 

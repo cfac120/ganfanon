@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -90,6 +91,40 @@ type budgetState struct {
 	Presign               map[string][]int64 `json:"presign"`
 	PresignInflight       map[string]int     `json:"presign_inflight,omitempty"`
 	PresignInflightEvents map[string][]int64 `json:"presign_inflight_events,omitempty"`
+	// E10⑬ 登录 IP 锁：每次消耗单独登记（Case + 时间），锁期截止时间供后续套件启动前核对。
+	IPLockEvents []ipLockEvent `json:"ip_lock_events,omitempty"`
+	IPLockUntil  int64         `json:"ip_lock_until,omitempty"`
+}
+
+// ipLockEvent 是 E10⑬ 用例的一次负向登录消耗登记。
+type ipLockEvent struct {
+	Case string `json:"case"`
+	At   int64  `json:"at"` // UnixNano
+}
+
+// IPLockCase 是 E10⑬（登录 IP 锁 429）用例的显式声明。该用例触发即锁死共享 IP 900s，属破坏性用例：
+// 只允许 ./disruptive 在全部套件末尾执行并单独登记消耗，其后 ≥900s 内不得运行任何需要登录的套件
+// （总述 §4.3 纪律 2 / 03 §8.4）。未显式声明或未开破坏性开关时一律 ErrBlocked，不消耗预算。
+type IPLockCase struct {
+	Name            string // 用例名，须以 "TestDisruptive_" 开头
+	AllowDisruption bool   // 取自 cfg.AllowDisruption（E2E_ALLOW_DISRUPTION=true）
+}
+
+// 服务端口径（U5）：同一 IP 自首次凭证错误起 1h 固定窗口内累计 ≥20 次即写独立锁键，锁 900s。
+// 普通预算 15 刻意低于该阈值，故只有显式声明的 E10⑬ 用例可以越过预算把失败次数打到锁线。
+const (
+	ipLockThreshold = 20
+	ipLockDuration  = 900 * time.Second
+)
+
+func (c IPLockCase) validate() error {
+	if !c.AllowDisruption {
+		return fmt.Errorf("%w: E10⑬ 属破坏性用例，须 E2E_ALLOW_DISRUPTION=true 且在 ./disruptive 执行", ErrBlocked)
+	}
+	if !strings.HasPrefix(c.Name, "TestDisruptive_") {
+		return fmt.Errorf("%w: E10⑬ 须由 ./disruptive 的用例显式声明（用例名以 TestDisruptive_ 开头），got %q", ErrBlocked, c.Name)
+	}
+	return nil
 }
 
 // Budget 登记负向登录 IP 预算与按邮箱/账号独立闸门（纪律 2）。各闸分别累计、不混计。
@@ -191,16 +226,78 @@ func (b *Budget) RemainingNegativeLogin() int {
 }
 
 // ConsumeNegativeLogin 登记一次负向登录；超预算返回 ErrBlocked（不继续发请求）。
+// IP 登录锁生效期间同样返回 ErrBlocked：此时登录一律 429，负向用例得不到 401/403 口径。
 func (b *Budget) ConsumeNegativeLogin() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
+	if err := b.checkIPNotLockedLocked(now); err != nil {
+		return err
+	}
 	b.state.NegativeLogin = pruneWindow(b.state.NegativeLogin, now, negativeLoginWindow)
 	if len(b.state.NegativeLogin) >= b.negativeLoginBudget {
 		return fmt.Errorf("%w: 负向登录 IP 预算 %d 已耗尽（滚动 1h）", ErrBlocked, b.negativeLoginBudget)
 	}
 	b.state.NegativeLogin = append(b.state.NegativeLogin, now.UnixNano())
 	return b.save()
+}
+
+// ConsumeNegativeLoginForIPLock 是 E10⑬ 的登记入口：只有显式声明为该用例（IPLockCase）时才允许越过
+// 普通预算继续消耗负向登录额度——每登记一次返回滚动 1h 窗口内的累计次数（达到 ipLockThreshold 即
+// 服务端锁线），并单独登记本次消耗（IPLockEvents）。这些次数同时计入普通负向登录预算，故其后 1h 内
+// 普通负向登录用例一律 ErrBlocked，不会被锁锁死而误判。未显式声明即拒绝、不消耗预算。
+func (b *Budget) ConsumeNegativeLoginForIPLock(decl IPLockCase) (int, error) {
+	if err := decl.validate(); err != nil {
+		return 0, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	b.state.NegativeLogin = pruneWindow(b.state.NegativeLogin, now, negativeLoginWindow)
+	b.state.NegativeLogin = append(b.state.NegativeLogin, now.UnixNano())
+	b.state.IPLockEvents = append(b.state.IPLockEvents, ipLockEvent{Case: decl.Name, At: now.UnixNano()})
+	if err := b.save(); err != nil {
+		return 0, err
+	}
+	return len(b.state.NegativeLogin), nil
+}
+
+// RecordIPLockTriggered 在观察到服务端返回 IP 锁 429 后登记锁期（observedAt + 900s）。
+// 锁期内 CheckIPNotLocked 返回 ErrBlocked：其后不得运行任何需要登录的套件。
+func (b *Budget) RecordIPLockTriggered(decl IPLockCase, observedAt time.Time) error {
+	if err := decl.validate(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.state.IPLockUntil = observedAt.Add(ipLockDuration).UnixNano()
+	return b.save()
+}
+
+// CheckIPNotLocked 供任何需要登录的套件启动前核对：E10⑬ 触发后的 900s 内返回 ErrBlocked
+// （BLOCKED 而非 FAIL：是已知的环境状态，等锁期过后再跑）。
+func (b *Budget) CheckIPNotLocked() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.checkIPNotLockedLocked(b.now())
+}
+
+func (b *Budget) checkIPNotLockedLocked(now time.Time) error {
+	until := time.Unix(0, b.state.IPLockUntil)
+	if now.Before(until) {
+		return fmt.Errorf("%w: E10⑬ 登录 IP 锁生效中（至 %s，剩余 %s），其后不得运行任何需要登录的套件",
+			ErrBlocked, until.UTC().Format(time.RFC3339), until.Sub(now).Round(time.Second))
+	}
+	return nil
+}
+
+// IPLockConsumption 返回已登记的 E10⑬ 消耗（用例名 + 时间），供用例把「单独登记消耗」写入证据。
+func (b *Budget) IPLockConsumption() []ipLockEvent {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]ipLockEvent, len(b.state.IPLockEvents))
+	copy(out, b.state.IPLockEvents)
+	return out
 }
 
 // CheckOTP 校验邮箱 OTP 闸门：60s 冷却 + 上海自然日 10 次。

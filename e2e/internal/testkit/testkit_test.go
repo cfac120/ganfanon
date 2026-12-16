@@ -23,19 +23,25 @@ func TestNew_NamespaceCombinesRunIDAndTestName(t *testing.T) {
 	}
 }
 
-func TestNew_EvidenceDirCreatedAndAbsolute(t *testing.T) {
+// TestNew_CreatesEvidenceDir New 须创建证据目录。目录显式指向 TempDir：单测不得往仓库真实的
+// tmp/e2e/ 写入（会被误当成真实轮次的证据目录）；默认位置 <仓库根>/tmp/e2e/<RunID> 由 config_test 在 Load 层验证。
+func TestNew_CreatesEvidenceDir(t *testing.T) {
 	clearE2EEnv(t)
 	t.Setenv("E2E_RUN_ID", "kdir")
+	dir := t.TempDir()
+	t.Setenv("E2E_EVIDENCE_DIR", dir)
 	kit := New(t)
 	if !filepath.IsAbs(kit.EvidenceDir) {
 		t.Errorf("EvidenceDir not absolute: %q", kit.EvidenceDir)
 	}
-	want := filepath.Join(kit.Cfg.RepoRoot, "tmp", "e2e", "kdir")
-	if kit.EvidenceDir != want {
-		t.Errorf("EvidenceDir = %q, want %q", kit.EvidenceDir, want)
+	if kit.EvidenceDir != dir {
+		t.Errorf("EvidenceDir = %q, want %q", kit.EvidenceDir, dir)
 	}
 	if fi, err := os.Stat(kit.EvidenceDir); err != nil || !fi.IsDir() {
 		t.Errorf("EvidenceDir not created: %v", err)
+	}
+	if insideDir(kit.EvidenceDir, filepath.Join(kit.Cfg.RepoRoot, "tmp")) {
+		t.Errorf("单测证据不得落在仓库真实证据树 tmp/ 下: %q", kit.EvidenceDir)
 	}
 }
 

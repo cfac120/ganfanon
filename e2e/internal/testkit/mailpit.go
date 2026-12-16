@@ -136,16 +136,21 @@ func (c *MailpitClient) WaitForMessage(ctx context.Context, runID, recipient, su
 	return msg, nil
 }
 
-var otpRe = regexp.MustCompile(`\d{6}`)
+// otpRe 匹配独立的 6 位数字串（前后不能再接数字）：不吞更长数字串的前 6 位（如 10 位手机号、时间戳）。
+var otpRe = regexp.MustCompile(`(?:^|\D)(\d{6})(?:\D|$)`)
 
 // ExtractOTP 从正文提取 6 位 OTP（含前导零）；证据不落明文码（GC46）。
 func ExtractOTP(body string) (string, bool) {
-	m := otpRe.FindString(body)
-	if m == "" {
+	m := otpRe.FindStringSubmatch(body)
+	if len(m) < 2 {
 		return "", false
 	}
-	return m, true
+	return m[1], true
 }
+
+// BLRedownloadHint 是 #16 的「到订单详情页重新获取下载链接」指引（N43 / FF8：预签名 URL 一律 1h 过期，
+// 不当持久链接，inbox 与邮件正文均须附）。与 notify-svc 的 blRedownloadHint 同一登记文案。
+const BLRedownloadHint = "To download it again, open the order detail page."
 
 // HasPDFAttachment 判定邮件是否含 PDF 附件（#16 提单附件存在性）。
 func HasPDFAttachment(m *MailMessage) bool {
@@ -155,4 +160,29 @@ func HasPDFAttachment(m *MailMessage) bool {
 		}
 	}
 	return false
+}
+
+// HasBLRedownloadHint 判定 #16 邮件正文是否附「到订单详情页重新获取下载链接」指引（N14 / N19 / N43 / FF8）；
+// 重放降级邮件（无附件）同样须保留该指引（N20）。
+func HasBLRedownloadHint(m *MailMessage) bool {
+	return m != nil && strings.Contains(m.Text, BLRedownloadHint)
+}
+
+// RedactedSummary 返回可入证据的邮件元数据：ID、主题、掩码收件人与附件元数据。
+// 不含正文（正文含明文 OTP / 回链）——邮件全文不得入证据（GC46 / 阶段 4.3）。
+func (m *MailMessage) RedactedSummary() map[string]any {
+	recipients := make([]string, 0, len(m.To))
+	for _, a := range m.To {
+		recipients = append(recipients, MaskEmailInString(a.Address))
+	}
+	attachments := make([]map[string]string, 0, len(m.Attachments))
+	for _, a := range m.Attachments {
+		attachments = append(attachments, map[string]string{"FileName": a.FileName, "ContentType": a.ContentType})
+	}
+	return map[string]any{
+		"ID":          m.ID,
+		"Subject":     m.Subject,
+		"To":          recipients,
+		"Attachments": attachments,
+	}
 }
