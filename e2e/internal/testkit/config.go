@@ -124,7 +124,7 @@ func Load() (*Config, error) {
 	for _, uk := range urlKeys {
 		raw := envOr(uk.env, uk.def)
 		if err := validateLoopbackURL(raw); err != nil {
-			return nil, fmt.Errorf("%s=%q: %w", uk.env, raw, err)
+			return nil, fmt.Errorf("%s: %w", uk.env, err)
 		}
 		*uk.dst = raw
 	}
@@ -140,7 +140,7 @@ func Load() (*Config, error) {
 	if cfg.AllowDisruption {
 		cfg.RedisAddr = envOr("E2E_REDIS_ADDR", "127.0.0.1:6379")
 		if err := validateLoopbackHostPort(cfg.RedisAddr); err != nil {
-			return nil, fmt.Errorf("E2E_REDIS_ADDR=%q: %w", cfg.RedisAddr, err)
+			return nil, fmt.Errorf("E2E_REDIS_ADDR: %w", err)
 		}
 		cfg.RedisUsername = os.Getenv("E2E_REDIS_USERNAME")
 		cfg.RedisPassword = os.Getenv("E2E_REDIS_PASSWORD")
@@ -188,10 +188,13 @@ func insideDir(child, parent string) bool {
 func validateLoopbackURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("非法 URL: %w", err)
+		return fmt.Errorf("非法 URL")
 	}
 	if u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("URL 缺 scheme 或 host")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("URL 不得携带用户信息、query 或 fragment")
 	}
 	host := u.Hostname()
 	if !isLoopbackHost(host) {
@@ -211,7 +214,7 @@ func isLoopbackHost(host string) bool {
 func validateLoopbackHostPort(addr string) error {
 	host, portText, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("地址须为 host:port: %w", err)
+		return fmt.Errorf("地址须为 host:port")
 	}
 	if !isLoopbackHost(host) {
 		return fmt.Errorf("非 loopback 主机 %q", host)

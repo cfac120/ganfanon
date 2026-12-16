@@ -18,14 +18,16 @@ var businessServices = []string{"gateway", "user-svc", "product-svc", "order-svc
 // EvidenceHeader 是每轮证据头部（RunID/测试名/commit/工作区状态/8 镜像 ID/契约生成物 hash）。
 // 镜像落后工作区时 BuildNote 标注——结论只对被测构建成立。
 type EvidenceHeader struct {
-	RunID              string            `json:"run_id"`
-	TestName           string            `json:"test_name"`
-	Commit             string            `json:"commit"`
-	WorkspaceDirty     bool              `json:"workspace_dirty"`
-	BusinessImages     map[string]string `json:"business_images"`
-	OpenAPISha256      string            `json:"openapi_sha256"`
-	ProtoGenTreeSha256 string            `json:"proto_gen_tree_sha256"`
-	BuildNote          string            `json:"build_note,omitempty"`
+	RunID                 string            `json:"run_id"`
+	TestName              string            `json:"test_name"`
+	Commit                string            `json:"commit"`
+	WorkspaceDirty        bool              `json:"workspace_dirty"`
+	BusinessImages        map[string]string `json:"business_images"`
+	ImageRevisionKnown    bool              `json:"image_revision_known"`
+	ImageMatchesWorkspace bool              `json:"image_matches_workspace"`
+	OpenAPISha256         string            `json:"openapi_sha256"`
+	ProtoGenTreeSha256    string            `json:"proto_gen_tree_sha256"`
+	BuildNote             string            `json:"build_note,omitempty"`
 }
 
 // CollectEvidenceHeader 采集证据头部：git commit/工作区状态、8 业务容器镜像 ID（docker inspect 只读）、
@@ -40,13 +42,33 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 		return nil, fmt.Errorf("git status: %w", err)
 	}
 	dirty := strings.TrimSpace(string(status)) != ""
+	commitID := strings.TrimSpace(string(commit))
 	images := map[string]string{}
+	revisionKnown := true
+	revisionMatches := true
 	for _, svc := range businessServices {
-		out, err := exec.Command("docker", "inspect", "-f", "{{.Image}}", "ceramic-"+svc).Output()
+		container := "ceramic-" + svc
+		out, err := exec.Command("docker", "inspect", "-f", "{{.Image}}", container).Output()
 		if err != nil {
-			return nil, fmt.Errorf("docker inspect ceramic-%s（证据不完整）: %w", svc, err)
+			return nil, fmt.Errorf("docker inspect %s（证据不完整）: %w", container, err)
 		}
-		images["ceramic-"+svc] = strings.TrimSpace(string(out))
+		imageID := strings.TrimSpace(string(out))
+		if imageID == "" {
+			return nil, fmt.Errorf("docker inspect %s 返回空镜像 ID（证据不完整）", container)
+		}
+		images[container] = imageID
+		revision, err := exec.Command("docker", "inspect", "-f", `{{if .Config.Labels}}{{index .Config.Labels "org.opencontainers.image.revision"}}{{end}}`, imageID).Output()
+		if err != nil {
+			return nil, fmt.Errorf("读取 %s 镜像 revision（证据不完整）: %w", container, err)
+		}
+		rev := strings.TrimSpace(string(revision))
+		if rev == "" || rev == "<no value>" {
+			revisionKnown = false
+			continue
+		}
+		if rev != commitID {
+			revisionMatches = false
+		}
 	}
 	openapiSha, err := hashFile(filepath.Join(repoRoot, "docs", "api", "openapi.json"))
 	if err != nil {
@@ -57,22 +79,30 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 		return nil, fmt.Errorf("proto/gen hash: %w", err)
 	}
 	return &EvidenceHeader{
-		RunID:              runID,
-		TestName:           testName,
-		Commit:             strings.TrimSpace(string(commit)),
-		WorkspaceDirty:     dirty,
-		BusinessImages:     images,
-		OpenAPISha256:      openapiSha,
-		ProtoGenTreeSha256: protoSha,
-		BuildNote:          evidenceBuildNote(dirty),
+		RunID:                 runID,
+		TestName:              testName,
+		Commit:                commitID,
+		WorkspaceDirty:        dirty,
+		BusinessImages:        images,
+		ImageRevisionKnown:    revisionKnown,
+		ImageMatchesWorkspace: !dirty && revisionKnown && revisionMatches,
+		OpenAPISha256:         openapiSha,
+		ProtoGenTreeSha256:    protoSha,
+		BuildNote:             evidenceBuildNote(dirty, revisionKnown, revisionMatches),
 	}, nil
 }
 
-func evidenceBuildNote(dirty bool) string {
+func evidenceBuildNote(dirty, revisionKnown, revisionMatches bool) string {
 	if dirty {
-		return "工作区存在未提交改动；须确认 8 个容器镜像已包含当前改动，结论仅对记录的镜像 ID 成立"
+		return "工作区存在未提交改动；镜像不能代表完整工作区，结论仅对记录的镜像 ID 成立"
 	}
-	return "结论仅对记录的 8 个容器镜像 ID 与契约生成物 hash 成立"
+	if !revisionKnown {
+		return "至少一个镜像缺 revision 标签，无法确认与工作区一致；结论仅对记录的镜像 ID 成立"
+	}
+	if !revisionMatches {
+		return "镜像 revision 与当前 commit 不一致，镜像偏离工作区；结论仅对记录的镜像 ID 成立"
+	}
+	return "8 个镜像 revision 均与当前 commit 一致；结论同时绑定镜像 ID 与契约生成物 hash"
 }
 
 func hashFile(path string) (string, error) {

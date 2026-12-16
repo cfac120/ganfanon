@@ -72,8 +72,16 @@ func TestSmoke_OrderDetailNoStore(t *testing.T) {
 	if tokens.AccessToken == "" {
 		t.Fatal("登录响应缺 access_token")
 	}
+	userID, err := testkit.AccessTokenSubject(tokens.AccessToken)
+	if err != nil {
+		t.Fatalf("登录 token 缺本地限速所需 sub: %v", err)
+	}
+	actorHTTP, err := kit.HTTP.ForAccount(userID)
+	if err != nil {
+		t.Fatalf("创建账号级 HTTP client: %v", err)
+	}
 	t.Cleanup(func() {
-		logoutResp, logoutErr := kit.HTTP.Do(context.Background(), testkit.RequestSpec{
+		logoutResp, logoutErr := actorHTTP.Do(context.Background(), testkit.RequestSpec{
 			Method: http.MethodPost, Path: "/api/v1/auth/logout",
 			Header: http.Header{"Authorization": []string{"Bearer " + tokens.AccessToken}},
 		})
@@ -88,7 +96,7 @@ func TestSmoke_OrderDetailNoStore(t *testing.T) {
 		testkit.ExpectNoBody(t, logoutResp)
 	})
 
-	resp, err = kit.HTTP.Do(context.Background(), testkit.RequestSpec{
+	resp, err = actorHTTP.Do(context.Background(), testkit.RequestSpec{
 		Method: http.MethodGet, Path: "/api/v1/orders/00000000-0000-0000-0000-000000000000",
 		Header: http.Header{"Authorization": []string{"Bearer " + tokens.AccessToken}},
 	})
@@ -109,7 +117,9 @@ func TestSmoke_ProtectedEndpointNoTokenIs401(t *testing.T) {
 		t.Fatalf("GET /api/v1/users/me 失败（Gateway 是否已启动？base=%s）: %v", kit.Cfg.BaseURL, err)
 	}
 	// ExpectError 验 HTTP + code + 非空 trace_id + 非空 message + details 排他边界。
-	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
+	testkit.ExpectError(t, resp, testkit.ErrorWant{
+		HTTP: http.StatusUnauthorized, Code: 40100, Message: "authorization token required",
+	})
 
 	// 阶段3：冒烟经两层限速跑通，非预期 gateway 429 计数=0（纪律2）。
 	if got := kit.HTTP.Unexpected429Count(); got != 0 {

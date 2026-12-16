@@ -101,8 +101,11 @@ func (c *MailpitClient) GetMessage(ctx context.Context, id string) (*MailMessage
 }
 
 // WaitForMessage 按 RunID + 收件人 + 主题有界轮询（避免读历史邮件），首次立即检查；
-// 命中摘要后取详情返回（含正文与附件元数据）。runID 为空时不按 RunID 过滤。
+// 命中摘要后取详情返回（含正文与附件元数据）。RunID 必须合法且非空。
 func (c *MailpitClient) WaitForMessage(ctx context.Context, runID, recipient, subject string, budget time.Duration) (*MailMessage, error) {
+	if !runIDRe.MatchString(runID) {
+		return nil, fmt.Errorf("邮件检索 RunID 须为 1–12 字符 [A-Za-z0-9_-]")
+	}
 	var foundID string
 	err := Eventually(ctx, budget, 500*time.Millisecond, func() (bool, string, error) {
 		msgs, err := c.ListMessages(ctx)

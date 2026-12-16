@@ -242,4 +242,7 @@ func TestContractDigest_RejectsInvalidHex(t *testing.T) {
 	if _, err := ContractDigest("abcd"); err == nil {
 		t.Error("ContractDigest 非 64 字符应报错")
 	}
+	if _, err := ContractDigest(strings.ToUpper(katDocHash)); err == nil {
+		t.Error("ContractDigest 大写 hex 应报错")
+	}
 }

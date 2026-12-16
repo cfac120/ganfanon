@@ -102,8 +102,8 @@ func TestDecodePayload_AllEightTypes(t *testing.T) {
 	if chat.ConversationID != "c1" || chat.Seq != 3 || chat.SenderID != "u1" || chat.ClientMsgID != "m1" {
 		t.Errorf("chat_message 字段不符: %+v", chat)
 	}
-	if chat.SentAt.IsZero() || chat.SentAt.UTC().Format(time.RFC3339Nano) != "2026-12-14T08:30:00.123Z" {
-		t.Errorf("chat_message 的 sent_at 须可解（N26）: %v", chat.SentAt)
+	if chat.SentAt != "2026-12-14T08:30:00.123Z" {
+		t.Errorf("chat_message 的 sent_at 须保留 ISO 8601 UTC（N26）: %q", chat.SentAt)
 	}
 
 	var n NotificationFrame
@@ -143,6 +143,27 @@ func TestDecodeNotification_RefIDNullable(t *testing.T) {
 	}
 	if n.RefID != nil {
 		t.Errorf("ref_id 为 null 时应解出 nil, got %v", *n.RefID)
+	}
+}
+
+func TestDecodeAs_RejectsNonUTCTime(t *testing.T) {
+	for _, tc := range []struct {
+		frameType   string
+		dst         any
+		sample      string
+		old         string
+		replacement string
+	}{
+		{FrameChatMessage, &ChatMessageFrame{}, envelopeSamples[FrameChatMessage], "2026-12-14T08:30:00.123Z", "2026-12-14T16:30:00.123+08:00"},
+		{FrameCatchupMessages, &CatchupMessagesFrame{}, envelopeSamples[FrameCatchupMessages], "2026-12-14T08:30:00Z", "2026-12-14T16:30:00+08:00"},
+	} {
+		f, err := ParseFrame([]byte(strings.Replace(tc.sample, tc.old, tc.replacement, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.DecodeAs(tc.frameType, tc.dst); err == nil {
+			t.Errorf("%s 的非 UTC sent_at 应被拒绝", tc.frameType)
+		}
 	}
 }
 
@@ -379,6 +400,17 @@ func TestWSClient_ConcurrentWritesSerialized(t *testing.T) {
 
 // TestDialWS_HandshakeFailureReturns 非 WS 端点握手失败须返回错误（握手响应体由 DialWS 关闭），不挂起。
 // Dialer 设 HandshakeTimeout：ctx 无 deadline 时握手也有界。
+func TestDialWS_ErrorRedactsURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	raw := wsURL(srv) + "?token=CANARY-WS-SECRET"
+	if _, err := DialWS(t, context.Background(), raw, true); err == nil || strings.Contains(err.Error(), "CANARY-WS-SECRET") {
+		t.Errorf("WS 拨号错误不得泄漏 token: %v", err)
+	}
+}
+
 func TestDialWS_HandshakeFailureReturns(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

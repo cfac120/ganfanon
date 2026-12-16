@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ func newTestClient(t *testing.T, srv *httptest.Server) (*Client, string) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
+	c.testName = t.Name()
 	return c, dir
 }
 
@@ -103,7 +105,7 @@ func TestClient_EvidenceRecordsRequiredFields(t *testing.T) {
 	ev := readEvidence(t, dir)
 	var entry map[string]any
 	if err := json.Unmarshal([]byte(strings.TrimSpace(ev)), &entry); err != nil {
-		t.Fatalf("evidence not JSON line: %v (%q)", err, ev)
+		t.Fatalf("evidence not JSON line: %v", err)
 	}
 	for _, k := range []string{"method", "path", "status", "duration_ms", "trace_id"} {
 		if _, ok := entry[k]; !ok {
@@ -133,9 +135,9 @@ func TestClient_EvidenceIsRedacted(t *testing.T) {
 	}
 	ev := readEvidence(t, dir)
 	// 值一律不得落盘（键名自阶段 4 起合法出现，判据以 canary 值检索为准，总述 §7）。
-	for _, forbidden := range []string{"super-secret-token", "session=secret", "CANARY-ACCESS", "alice@example.com"} {
+	for i, forbidden := range []string{"super-secret-token", "session=secret", "CANARY-ACCESS", "alice@example.com"} {
 		if strings.Contains(ev, forbidden) {
-			t.Errorf("evidence leaks forbidden value %q: %s", forbidden, ev)
+			t.Errorf("evidence 残留第 %d 个禁入值", i)
 		}
 	}
 	var entry struct {
@@ -143,16 +145,16 @@ func TestClient_EvidenceIsRedacted(t *testing.T) {
 		Body    string            `json:"body"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(ev)), &entry); err != nil {
-		t.Fatalf("evidence not JSON line: %v (%q)", err, ev)
+		t.Fatalf("evidence not JSON line: %v", err)
 	}
 	if entry.Headers["Set-Cookie"] != "[REDACTED]" {
-		t.Errorf("Set-Cookie 头未脱敏: %q", entry.Headers["Set-Cookie"])
+		t.Error("Set-Cookie 头未脱敏")
 	}
 	if entry.Headers["Cache-Control"] != "no-store" {
 		t.Errorf("Cache-Control 应保留供断言: %q", entry.Headers["Cache-Control"])
 	}
 	if !strings.Contains(entry.Body, "[REDACTED]") {
-		t.Errorf("响应体副本未脱敏: %q", entry.Body)
+		t.Error("响应体副本未脱敏")
 	}
 }
 
@@ -169,6 +171,7 @@ func TestClient_Expected429OnlyForGatewayRateLimit(t *testing.T) {
 	}))
 	defer srv.Close()
 	c, _ := newTestClient(t, srv)
+	c.testName = "TestContract_RateLimitContract"
 
 	for _, path := range []string{"/gateway", "/business"} {
 		if _, err := c.Do(context.Background(), RequestSpec{
@@ -208,6 +211,7 @@ func TestClient_BypassRateLimitRequiresDeclaration(t *testing.T) {
 		{Name: ""},
 		{Name: "TestSmoke_Bypass"},
 		{Name: "testcontract_lower"},
+		{Name: "TestContract_RateLimitContract"}, // 已登记名仍不得冒充当前 TestClient 用例
 	} {
 		if _, err := c.Do(context.Background(), RequestSpec{
 			Method: http.MethodGet, Path: "/gateway", BypassRateLimit: decl,
@@ -223,6 +227,7 @@ func TestClient_BypassRateLimitRequiresDeclaration(t *testing.T) {
 			c.Unexpected429Count(), c.Expected429Count())
 	}
 
+	c.testName = "TestContract_RateLimitContract"
 	if _, err := c.Do(context.Background(), RequestSpec{
 		Method: http.MethodGet, Path: "/gateway",
 		BypassRateLimit: &RateLimitBypassCase{Name: "TestContract_RateLimitContract"},
@@ -232,6 +237,49 @@ func TestClient_BypassRateLimitRequiresDeclaration(t *testing.T) {
 	if c.Unexpected429Count() != 0 || c.Expected429Count() != 1 {
 		t.Errorf("声明成立的 Gateway 429 应只计入预期: unexpected=%d expected=%d",
 			c.Unexpected429Count(), c.Expected429Count())
+	}
+}
+
+func TestClient_ForAccountSharesEvidenceAnd429Counters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":42901,"message":"business quota","trace_id":"t"}`))
+	}))
+	defer srv.Close()
+	c, dir := newTestClient(t, srv)
+	c.WithRateLimiter(DefaultRateLimiter(), "anonymous")
+	actor, err := c.ForAccount("user-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := actor.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Unexpected429Count(); got != 1 {
+		t.Errorf("原 client 应共享账号请求的 429 计数, got %d", got)
+	}
+	other, err := c.ForAccount("user-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Unexpected429Count(); got != 2 {
+		t.Errorf("两个账号应共享用例总计数, got %d", got)
+	}
+	lines := strings.Split(strings.TrimSpace(readEvidence(t, dir)), "\n")
+	if len(lines) != 2 {
+		t.Errorf("两个账号应共享证据文件, 行数=%d", len(lines))
+	}
+	c.rl.mu.Lock()
+	accounts := len(c.rl.accounts)
+	c.rl.mu.Unlock()
+	if accounts != 2 {
+		t.Errorf("账号桶数量 = %d, want 2", accounts)
+	}
+	if _, err := c.ForAccount(""); err == nil {
+		t.Error("空账号键应拒绝")
 	}
 }
 
@@ -252,6 +300,17 @@ func TestClient_GlobalRateLimitOnlySkipsAccountBucket(t *testing.T) {
 	rl.mu.Unlock()
 	if accounts != 0 {
 		t.Errorf("免角色限流端点不应消耗账号桶，accounts=%d", accounts)
+	}
+}
+
+func TestClient_PathErrorsOmitSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	c, _ := newTestClient(t, srv)
+	for _, path := range []string{"http://evil.example.com/x?token=CANARY-PATH", "/%zz?token=CANARY-PATH"} {
+		if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: path}); err == nil || strings.Contains(err.Error(), "CANARY-") {
+			t.Errorf("路径错误不得泄漏 query secret: %v", err)
+		}
 	}
 }
 
@@ -279,10 +338,10 @@ func TestClient_EvidenceStripsQueryToken(t *testing.T) {
 	}
 	ev := readEvidence(t, dir)
 	if strings.Contains(ev, "leaked-token-value") {
-		t.Errorf("evidence leaks query token: %q", ev)
+		t.Error("evidence leaks query token")
 	}
 	if !strings.Contains(ev, "/ws/chat") {
-		t.Errorf("evidence should keep path /ws/chat: %q", ev)
+		t.Error("evidence should keep path /ws/chat")
 	}
 }
 
@@ -300,10 +359,23 @@ func TestClient_TransportErrorRedactsQuery(t *testing.T) {
 		t.Fatal("expected transport error against closed server")
 	}
 	if strings.Contains(err.Error(), "supersecret-token") {
-		t.Errorf("transport error leaks query token: %v", err)
+		t.Error("transport error leaks query token")
 	}
 	if !strings.Contains(err.Error(), "/ws/chat") {
 		t.Errorf("transport error should name path /ws/chat: %v", err)
+	}
+}
+
+func TestAccessTokenSubject(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-1"}`))
+	got, err := AccessTokenSubject("header." + payload + ".signature")
+	if err != nil || got != "user-1" {
+		t.Fatalf("AccessTokenSubject = %q, err=%v", got, err)
+	}
+	for _, token := range []string{"", "header.not-base64.signature", "header." + base64.RawURLEncoding.EncodeToString([]byte(`{}`)) + ".signature"} {
+		if _, err := AccessTokenSubject(token); err == nil {
+			t.Error("缺 sub 或非法 token 应报错")
+		}
 	}
 }
 

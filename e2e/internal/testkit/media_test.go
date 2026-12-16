@@ -53,7 +53,7 @@ func TestValidateLocalRustFSURL_ErrorOmitsURL(t *testing.T) {
 	raw := "ftp://localhost:9000/b/k?X-Amz-Signature=CANARY-SIGNATURE"
 	err := ValidateLocalRustFSURL(raw)
 	if err == nil || strings.Contains(err.Error(), "CANARY-") {
-		t.Errorf("拒绝错误不得回显预签名 URL: %v", err)
+		t.Error("拒绝错误不得回显预签名 URL")
 	}
 }
 
@@ -110,10 +110,10 @@ func TestPresignedErrorsDoNotLeakURLQuery(t *testing.T) {
 	cancel()
 	raw := "http://127.0.0.1:9000/b/k?X-Amz-Credential=CANARY-CREDENTIAL&X-Amz-Signature=CANARY-SIGNATURE"
 	if _, err := PutPresigned(ctx, raw, "image/jpeg", []byte("x")); err == nil || strings.Contains(err.Error(), "CANARY-") {
-		t.Errorf("PUT 错误不得泄漏预签名 query: %v", err)
+		t.Error("PUT 错误不得泄漏预签名 query")
 	}
 	if _, _, err := GetPresigned(ctx, raw); err == nil || strings.Contains(err.Error(), "CANARY-") {
-		t.Errorf("GET 错误不得泄漏预签名 query: %v", err)
+		t.Error("GET 错误不得泄漏预签名 query")
 	}
 }
 

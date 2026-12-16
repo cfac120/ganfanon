@@ -4,14 +4,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestEvidenceHeader_WriteRead(t *testing.T) {
 	h := &EvidenceHeader{
 		RunID: "run1", TestName: "TestX", Commit: "abc123", WorkspaceDirty: false,
-		BusinessImages: map[string]string{"ceramic-gateway": "sha256:img"},
-		OpenAPISha256:  "oa", ProtoGenTreeSha256: "pg", BuildNote: "note",
+		BusinessImages:     map[string]string{"ceramic-gateway": "sha256:img"},
+		ImageRevisionKnown: true, ImageMatchesWorkspace: true,
+		OpenAPISha256: "oa", ProtoGenTreeSha256: "pg", BuildNote: "note",
 	}
 	dir := t.TempDir()
 	if err := WriteHeader(dir, h); err != nil {
@@ -25,7 +27,7 @@ func TestEvidenceHeader_WriteRead(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.RunID != "run1" || got.TestName != "TestX" || got.Commit != "abc123" || got.OpenAPISha256 != "oa" || got.ProtoGenTreeSha256 != "pg" {
+	if got.RunID != "run1" || got.TestName != "TestX" || got.Commit != "abc123" || got.OpenAPISha256 != "oa" || got.ProtoGenTreeSha256 != "pg" || !got.ImageRevisionKnown || !got.ImageMatchesWorkspace {
 		t.Errorf("header 字段不符: %+v", got)
 	}
 }
@@ -54,8 +56,23 @@ func TestWriteHeader_PerTestFilesDoNotOverwrite(t *testing.T) {
 }
 
 func TestEvidenceBuildNoteMarksDirtyWorkspace(t *testing.T) {
-	if note := evidenceBuildNote(true); note == "" {
-		t.Error("工作区有未提交改动时必须标注镜像一致性风险")
+	for _, tc := range []struct {
+		name            string
+		dirty           bool
+		revisionKnown   bool
+		revisionMatches bool
+		want            string
+	}{
+		{"dirty", true, true, true, "未提交改动"},
+		{"unknown", false, false, false, "无法确认"},
+		{"mismatch", false, true, false, "不一致"},
+		{"match", false, true, true, "均与当前 commit 一致"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if note := evidenceBuildNote(tc.dirty, tc.revisionKnown, tc.revisionMatches); !strings.Contains(note, tc.want) {
+				t.Errorf("BuildNote = %q, 缺少 %q", note, tc.want)
+			}
+		})
 	}
 }
 
@@ -86,5 +103,8 @@ func TestCollectEvidenceHeader_RealEnv(t *testing.T) {
 	}
 	if h.OpenAPISha256 == "" || h.ProtoGenTreeSha256 == "" {
 		t.Error("契约生成物 hash 空")
+	}
+	if os.Getenv("GITHUB_ACTIONS") == "true" && (!h.ImageRevisionKnown || !h.ImageMatchesWorkspace) {
+		t.Error("CI 镜像必须携带与当前 merge commit 一致的 revision 标签")
 	}
 }

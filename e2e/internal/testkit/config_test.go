@@ -104,6 +104,14 @@ func TestLoad_InvalidBaseURLFails(t *testing.T) {
 	}
 }
 
+func TestLoad_URLErrorsOmitCredentials(t *testing.T) {
+	clearE2EEnv(t)
+	t.Setenv("E2E_BASE_URL", "http://user:CANARY-PASSWORD@127.0.0.1:8080")
+	if _, err := Load(); err == nil || strings.Contains(err.Error(), "CANARY-PASSWORD") {
+		t.Errorf("URL 配置错误不得泄漏口令: %v", err)
+	}
+}
+
 func TestLoad_NonLoopbackBaseURLFails(t *testing.T) {
 	clearE2EEnv(t)
 	t.Setenv("E2E_BASE_URL", "http://example.com:8080")
@@ -144,7 +152,7 @@ func TestLoad_RedisCredsNotParsedWithoutDisruption(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if cfg.RedisPassword != "" {
-		t.Errorf("RedisPassword = %q, want empty when disruption disabled", cfg.RedisPassword)
+		t.Error("RedisPassword 在非 disruptive 模式应为空")
 	}
 }
 
@@ -157,7 +165,7 @@ func TestLoad_RedisCredsParsedWithDisruption(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if cfg.RedisPassword != "loaded-when-disruption" {
-		t.Errorf("RedisPassword = %q, want loaded when disruption enabled", cfg.RedisPassword)
+		t.Error("RedisPassword 在 disruptive 模式未正确加载")
 	}
 }
 

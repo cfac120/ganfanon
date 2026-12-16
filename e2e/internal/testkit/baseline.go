@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -55,10 +56,13 @@ func (k *Kit) dumpBaselinesOnFailure() {
 	if !k.T.Failed() {
 		return
 	}
-	k.dumpBaselines()
+	if err := k.dumpBaselines(); err != nil {
+		k.T.Errorf("写 baseline/current 失败现场: %v", err)
+	}
 }
 
-func (k *Kit) dumpBaselines() {
+func (k *Kit) dumpBaselines() error {
+	var errs []error
 	for _, e := range k.baselines {
 		rec := StateEvidence{Kind: StateCurrent, Name: e.name, BusinessID: e.businessID, At: time.Now().UTC()}
 		v, err := e.current()
@@ -66,8 +70,11 @@ func (k *Kit) dumpBaselines() {
 			rec.Error = err.Error()
 		}
 		rec.Value = v
-		_ = k.state.Append(rec)
+		if err := k.state.Append(rec); err != nil {
+			errs = append(errs, fmt.Errorf("状态 %q: %w", e.name, err))
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // Eventually 在 kit 上做有界异步等待：失败时把最后快照（响应 / 业务 ID / trace ID）与错误
@@ -100,9 +107,12 @@ func (k *Kit) eventually(ctx context.Context, what, businessID string, budget ti
 	if err == nil {
 		return nil
 	}
-	_ = k.state.Append(StateEvidence{
+	result := fmt.Errorf("%s（business_id=%s）: %w", what, businessID, err)
+	if writeErr := k.state.Append(StateEvidence{
 		Kind: StateLastPoll, Name: what, BusinessID: businessID,
 		At: time.Now().UTC(), Value: lastSnapshot, Error: err.Error(),
-	})
-	return fmt.Errorf("%s（business_id=%s）: %w", what, businessID, err)
+	}); writeErr != nil {
+		return errors.Join(result, fmt.Errorf("写 last_poll 失败现场: %w", writeErr))
+	}
+	return result
 }
