@@ -945,7 +945,7 @@ jobs:
           set -e
           for s in user-svc product-svc order-svc sourcing-svc payment-svc ca-svc notify-svc gateway; do
             echo "=== building ganfanon-$s ==="
-            docker build -f services/$s/Dockerfile -t ganfanon-$s:latest .
+            docker build --label org.opencontainers.image.revision="$GITHUB_SHA" -f services/$s/Dockerfile -t ganfanon-$s:latest .
           done
 
       - name: Start full stack and wait for health
@@ -1126,8 +1126,10 @@ jobs:
                               err = (proc.stderr or '').strip()[-500:]
                               log = (f'（日志拉取返回空：rc={proc.returncode} '
                                      f'stderr={err or "无"}）')
+                      except subprocess.TimeoutExpired:
+                          log = '（拉取日志超时：200s）'
                       except Exception as exc:  # noqa: BLE001
-                          log = f'（拉取日志失败：{exc}）'
+                          log = f'（拉取日志失败：{type(exc).__name__}）'
                   if log:
                       all_lines = log.splitlines()
                       # 关键错误行：含 FAIL / panic / Error 的行（最多 80 行），避免尾部被截断时丢失根因
