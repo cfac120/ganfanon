@@ -57,9 +57,9 @@ func TestEvidenceDirCanarySearch(t *testing.T) {
 		if len(data) == 0 {
 			t.Fatalf("证据 %s 为空（canary 检索无意义）", name)
 		}
-		for _, canary := range canaries {
+		for i, canary := range canaries {
 			if ContainsCanary(data, canary) {
-				t.Errorf("%s 残留 canary %q", name, canary)
+				t.Errorf("%s 残留第 %d 个 canary", name, i)
 			}
 		}
 	}

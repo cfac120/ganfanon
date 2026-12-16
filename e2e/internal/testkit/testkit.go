@@ -86,13 +86,24 @@ func New(t *testing.T) *Kit {
 	}
 	client, err := NewClient(cfg.BaseURL, ev)
 	if err != nil {
+		_ = ev.Close()
+		_ = state.Close()
 		t.Fatalf("创建 HTTP 客户端失败: %v", err)
 	}
+	client.testName = t.Name()
 	client.WithRateLimiter(sharedRateLimiterFor(cfg), "anonymous")
 
 	budget, err := NewBudget(budgetStatePath(cfg.RepoRoot), time.Now, cfg.NegativeLoginBudget)
 	if err != nil {
+		_ = ev.Close()
+		_ = state.Close()
 		t.Fatalf("加载预算状态失败: %v", err)
+	}
+	budget.testName = t.Name()
+	if err := budget.CheckIPNotLocked(); err != nil {
+		_ = ev.Close()
+		_ = state.Close()
+		t.Fatalf("E2E 启动保护: %v", err)
 	}
 	t.Logf("预算余量：负向登录 IP %d/%d（滚动 1h 窗口，跨轮累计）",
 		budget.RemainingNegativeLogin(), cfg.NegativeLoginBudget)

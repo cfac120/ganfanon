@@ -34,7 +34,7 @@ func TestFixtures_EmailFormat(t *testing.T) {
 	for _, role := range []string{"customer", "sales", "inspector", "admin", "senior_admin", "supplier"} {
 		e := f.Email(role)
 		if !re.MatchString(e) {
-			t.Errorf("Email(%q) = %q, want <role>-run1-<seq>@e2e.invalid", role, e)
+			t.Errorf("Email(%q) 不符合 <role>-run1-<seq>@e2e.invalid", role)
 		}
 	}
 }
@@ -47,7 +47,7 @@ func TestFixtures_Password(t *testing.T) {
 			t.Errorf("Password len = %d, want 16", len(p))
 		}
 		if !strings.ContainsAny(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") || !strings.ContainsAny(p, "0123456789") {
-			t.Errorf("Password %q must contain letters and digits", p)
+			t.Error("生成的口令必须同时包含字母和数字")
 		}
 	}
 }
@@ -183,7 +183,7 @@ func TestFixtures_TwoRoundsNoUniqueKeyCollision(t *testing.T) {
 			for _, role := range roles {
 				e := f.Email(role)
 				if emails[e] {
-					t.Errorf("email collision across rounds: %s", e)
+					t.Error("email collision across rounds")
 				}
 				emails[e] = true
 			}

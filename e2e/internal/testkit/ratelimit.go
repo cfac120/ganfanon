@@ -37,6 +37,7 @@ const (
 	PresignBLGETValidity     = 24 * time.Hour   // ① 唯一例外：#16 内部提单附件 GET
 	PresignInflightTTL       = 30 * time.Minute // ② Redis 在飞键 upload:presign_pend:{user_id} TTL（GC29a）
 	MediaOrphanCleanupWindow = 24 * time.Hour   // ③ 未回流 DB 登记行清理窗口（GC29 / GC39 ③）
+	MediaClaimRetryWindow    = 5 * time.Minute  // ③ CAS 认领后崩溃的可重认窗口，与 PUT 5min 相互独立
 	defaultGlobalRPS         = 8                // < IP 桶 10
 	defaultGlobalBurst       = 15               // >= 阶段9全局齐射 15，<= IP 桶 burst 20
 	defaultAccountRPS        = 4                // < 最低角色桶 customer 5
@@ -95,7 +96,9 @@ func (rl *RateLimiter) WaitGlobalOnly(ctx context.Context) error {
 type budgetState struct {
 	NegativeLogin         []int64            `json:"negative_login"`
 	OTP                   map[string][]int64 `json:"otp"`
+	OTPRegistrations      map[string]int     `json:"otp_registrations,omitempty"`
 	LoginFail             map[string][]int64 `json:"login_fail"`
+	ChangePassword        map[string][]int64 `json:"change_password"`
 	Presign               map[string][]int64 `json:"presign"`
 	PresignInflight       map[string]int     `json:"presign_inflight,omitempty"`
 	PresignInflightEvents map[string][]int64 `json:"presign_inflight_events,omitempty"`
@@ -114,7 +117,7 @@ type ipLockEvent struct {
 // 只允许 ./disruptive 在全部套件末尾执行并单独登记消耗，其后 ≥900s 内不得运行任何需要登录的套件
 // （总述 §4.3 纪律 2 / 03 §8.4）。未显式声明或未开破坏性开关时一律 ErrBlocked，不消耗预算。
 type IPLockCase struct {
-	Name            string // 用例名，须以 "TestDisruptive_" 开头
+	Name            string // 必须为当前真实用例 TestDisruptive_E10_13_IPLock
 	AllowDisruption bool   // 取自 cfg.AllowDisruption（E2E_ALLOW_DISRUPTION=true）
 }
 
@@ -125,12 +128,12 @@ const (
 	ipLockDuration  = 900 * time.Second
 )
 
-func (c IPLockCase) validate() error {
+func (c IPLockCase) validate(actualTestName string) error {
 	if !c.AllowDisruption {
 		return fmt.Errorf("%w: E10⑬ 属破坏性用例，须 E2E_ALLOW_DISRUPTION=true 且在 ./disruptive 执行", ErrBlocked)
 	}
-	if !strings.HasPrefix(c.Name, "TestDisruptive_") {
-		return fmt.Errorf("%w: E10⑬ 须由 ./disruptive 的用例显式声明（用例名以 TestDisruptive_ 开头），got %q", ErrBlocked, c.Name)
+	if c.Name != "TestDisruptive_E10_13_IPLock" || c.Name != actualTestName {
+		return fmt.Errorf("%w: E10⑬ 声明须绑定当前真实用例 TestDisruptive_E10_13_IPLock", ErrBlocked)
 	}
 	return nil
 }
@@ -141,18 +144,21 @@ type Budget struct {
 	statePath           string
 	now                 func() time.Time
 	negativeLoginBudget int
+	testName            string
 	state               budgetState
 }
 
 // NewBudget 加载持久化状态（不存在则空），now 注入时钟便于测试日界/窗口；
 // negativeLoginBudget 来自 E2E_NEGATIVE_LOGIN_BUDGET（总述 §5.4），不再硬编码。
 func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) (*Budget, error) {
-	if negativeLoginBudget <= 0 {
-		return nil, fmt.Errorf("负向登录预算须为正整数，got %d", negativeLoginBudget)
+	if negativeLoginBudget <= 0 || negativeLoginBudget > defaultNegativeLoginBudget {
+		return nil, fmt.Errorf("负向登录预算须在 1–%d，got %d", defaultNegativeLoginBudget, negativeLoginBudget)
 	}
 	b := &Budget{statePath: statePath, now: now, negativeLoginBudget: negativeLoginBudget}
 	b.state.OTP = map[string][]int64{}
+	b.state.OTPRegistrations = map[string]int{}
 	b.state.LoginFail = map[string][]int64{}
+	b.state.ChangePassword = map[string][]int64{}
 	b.state.Presign = map[string][]int64{}
 	b.state.PresignInflight = map[string]int{}
 	b.state.PresignInflightEvents = map[string][]int64{}
@@ -167,8 +173,14 @@ func NewBudget(statePath string, now func() time.Time, negativeLoginBudget int) 
 	if b.state.OTP == nil {
 		b.state.OTP = map[string][]int64{}
 	}
+	if b.state.OTPRegistrations == nil {
+		b.state.OTPRegistrations = map[string]int{}
+	}
 	if b.state.LoginFail == nil {
 		b.state.LoginFail = map[string][]int64{}
+	}
+	if b.state.ChangePassword == nil {
+		b.state.ChangePassword = map[string][]int64{}
 	}
 	if b.state.Presign == nil {
 		b.state.Presign = map[string][]int64{}
@@ -206,7 +218,7 @@ func emailGateKey(email string) string {
 // 返回是否发生迁移（迁移时由调用方落盘）。
 func migratePlaintextEmailKeys(s *budgetState) bool {
 	migrated := false
-	for _, m := range []map[string][]int64{s.OTP, s.LoginFail} {
+	for _, m := range []map[string][]int64{s.OTP, s.LoginFail, s.ChangePassword} {
 		for k, events := range m {
 			if !strings.Contains(k, "@") {
 				continue
@@ -286,12 +298,15 @@ func (b *Budget) ConsumeNegativeLogin() error {
 // 服务端锁线），并单独登记本次消耗（IPLockEvents）。这些次数同时计入普通负向登录预算，故其后 1h 内
 // 普通负向登录用例一律 ErrBlocked，不会被锁锁死而误判。未显式声明即拒绝、不消耗预算。
 func (b *Budget) ConsumeNegativeLoginForIPLock(decl IPLockCase) (int, error) {
-	if err := decl.validate(); err != nil {
+	if err := decl.validate(b.testName); err != nil {
 		return 0, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
+	if err := b.checkIPNotLockedLocked(now); err != nil {
+		return 0, err
+	}
 	b.state.NegativeLogin = pruneWindow(b.state.NegativeLogin, now, negativeLoginWindow)
 	b.state.NegativeLogin = append(b.state.NegativeLogin, now.UnixNano())
 	b.state.IPLockEvents = append(b.state.IPLockEvents, ipLockEvent{Case: decl.Name, At: now.UnixNano()})
@@ -304,12 +319,15 @@ func (b *Budget) ConsumeNegativeLoginForIPLock(decl IPLockCase) (int, error) {
 // RecordIPLockTriggered 在观察到服务端返回 IP 锁 429 后登记锁期（observedAt + 900s）。
 // 锁期内 CheckIPNotLocked 返回 ErrBlocked：其后不得运行任何需要登录的套件。
 func (b *Budget) RecordIPLockTriggered(decl IPLockCase, observedAt time.Time) error {
-	if err := decl.validate(); err != nil {
+	if err := decl.validate(b.testName); err != nil {
 		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.state.IPLockUntil = observedAt.Add(ipLockDuration).UnixNano()
+	until := observedAt.Add(ipLockDuration).UnixNano()
+	if until > b.state.IPLockUntil {
+		b.state.IPLockUntil = until
+	}
 	return b.save()
 }
 
@@ -339,11 +357,7 @@ func (b *Budget) IPLockConsumption() []ipLockEvent {
 	return out
 }
 
-// CheckOTP 校验邮箱 OTP 闸门：60s 冷却 + 上海自然日 10 次。
-func (b *Budget) CheckOTP(email string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := b.now()
+func (b *Budget) checkOTPLocked(email string, now time.Time) error {
 	events := b.state.OTP[emailGateKey(email)]
 	if len(events) > 0 {
 		last := time.Unix(0, events[len(events)-1])
@@ -357,12 +371,48 @@ func (b *Budget) CheckOTP(email string) error {
 	return nil
 }
 
-// RecordOTP 登记一次 OTP 发送；持久化失败返回 error（跨轮累计不得静默失效）。
-func (b *Budget) RecordOTP(email string) error {
+// CheckOTP 校验邮箱 OTP 闸门：60s 冷却 + 上海自然日 10 次。
+func (b *Budget) CheckOTP(email string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.checkOTPLocked(email, b.now())
+}
+
+type OTPPurpose string
+
+const (
+	OTPRegistration      OTPPurpose = "registration"
+	OTPReset             OTPPurpose = "reset"
+	OTPRateLimitContract OTPPurpose = "rate_limit_contract"
+)
+
+// AcquireOTP 原子校验并登记一次发送。注册 OTP 按 RunID+邮箱每轮一次；重置与 E10① 契约场景
+// 不设每轮一次限制，但三者始终共享该邮箱的 60s 冷却和自然日 10 次闸门。
+func (b *Budget) AcquireOTP(email, runID string, purpose OTPPurpose) error {
+	if !runIDRe.MatchString(runID) {
+		return fmt.Errorf("%w: OTP RunID 非法", ErrBlocked)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	registrationKey := emailGateKey(email) + ":" + runID
+	switch purpose {
+	case OTPRegistration:
+		if b.state.OTPRegistrations[registrationKey] >= 1 {
+			return fmt.Errorf("%w: 该邮箱本轮已登记注册 OTP（%s）", ErrBlocked, MaskEmailInString(email))
+		}
+	case OTPReset, OTPRateLimitContract:
+	default:
+		return fmt.Errorf("%w: 未知 OTP 用途", ErrBlocked)
+	}
+	now := b.now()
+	if err := b.checkOTPLocked(email, now); err != nil {
+		return err
+	}
 	k := emailGateKey(email)
-	b.state.OTP[k] = append(b.state.OTP[k], b.now().UnixNano())
+	b.state.OTP[k] = append(b.state.OTP[k], now.UnixNano())
+	if purpose == OTPRegistration {
+		b.state.OTPRegistrations[registrationKey]++
+	}
 	return b.save()
 }
 
@@ -382,6 +432,19 @@ func (b *Budget) RecordLoginFail(email string) error {
 	defer b.mu.Unlock()
 	k := emailGateKey(email)
 	b.state.LoginFail[k] = append(b.state.LoginFail[k], b.now().UnixNano())
+	return b.save()
+}
+
+// ConsumeChangePasswordFailure 原子登记一次改密凭证失败；同一邮箱每上海自然日最多 5 次。
+func (b *Budget) ConsumeChangePasswordFailure(email string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := emailGateKey(email)
+	now := b.now()
+	if countToday(b.state.ChangePassword[k], now) >= loginFailDailyMax {
+		return fmt.Errorf("%w: 改密邮箱锁日配额 %d（%s）", ErrBlocked, loginFailDailyMax, MaskEmailInString(email))
+	}
+	b.state.ChangePassword[k] = append(b.state.ChangePassword[k], now.UnixNano())
 	return b.save()
 }
 

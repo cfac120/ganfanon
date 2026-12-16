@@ -20,12 +20,23 @@ var testSecret = func() string {
 	return hex.EncodeToString(b)
 }()
 
+var (
+	errTestTokenType = errors.New("test token type mismatch")
+	errTestKidRoute  = errors.New("test kid route rejected")
+)
+
 func parseForged(tok, secret string, at time.Time) (*forgeClaims, *jwt.Token, error) {
 	c := &forgeClaims{}
-	t, err := jwt.ParseWithClaims(tok, c, func(*jwt.Token) (any, error) {
+	t, err := jwt.ParseWithClaims(tok, c, func(token *jwt.Token) (any, error) {
+		if token.Header["kid"] == forgeKidPrev {
+			return nil, errTestKidRoute
+		}
 		return []byte(secret), nil
 	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(forgeIssuer), jwt.WithAudience(forgeAudience),
-		jwt.WithTimeFunc(func() time.Time { return at }))
+		jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return at }))
+	if err == nil && c.TokenType != forgeTokenType {
+		err = errTestTokenType
+	}
 	return c, t, err
 }
 
@@ -40,11 +51,11 @@ func TestForger_LegitShortExpValidThenExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
 	tok, err := f.Legit("u1", "customer", 1, 2*time.Second)
 	if err != nil {
 		t.Fatalf("Legit: %v", err)
 	}
+	now := time.Now()
 	// 同密钥验签 + claims 通过
 	c, _, err := parseForged(tok, testSecret, now)
 	if err != nil {
@@ -76,6 +87,9 @@ func TestForger_IllegalVectorsRejectedByReason(t *testing.T) {
 		{"expired", func() (string, error) { return f.Expired("u1") }, jwt.ErrTokenExpired},
 		{"wrong-iss", func() (string, error) { return f.WrongIssuer("u1") }, jwt.ErrTokenInvalidIssuer},
 		{"wrong-aud", func() (string, error) { return f.WrongAudience("u1") }, jwt.ErrTokenInvalidAudience},
+		{"wrong-token-type", func() (string, error) { return f.WrongTokenType("u1") }, errTestTokenType},
+		{"future-iat", func() (string, error) { return f.FutureIat("u1") }, jwt.ErrTokenUsedBeforeIssued},
+		{"kid-k0-without-prev", func() (string, error) { return f.KidPrev("u1") }, errTestKidRoute},
 	} {
 		tok, err := vec.gen()
 		if err != nil {
@@ -87,17 +101,16 @@ func TestForger_IllegalVectorsRejectedByReason(t *testing.T) {
 	}
 }
 
-// TestForger_TokenTypeIatKidVectorsConstructed token_type / iat / kid 三类向量在标准库层面
-// **不被拒绝**（token_type 由业务层判定、iat 不参与校验、kid 路由需双密钥配置），此处仅验证
-// 向量构造正确（验签通过且字段符合预期）；服务端拒绝口径由阶段 8 用例承接。
+// TestForger_TokenTypeIatKidVectorsConstructed 同时核对 token_type / iat / kid 的构造值与拒绝原因；
+// token_type 由业务层判定，kid 路由按无前驱密钥配置处理。服务端拒绝口径仍由阶段 8 用例承接。
 func TestForger_TokenTypeIatKidVectorsConstructed(t *testing.T) {
 	f, _ := NewTokenForger(testSecret)
 	now := time.Now()
 	// token_type 非 access：验签通过但 token_type 判定拒。
 	tok, _ := f.WrongTokenType("u1")
 	c, _, err := parseForged(tok, testSecret, now)
-	if err != nil {
-		t.Fatalf("wrong-token-type 验签应通过（仅 token_type 不符）: %v", err)
+	if !errors.Is(err, errTestTokenType) {
+		t.Fatalf("wrong-token-type 应命中 token_type 拒绝原因: %v", err)
 	}
 	if c.TokenType == "access" {
 		t.Error("wrong-token-type 向量 token_type 应非 access")
@@ -105,8 +118,8 @@ func TestForger_TokenTypeIatKidVectorsConstructed(t *testing.T) {
 	// iat 在未来：验签通过但 iat>now 拒。
 	tok2, _ := f.FutureIat("u1")
 	c2, _, err := parseForged(tok2, testSecret, now)
-	if err != nil {
-		t.Fatalf("future-iat 验签应通过: %v", err)
+	if !errors.Is(err, jwt.ErrTokenUsedBeforeIssued) {
+		t.Fatalf("future-iat 应命中未来签发拒绝原因: %v", err)
 	}
 	if !c2.IssuedAt.After(now) {
 		t.Error("future-iat 向量 iat 应在未来")
@@ -114,8 +127,11 @@ func TestForger_TokenTypeIatKidVectorsConstructed(t *testing.T) {
 	// kid=k0：验签通过但 kid 路由不符。
 	tok3, _ := f.KidPrev("u1")
 	_, tk3, err := parseForged(tok3, testSecret, now)
-	if err != nil {
-		t.Fatalf("kid-prev 验签应通过: %v", err)
+	if !errors.Is(err, errTestKidRoute) {
+		t.Fatalf("kid-prev 无前驱密钥时应命中 kid 路由拒绝原因: %v", err)
+	}
+	if tk3 == nil {
+		t.Fatal("kid-prev 解析应保留 token 头部供断言")
 	}
 	if tk3.Header["kid"] != forgeKidPrev {
 		t.Errorf("kid-prev 向量 kid 应 k0, got %v", tk3.Header["kid"])

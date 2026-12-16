@@ -19,6 +19,7 @@ func TestIPLock_RequiresExplicitDeclaration(t *testing.T) {
 	for _, decl := range []IPLockCase{
 		{Name: "TestDisruptive_E10_13_IPLock", AllowDisruption: false}, // 破坏性开关未开
 		normalLoginDecl, // 普通套件的用例名
+		validIPLockDecl, // 登记名不得冒充当前 TestIPLock 用例
 		{Name: "", AllowDisruption: true},
 	} {
 		if _, err := b.ConsumeNegativeLoginForIPLock(decl); !errors.Is(err, ErrBlocked) {
@@ -41,6 +42,7 @@ func TestIPLock_RequiresExplicitDeclaration(t *testing.T) {
 func TestIPLock_ConsumesBeyondNormalBudgetAndRegisters(t *testing.T) {
 	now := time.Unix(1764115200, 0).UTC()
 	b := newTestBudget(t, &now)
+	b.testName = validIPLockDecl.Name
 	for i := 0; i < 15; i++ {
 		if err := b.ConsumeNegativeLogin(); err != nil {
 			t.Fatalf("普通预算第 %d 次: %v", i+1, err)
@@ -84,6 +86,7 @@ func TestIPLock_LockPeriodBlocksLoginSuites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.testName = validIPLockDecl.Name
 	if err := b.CheckIPNotLocked(); err != nil {
 		t.Fatalf("未触发 IP 锁时不应阻塞: %v", err)
 	}
@@ -123,16 +126,20 @@ func TestIPLock_LockPeriodBlocksLoginSuites(t *testing.T) {
 }
 
 func TestIPLockCase_Validate(t *testing.T) {
-	if err := (IPLockCase{Name: "TestDisruptive_X", AllowDisruption: true}).validate(); err != nil {
+	if err := validIPLockDecl.validate(validIPLockDecl.Name); err != nil {
 		t.Errorf("合法声明不应报错: %v", err)
 	}
 	for _, decl := range []IPLockCase{
-		{Name: "TestDisruptive_X", AllowDisruption: false},
+		{Name: "TestDisruptive_E10_13_IPLock", AllowDisruption: false},
+		{Name: "TestDisruptive_X", AllowDisruption: true},
 		{Name: "TestX", AllowDisruption: true},
 		{Name: "testdisruptive_lower", AllowDisruption: true},
 	} {
-		if err := decl.validate(); !errors.Is(err, ErrBlocked) {
+		if err := decl.validate(decl.Name); !errors.Is(err, ErrBlocked) {
 			t.Errorf("decl %+v 应 ErrBlocked, got %v", decl, err)
 		}
+	}
+	if err := validIPLockDecl.validate("TestDisruptive_Other"); !errors.Is(err, ErrBlocked) {
+		t.Errorf("声明与真实用例不符应 ErrBlocked, got %v", err)
 	}
 }

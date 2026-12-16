@@ -78,6 +78,18 @@ func (f *Frame) DecodeAs(frameType string, dst any) error {
 	if err := json.Unmarshal(f.Payload, dst); err != nil {
 		return fmt.Errorf("解码 %s 帧 payload: %w", f.Type, err)
 	}
+	switch v := dst.(type) {
+	case *ChatMessageFrame:
+		if err := CheckISO8601UTC(v.SentAt); err != nil {
+			return fmt.Errorf("chat_message sent_at: %w", err)
+		}
+	case *CatchupMessagesFrame:
+		for i := range v.Messages {
+			if err := CheckISO8601UTC(v.Messages[i].SentAt); err != nil {
+				return fmt.Errorf("catchup_messages messages[%d].sent_at: %w", i, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -99,13 +111,13 @@ type ErrorFrame struct { // 与 FE7 错误 envelope 同字段
 	TraceID string `json:"trace_id"`
 }
 type ChatMessageFrame struct {
-	ConversationID string    `json:"conversation_id"`
-	Seq            uint64    `json:"seq"`
-	Kind           string    `json:"kind"`
-	Payload        any       `json:"payload"`
-	ClientMsgID    string    `json:"client_msg_id"`
-	SenderID       string    `json:"sender_id"`
-	SentAt         time.Time `json:"sent_at"` // ISO 8601 UTC（GC56）
+	ConversationID string `json:"conversation_id"`
+	Seq            uint64 `json:"seq"`
+	Kind           string `json:"kind"`
+	Payload        any    `json:"payload"`
+	ClientMsgID    string `json:"client_msg_id"`
+	SenderID       string `json:"sender_id"`
+	SentAt         string `json:"sent_at"` // ISO 8601 UTC（GC56）
 }
 type NotificationFrame struct {
 	Type    string  `json:"type"`
@@ -164,7 +176,7 @@ func DialWS(t *testing.T, ctx context.Context, url string, autoPong bool) (*WSCl
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 		}
-		return nil, fmt.Errorf("WS 拨号 %s: %w", RedactURLToken(url), err)
+		return nil, fmt.Errorf("WS 拨号 %s: %w", RedactString(url), transportErrorCause(err))
 	}
 	c := &WSClient{conn: conn}
 	if !autoPong {

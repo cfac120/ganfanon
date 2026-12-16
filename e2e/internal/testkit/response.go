@@ -1,7 +1,6 @@
 package testkit
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -30,7 +29,7 @@ func CheckStatus(resp *RawResponse, want int) error {
 
 // CheckNoBody 断言无响应体（204 / 413 空体例外，GC53）。
 func CheckNoBody(resp *RawResponse) error {
-	if len(bytes.TrimSpace(resp.Body)) != 0 {
+	if len(resp.Body) != 0 {
 		return fmt.Errorf("期望无响应体，实得 %s", truncateBody(resp.Body))
 	}
 	return nil
@@ -48,7 +47,7 @@ func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 	}
 	codeF, ok := m["code"].(float64)
 	if !ok || codeF != float64(want.Code) {
-		return nil, fmt.Errorf("错误 code = %v, want %d", m["code"], want.Code)
+		return nil, fmt.Errorf("错误 code 类型或数值不符，want %d", want.Code)
 	}
 	if tid, _ := m["trace_id"].(string); tid == "" {
 		return nil, fmt.Errorf("错误体 trace_id 为空（须非空）")
@@ -59,7 +58,7 @@ func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 		return nil, fmt.Errorf("错误体 message 为空（E5：错误体恒为 code/message/trace_id 三字段）")
 	}
 	if want.Message != "" && msg != want.Message {
-		return nil, fmt.Errorf("错误 message = %q, want %q", msg, want.Message)
+		return nil, fmt.Errorf("错误 message 与登记文案不符（实际长度=%d，期望长度=%d）", len(msg), len(want.Message))
 	}
 	if len(want.MessageAnyOf) > 0 {
 		matched := false
@@ -70,7 +69,7 @@ func CheckError(resp *RawResponse, want ErrorWant) (map[string]any, error) {
 			}
 		}
 		if !matched {
-			return nil, fmt.Errorf("错误 message = %q, 不在登记同义文案集 %v", msg, want.MessageAnyOf)
+			return nil, fmt.Errorf("错误 message 不在登记同义文案集（实际长度=%d）", len(msg))
 		}
 	}
 	keys := []string{"code", "message", "trace_id"}

@@ -3,6 +3,7 @@ package testkit
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,16 +40,22 @@ type RequestSpec struct {
 }
 
 // RateLimitBypassCase 是「故意击穿服务端桶」用例的显式声明（阶段 3 第 4 条：只有显式声明为该用例时
-// 才跳过两层限速）。两类合法来源均落位 ./contract（覆盖台账 C.7 ①③ / 03 §8.3）：限流契约 E10⑥/GW3
-// 与伪造 XFF 安全基线③，故用例名须以 TestContract_ 开头。未声明或用例名不符即报错、不发请求、
-// 不计入预期 429——避免误设标志把 429 从「非预期 429=0」统计中摘除。
+// 才跳过两层限速）。声明须绑定当前真实用例名，且仅允许限流契约与伪造 XFF 两个登记场景。
 type RateLimitBypassCase struct {
-	Name string // 用例名，须以 "TestContract_" 开头
+	Name string
 }
 
-func (c RateLimitBypassCase) validate() error {
-	if c.Name == "" || !strings.HasPrefix(c.Name, "TestContract_") {
-		return fmt.Errorf("跳过两层限速须由 ./contract 的用例显式声明（用例名以 TestContract_ 开头），got %q", c.Name)
+var allowedRateLimitBypassTests = map[string]struct{}{
+	"TestContract_RateLimitContract": {},
+	"TestContract_ForgedXFF":         {},
+}
+
+func (c RateLimitBypassCase) validate(actualTestName string) error {
+	if _, ok := allowedRateLimitBypassTests[c.Name]; !ok {
+		return fmt.Errorf("跳过两层限速的用例未登记")
+	}
+	if actualTestName == "" || c.Name != actualTestName {
+		return fmt.Errorf("跳过两层限速的声明与当前用例不符")
 	}
 	return nil
 }
@@ -72,8 +79,9 @@ type Client struct {
 	ev          *EvidenceWriter
 	rl          *RateLimiter
 	userID      string
-	count429    atomic.Int64 // 非预期 429（经两层限速的请求）
-	expected429 atomic.Int64 // 预期 429（BypassRateLimit 故意击穿桶的请求，单独登记）
+	testName    string
+	count429    *atomic.Int64 // 非预期 429（经两层限速的请求）
+	expected429 *atomic.Int64 // 预期 429（BypassRateLimit 故意击穿桶的请求，单独登记）
 }
 
 // WithRateLimiter 绑定两层限速器与账号标识（所有 HTTP 统一经过；纪律 2）。
@@ -94,25 +102,65 @@ func (c *Client) Expected429Count() int64 { return c.expected429.Load() }
 func NewClient(baseURL string, ev *EvidenceWriter) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("解析 base URL %q: %w", baseURL, err)
+		return nil, fmt.Errorf("base URL 非法")
 	}
 	return &Client{
-		baseURL: u,
-		hc:      &http.Client{Timeout: 30 * time.Second},
-		ev:      ev,
+		baseURL:     u,
+		hc:          &http.Client{Timeout: 30 * time.Second},
+		ev:          ev,
+		count429:    new(atomic.Int64),
+		expected429: new(atomic.Int64),
 	}, nil
+}
+
+// ForAccount 创建账号级 client；限速器、证据文件与 429 计数均与原 client 共享。
+func (c *Client) ForAccount(userID string) (*Client, error) {
+	if userID == "" {
+		return nil, fmt.Errorf("账号限速键 userID 不能为空")
+	}
+	return &Client{
+		baseURL: c.baseURL, hc: c.hc, ev: c.ev, rl: c.rl, userID: userID, testName: c.testName,
+		count429: c.count429, expected429: c.expected429,
+	}, nil
+}
+
+// AccessTokenSubject 只读取刚由登录入口取得的 token 的 sub 作为本地限速账号键，不得用于鉴权。
+func AccessTokenSubject(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("access token 形态非法")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("access token payload 非法")
+	}
+	var claims struct {
+		Subject string `json:"sub"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Subject == "" {
+		return "", fmt.Errorf("access token 缺合法 sub")
+	}
+	return claims.Subject, nil
+}
+
+func transportErrorCause(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // Do 执行请求并记录脱敏证据（method/path/status/duration/trace_id + 脱敏头与响应体副本）。
 func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error) {
 	ref, err := url.Parse(spec.Path)
 	if err != nil {
-		return nil, fmt.Errorf("解析请求 path %q: %w", spec.Path, err)
+		return nil, fmt.Errorf("请求 path 非法")
 	}
 	// Path 须为相对路径：绝对 URL 会整体覆盖 base，绕过 Load 的 loopback 启动保护
 	// （预签名 S3 直传走 media 入口，不经本 client）。
 	if ref.IsAbs() || ref.Host != "" {
-		return nil, fmt.Errorf("请求 path %q 须为相对路径（完整 URL 走 media 预签名入口），不得绕过 base URL 的 loopback 启动保护", spec.Path)
+		return nil, fmt.Errorf("请求 path 须为相对路径（完整 URL 走 media 预签名入口），不得绕过 base URL 的 loopback 启动保护")
 	}
 	full := c.baseURL.ResolveReference(ref)
 
@@ -143,7 +191,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 
 	// 声明校验先于发请求：未声明的绕过一律拒绝，不静默放行、不发请求。
 	if spec.BypassRateLimit != nil {
-		if err := spec.BypassRateLimit.validate(); err != nil {
+		if err := spec.BypassRateLimit.validate(c.testName); err != nil {
 			return nil, err
 		}
 	}
@@ -164,11 +212,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	if err != nil {
 		// *url.Error.Error() 含完整 URL（可能带 query token）；只取底层 cause + 无 query 的 path，
 		// 避免 GC46 禁入的 token 经 t.Fatalf 泄漏到测试输出/CI 日志。
-		cause := err
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			cause = ue.Err
-		}
+		cause := transportErrorCause(err)
 		transportErr := fmt.Errorf("%s %s: %w", spec.Method, ref.Path, cause)
 		if c.ev != nil {
 			// transport 失败也留痕（status=0），保留请求轨迹。

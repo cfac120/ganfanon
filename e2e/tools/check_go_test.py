@@ -20,7 +20,40 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
+
+
+_ENV_SECRET_MARKERS = (
+    "PASSWORD", "PASSWD", "SECRET", "TOKEN", "DSN", "PRIVATE_KEY",
+    "COOKIE", "AUTHORIZATION", "CREDENTIAL", "ACCESS_KEY", "HMAC_KEY",
+    "MASTER_KEY", "EMAIL",
+)
+_URL_SECRET_RE = re.compile(
+    r'(?i)([?&](?:token|access_token|refresh_token|pay_token|jwt|signature|'
+    r'x-amz-signature|x-amz-credential|x-amz-security-token|awsaccesskeyid)=)[^&\s<>"\']+'
+)
+_HEADER_SECRET_RE = re.compile(
+    r'(?im)([\"\']?(?:authorization|cookie|set-cookie)[\"\']?\s*[:=]\s*[\"\']?)[^\"\'\r\n,}]+'
+)
+_USERINFO_RE = re.compile(r'(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)')
+_DSN_RE = re.compile(r'([A-Za-z0-9_.-]+:).+(@tcp\()')
+_PEM_RE = re.compile(
+    r'-----BEGIN (?:RSA )?(?:PRIVATE KEY|CERTIFICATE)-----.*?-----END (?:RSA )?(?:PRIVATE KEY|CERTIFICATE)-----',
+    re.DOTALL,
+)
+
+
+def redact_output(text: str) -> str:
+    for name, value in os.environ.items():
+        if value and any(marker in name.upper() for marker in _ENV_SECRET_MARKERS):
+            text = text.replace(value, '[REDACTED]')
+    text = _URL_SECRET_RE.sub(r'\1[REDACTED]', text)
+    text = _HEADER_SECRET_RE.sub(r'\1[REDACTED]', text)
+    text = _USERINFO_RE.sub(r'\1[REDACTED]\2', text)
+    text = _DSN_RE.sub(r'\1[REDACTED]\2', text)
+    return _PEM_RE.sub('[REDACTED]', text)
 
 
 class Package:
@@ -157,7 +190,7 @@ def main(argv: list[str]) -> int:
         print("--- go test 输出回放 ---")
         for pkg, st in sorted(packages.items()):
             print(f"===== {pkg or '<未知包>'} =====")
-            sys.stdout.write("".join(st.output))
+            sys.stdout.write(redact_output("".join(st.output)))
         return 1
     print("check_go_test: OK")
     return 0

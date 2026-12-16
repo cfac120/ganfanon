@@ -33,7 +33,7 @@ func readStateLines(t *testing.T, dir string) []StateEvidence {
 		}
 		var e StateEvidence
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			t.Fatalf("状态证据非 JSON 行: %v (%q)", err, line)
+			t.Fatalf("状态证据非 JSON 行: %v", err)
 		}
 		out = append(out, e)
 	}
@@ -58,27 +58,29 @@ func TestRecordBaseline_WritesBaselineAndCurrentOnFailure(t *testing.T) {
 		t.Fatalf("未失败时只应有 baseline 一行, got %d", n)
 	}
 
-	kit.dumpBaselines()
+	if err := kit.dumpBaselines(); err != nil {
+		t.Fatalf("dumpBaselines: %v", err)
+	}
 	lines := readStateLines(t, dir)
 	if len(lines) != 2 {
 		t.Fatalf("失败后应有 baseline + current 两行, got %d", len(lines))
 	}
 	base, cur := lines[0], lines[1]
 	if base.Kind != StateBaseline || base.BusinessID != "ORD-1" || base.At.IsZero() {
-		t.Errorf("baseline 记录不符: %+v", base)
+		t.Error("baseline 的 kind/business_id/时间字段不符")
 	}
 	if cur.Kind != StateCurrent || cur.Name != base.Name {
-		t.Errorf("current 须与 baseline 同名对比: %+v", cur)
+		t.Error("current 须与 baseline 同名对比")
 	}
 	if cur.Error != "" {
-		t.Errorf("getter 成功时不应有 error: %+v", cur)
+		t.Error("getter 成功时不应有 error")
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, sanitizeName(t.Name())+".state.jsonl"))
 	if strings.Contains(string(raw), "CANARY-PW") || strings.Contains(string(raw), "alice@example.com") {
-		t.Errorf("状态证据须经 GC46 脱敏: %s", raw)
+		t.Error("状态证据须经 GC46 脱敏")
 	}
 	if !strings.Contains(string(raw), "CONFIRMED") {
-		t.Errorf("当前值应可见: %s", raw)
+		t.Error("当前值应可见")
 	}
 }
 
@@ -95,7 +97,9 @@ func TestRecordBaseline_GetterErrorRecorded(t *testing.T) {
 	if err := kit.RecordBaseline("order ORD-2", "ORD-2", ro); err != nil {
 		t.Fatalf("RecordBaseline: %v", err)
 	}
-	kit.dumpBaselines()
+	if err := kit.dumpBaselines(); err != nil {
+		t.Fatalf("dumpBaselines: %v", err)
+	}
 	lines := readStateLines(t, dir)
 	if len(lines) != 2 || lines[1].Error == "" {
 		t.Fatalf("getter 失败应记入 current.error: %+v", lines)
@@ -127,14 +131,14 @@ func TestKitEventually_TimeoutWritesLastPoll(t *testing.T) {
 		t.Fatalf("应写入一条 last_poll: %+v", lines)
 	}
 	if lines[0].BusinessID != "ORD-3" || lines[0].Error == "" {
-		t.Errorf("last_poll 须带业务 ID 与错误: %+v", lines[0])
+		t.Error("last_poll 须带业务 ID 与错误")
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, sanitizeName(t.Name())+".state.jsonl"))
 	if strings.Contains(string(raw), "CANARY-AT") {
-		t.Errorf("快照须经 GC46 脱敏: %s", raw)
+		t.Error("快照须经 GC46 脱敏")
 	}
 	if !strings.Contains(string(raw), "PENDING") {
-		t.Errorf("最后快照的非敏感内容应保留: %s", raw)
+		t.Error("最后快照的非敏感内容应保留")
 	}
 }
 
@@ -162,6 +166,39 @@ func TestKitEventuallyTolerant_WritesLastPoll(t *testing.T) {
 	}
 	if lines := readStateLines(t, dir); len(lines) != 1 || lines[0].Kind != StateLastPoll {
 		t.Fatalf("容错超时应写入一条 last_poll: %+v", lines)
+	}
+}
+
+func TestKitEventually_StateWriteFailureSurfaced(t *testing.T) {
+	state, err := NewStateWriter(t.TempDir(), "closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	kit := &Kit{state: state}
+	err = kit.Eventually(context.Background(), "状态收敛", "ORD-1", 20*time.Millisecond, func() (bool, string, error) {
+		return false, "pending", nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "写 last_poll 失败现场") {
+		t.Fatalf("last_poll 写盘失败须上浮: %v", err)
+	}
+}
+
+func TestDumpBaselines_WriteFailureSurfaced(t *testing.T) {
+	state, err := NewStateWriter(t.TempDir(), "closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	kit := &Kit{state: state, baselines: []baselineEntry{{
+		name: "order", current: func() (any, error) { return map[string]any{"status": "PENDING"}, nil },
+	}}}
+	if err := kit.dumpBaselines(); err == nil {
+		t.Error("baseline/current 写盘失败须上浮")
 	}
 }
 

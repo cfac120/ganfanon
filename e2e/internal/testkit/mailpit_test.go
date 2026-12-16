@@ -39,14 +39,14 @@ func TestMailpit_ListMessagesDecodesNumericAttachments(t *testing.T) {
 		t.Errorf("附件计数 = %d/%d, want 1/0", msgs[0].Attachments, msgs[1].Attachments)
 	}
 	if got := msgs[0].Recipients(); len(got) != 1 || got[0] != "a-run1-1@e2e.invalid" {
-		t.Errorf("Recipients = %v", got)
+		t.Error("Recipients 数量或收件人不符")
 	}
 }
 
 func TestMailpit_WaitForMessageFiltersRecipientSubject(t *testing.T) {
 	srv := mockMailpit(t)
 	c := NewMailpitClient(srv.URL)
-	msg, err := c.WaitForMessage(context.Background(), "", "a-run1-1@e2e.invalid", "Your verification code", 2*time.Second)
+	msg, err := c.WaitForMessage(context.Background(), "run1", "a-run1-1@e2e.invalid", "Your verification code", 2*time.Second)
 	if err != nil {
 		t.Fatalf("WaitForMessage: %v", err)
 	}
@@ -55,14 +55,22 @@ func TestMailpit_WaitForMessageFiltersRecipientSubject(t *testing.T) {
 	}
 	// 命中摘要后须取详情：正文与附件元数据只存在于详情端点。
 	if code, ok := ExtractOTP(msg.Text); !ok || code != "012345" {
-		t.Errorf("详情正文 OTP = %q,%v want 012345,true", code, ok)
+		t.Errorf("详情正文 OTP 提取状态 = %v, want true", ok)
 	}
 	if !HasPDFAttachment(msg) {
 		t.Error("详情附件元数据应检出 PDF")
 	}
 	// 不匹配的收件人/主题应超时
-	if _, err := c.WaitForMessage(context.Background(), "", "nobody@e2e.invalid", "Your verification code", 200*time.Millisecond); err == nil {
+	if _, err := c.WaitForMessage(context.Background(), "run1", "nobody@e2e.invalid", "Your verification code", 200*time.Millisecond); err == nil {
 		t.Error("无匹配应超时")
+	}
+}
+
+func TestMailpit_WaitForMessageRequiresRunID(t *testing.T) {
+	srv := mockMailpit(t)
+	c := NewMailpitClient(srv.URL)
+	if _, err := c.WaitForMessage(context.Background(), "", "a-run1-1@e2e.invalid", "Your verification code", time.Second); err == nil {
+		t.Error("空 RunID 应拒绝，不得关闭历史邮件隔离")
 	}
 }
 
@@ -88,7 +96,7 @@ func TestMailpit_ExtractOTP(t *testing.T) {
 	}
 	code, ok := ExtractOTP(msg.Text)
 	if !ok || code != "012345" {
-		t.Errorf("ExtractOTP = %q,%v want 012345,true（含前导零）", code, ok)
+		t.Errorf("ExtractOTP 提取状态 = %v, want true（含前导零）", ok)
 	}
 	if _, ok := ExtractOTP("no code here"); ok {
 		t.Error("无 6 位码应返回 false")
@@ -123,10 +131,10 @@ func TestExtractOTP_DigitBoundaries(t *testing.T) {
 		{"id 1234567", "", false},
 		{"no code here", "", false},
 	}
-	for _, tc := range cases {
+	for i, tc := range cases {
 		code, ok := ExtractOTP(tc.in)
 		if code != tc.code || ok != tc.ok {
-			t.Errorf("ExtractOTP(%q) = %q,%v want %q,%v", tc.in, code, ok, tc.code, tc.ok)
+			t.Errorf("ExtractOTP 用例 %d 的提取状态 = %v, want %v", i, ok, tc.ok)
 		}
 	}
 }
@@ -164,14 +172,14 @@ func TestMailMessage_RedactedSummary(t *testing.T) {
 			t.Error("摘要不得含正文")
 		}
 		if s, ok := v.(string); ok && (strings.Contains(s, "012345") || strings.Contains(s, "a-run1-1@e2e.invalid")) {
-			t.Errorf("摘要字段 %s 含 OTP 或原始邮箱: %q", k, s)
+			t.Errorf("摘要字段 %s 含 OTP 或原始邮箱", k)
 		}
 	}
 	if summary["ID"] != "m1" || summary["Subject"] != "Your verification code" {
-		t.Errorf("摘要 ID / 主题不符: %v", summary)
+		t.Error("摘要 ID / 主题不符")
 	}
 	if to := summary["To"].([]string); len(to) != 1 || to[0] != "a***@e2e.invalid" {
-		t.Errorf("收件人须掩码: %v", to)
+		t.Error("收件人须掩码")
 	}
 	if att := summary["Attachments"].([]map[string]string); len(att) != 1 || att[0]["ContentType"] != "application/pdf" {
 		t.Errorf("附件元数据不符: %v", att)

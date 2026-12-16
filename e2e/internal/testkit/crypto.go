@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"strings"
 )
 
 // GenerateRSAKey 生成 >=2048 位 RSA 私钥（U2 / GC32-39）。
@@ -51,8 +52,8 @@ func PoPSign(key *rsa.PrivateKey, email, publicKeyPEM, nonce string) (string, er
 // ContractDigest 合同签章双层哈希（CT3③ WebCrypto 等价）：
 // document_hash 为 64 字符小写 hex，hex 解码为 32 字节后再算 digest = SHA256(docHashBytes)。
 func ContractDigest(documentHashHex string) ([32]byte, error) {
-	if len(documentHashHex) != 64 {
-		return [32]byte{}, fmt.Errorf("document_hash 须 64 字符 hex，got %d", len(documentHashHex))
+	if len(documentHashHex) != 64 || documentHashHex != strings.ToLower(documentHashHex) {
+		return [32]byte{}, fmt.Errorf("document_hash 须为 64 字符小写 hex")
 	}
 	b, err := hex.DecodeString(documentHashHex)
 	if err != nil {

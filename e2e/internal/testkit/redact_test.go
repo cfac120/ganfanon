@@ -29,7 +29,7 @@ func TestRedact_GC46ExactKeys(t *testing.T) {
 		m := map[string]any{k: "CANARY-SECRET-VALUE"}
 		out := RedactMap(m)
 		if out[k] != "[REDACTED]" {
-			t.Errorf("key %q not redacted: %v", k, out[k])
+			t.Errorf("key %q not redacted", k)
 		}
 	}
 }
@@ -84,11 +84,11 @@ func TestRedact_NestedAndSlice(t *testing.T) {
 	out := RedactMap(m)
 	data := out["data"].(map[string]any)
 	if data["access_token"] != "[REDACTED]" || data["name"] != "ok" {
-		t.Errorf("nested redaction wrong: %v", data)
+		t.Error("nested redaction wrong")
 	}
 	item := out["list"].([]any)[0].(map[string]any)
 	if item["password"] != "[REDACTED]" {
-		t.Errorf("slice nested redaction wrong: %v", item)
+		t.Error("slice nested redaction wrong")
 	}
 }
 
@@ -109,7 +109,7 @@ func TestMaskEmail(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := MaskEmailInString(in); got != want {
-			t.Errorf("MaskEmailInString(%q) = %q, want %q", in, got, want)
+			t.Error("邮箱脱敏结果不符合登记形态")
 		}
 	}
 }
@@ -118,10 +118,10 @@ func TestRedact_URLTokenParam(t *testing.T) {
 	in := "ws://127.0.0.1:8089/ws/chat?token=SECRETJWT&x=1"
 	out := RedactURLToken(in)
 	if strings.Contains(out, "SECRETJWT") {
-		t.Errorf("URL token not redacted: %s", out)
+		t.Error("URL token not redacted")
 	}
 	if !strings.Contains(out, "/ws/chat") {
-		t.Errorf("URL path lost: %s", out)
+		t.Error("URL path lost")
 	}
 }
 
@@ -129,13 +129,13 @@ func TestRedact_JSONBody(t *testing.T) {
 	body := []byte(`{"access_token":"CANARY-TOKEN","email":"alice@example.com","name":"ok"}`)
 	out := string(RedactJSON(body))
 	if strings.Contains(out, "CANARY-TOKEN") {
-		t.Errorf("JSON token not redacted: %s", out)
+		t.Error("JSON token not redacted")
 	}
 	if strings.Contains(out, "alice@example.com") {
-		t.Errorf("JSON email not masked: %s", out)
+		t.Error("JSON email not masked")
 	}
 	if !strings.Contains(out, "ok") {
-		t.Errorf("JSON non-sensitive lost: %s", out)
+		t.Error("JSON non-sensitive lost")
 	}
 }
 
@@ -152,14 +152,14 @@ func TestRedact_JSONAndTextURLSecrets(t *testing.T) {
 			out := string(RedactJSON([]byte(tc.body)))
 			for _, canary := range tc.canaries {
 				if strings.Contains(out, canary) {
-					t.Errorf("URL 敏感参数未脱敏: %s", out)
+					t.Error("URL 敏感参数未脱敏")
 				}
 			}
 		})
 	}
 	text := RedactURLToken(`request ws://localhost:8089/ws/chat?token=CANARY-TEXT-TOKEN&x=1 failed`)
 	if strings.Contains(text, "CANARY-TEXT-TOKEN") || !strings.Contains(text, "x=1") {
-		t.Errorf("文本内嵌 URL token 脱敏错误: %s", text)
+		t.Error("文本内嵌 URL token 脱敏错误")
 	}
 }
 
@@ -174,7 +174,7 @@ func TestContainsCanary(t *testing.T) {
 	// 脱敏后 canary 命中=0
 	red := RedactJSON([]byte(`{"password":"CANARY-VALUE"}`))
 	if ContainsCanary(red, "CANARY-VALUE") {
-		t.Errorf("canary survives redaction: %s", red)
+		t.Error("canary survives redaction")
 	}
 }
 
@@ -206,7 +206,7 @@ func TestRedact_GC46Carriers(t *testing.T) {
 		t.Run(tc.category, func(t *testing.T) {
 			out := string(RedactJSON([]byte(tc.body)))
 			if ContainsCanary([]byte(out), tc.canary) {
-				t.Errorf("GC46 类别「%s」的 canary 残留: %s", tc.category, out)
+				t.Errorf("GC46 类别「%s」的 canary 残留", tc.category)
 			}
 		})
 	}
@@ -222,7 +222,7 @@ func TestRedact_ErrorEnvelopeCodeNotMistakenForOTP(t *testing.T) {
 	} {
 		out := string(RedactJSON([]byte(body)))
 		if strings.Contains(out, "[REDACTED]") {
-			t.Errorf("非 OTP 的 code 被误脱敏: %s -> %s", body, out)
+			t.Error("非 OTP 的 code 被误脱敏")
 		}
 	}
 }
@@ -239,7 +239,7 @@ func TestMaskEmail_ParityWithLoggerRegex(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := MaskEmailInString(in); got != want {
-			t.Errorf("MaskEmailInString(%q) = %q, want %q", in, got, want)
+			t.Error("邮箱脱敏结果不符合登记形态")
 		}
 	}
 }
@@ -252,10 +252,11 @@ func TestRedactString_CredentialShapes(t *testing.T) {
 		{"presigned query", "http://localhost:9000/b/k?X-Amz-Credential=a&X-Amz-Signature=CANARY", "http://localhost:9000/b/k?X-Amz-Credential=[REDACTED]&X-Amz-Signature=[REDACTED]"},
 		{"host:port 不受影响", "http://localhost:9000/b/k", "http://localhost:9000/b/k"},
 		{"wss 带 token 参数", "wss://127.0.0.1:8080/ws/chat?token=CANARY&x=1", "wss://127.0.0.1:8080/ws/chat?token=[REDACTED]&x=1"},
+		{"MySQL DSN 特殊字符口令", "e2e:p@ss/word@tcp(127.0.0.1:3306)/ganfanon", "e2e:[REDACTED]@tcp(127.0.0.1:3306)/ganfanon"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := RedactString(tc.in); got != tc.want {
-				t.Errorf("RedactString(%q) = %q, want %q", tc.in, got, tc.want)
+				t.Errorf("RedactString 用例 %q 的脱敏结果不符", tc.name)
 			}
 		})
 	}
@@ -276,10 +277,10 @@ func TestRedactText_EmbeddedJSONIsKeyRedacted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			out := redactText(tc.in)
 			if strings.Contains(out, "CANARY-AT") || strings.Contains(out, "012345") && tc.keep != "012345" {
-				t.Errorf("内嵌 JSON 的禁入值残留: %s", out)
+				t.Error("内嵌 JSON 的禁入值残留")
 			}
 			if !strings.Contains(out, tc.keep) {
-				t.Errorf("非敏感内容应保留 %q: %s", tc.keep, out)
+				t.Errorf("非敏感内容应保留 %q", tc.keep)
 			}
 		})
 	}
@@ -301,7 +302,7 @@ func TestRedactAny(t *testing.T) {
 		t.Fatalf("redactAny 结构体应得 map, got %T", out)
 	}
 	if m["password"] != "[REDACTED]" || m["email"] != "a***@example.com" {
-		t.Errorf("结构体字段未按 json tag 脱敏: %v", m)
+		t.Error("结构体字段未按 json tag 脱敏")
 	}
 	if got := redactAny(nil); got != nil {
 		t.Errorf("nil 应保持 nil, got %v", got)

@@ -98,7 +98,7 @@ func maskLocalPart(mail string) string {
 var (
 	sensitiveURLParamRe = regexp.MustCompile(`(?i)([?&](?:token|access_token|refresh_token|pay_token|jwt|signature|x-amz-signature|x-amz-credential|x-amz-security-token|awsaccesskeyid)=)[^&\s<>"']+`)
 	urlUserInfoRe       = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)`)
-	mysqlDSNPasswordRe  = regexp.MustCompile(`([A-Za-z0-9_.-]+:)[^@\s/]+(@tcp\()`)
+	mysqlDSNPasswordRe  = regexp.MustCompile(`([A-Za-z0-9_.-]+:).+(@tcp\()`)
 )
 
 // RedactURLToken 脱敏完整 URL 或文本内嵌 URL 中的 token、签名与凭据 query 参数。

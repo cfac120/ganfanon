@@ -11,8 +11,10 @@ func resp(status int, body string) *RawResponse {
 }
 
 func TestCheckStatus(t *testing.T) {
-	if err := CheckStatus(resp(200, ""), 200); err != nil {
-		t.Errorf("200==200: %v", err)
+	for _, status := range []int{200, 201, 204} {
+		if err := CheckStatus(resp(status, ""), status); err != nil {
+			t.Errorf("%d==%d: %v", status, status, err)
+		}
 	}
 	if err := CheckStatus(resp(201, ""), 200); err == nil {
 		t.Error("201!=200 should error")
@@ -23,8 +25,10 @@ func TestCheckNoBody(t *testing.T) {
 	if err := CheckNoBody(resp(204, "")); err != nil {
 		t.Errorf("204 empty: %v", err)
 	}
-	if err := CheckNoBody(resp(204, `{"x":1}`)); err == nil {
-		t.Error("204 with body should error")
+	for _, body := range []string{`{"x":1}`, " \n\t"} {
+		if err := CheckNoBody(resp(204, body)); err == nil {
+			t.Errorf("204 with body length %d should error", len(body))
+		}
 	}
 }
 
@@ -76,6 +80,18 @@ func TestCheckError_DetailsExclusiveBoundary(t *testing.T) {
 	r2 := resp(409, `{"code":40900,"message":"failed precondition","trace_id":"t"}`)
 	if _, err := CheckError(r2, ErrorWant{HTTP: 409, Code: 40900}); err != nil {
 		t.Errorf("40900 no details: %v", err)
+	}
+}
+
+func TestCheckError_E10_05_PriceMismatchMessage(t *testing.T) {
+	want := ErrorWant{HTTP: 409, Code: 40002, Message: "price mismatch"}
+	body := `{"code":40002,"message":"price mismatch","trace_id":"t","details":[{"sku_id":"s1","server_price":"12.34","moq":10}]}`
+	if _, err := CheckError(resp(409, body), want); err != nil {
+		t.Errorf("E10⑤ registered message and details: %v", err)
+	}
+	bad := strings.Replace(body, `"message":"price mismatch"`, `"message":"unexpected"`, 1)
+	if _, err := CheckError(resp(409, bad), want); err == nil {
+		t.Error("E10⑤ non-registered message should error")
 	}
 }
 
@@ -226,6 +242,16 @@ func TestCheckError_FailureMessagesAreRedacted(t *testing.T) {
 	_, err := CheckError(resp(401, `{"access_token":"CANARY-ERROR-TOKEN"}`), ErrorWant{HTTP: 401, Code: 40100})
 	if err == nil || strings.Contains(err.Error(), "CANARY-ERROR-TOKEN") {
 		t.Errorf("错误 envelope 断言不得泄漏 token: %v", err)
+	}
+	_, err = CheckError(resp(401, `{"code":40100,"message":"CANARY-ERROR-MESSAGE","trace_id":"t"}`), ErrorWant{
+		HTTP: 401, Code: 40100, Message: "authorization token required",
+	})
+	if err == nil || strings.Contains(err.Error(), "CANARY-ERROR-MESSAGE") {
+		t.Errorf("错误 message 断言不得泄漏服务端原文: %v", err)
+	}
+	_, err = CheckError(resp(401, `{"code":"CANARY-CODE","message":"m","trace_id":"t"}`), ErrorWant{HTTP: 401, Code: 40100})
+	if err == nil || strings.Contains(err.Error(), "CANARY-CODE") {
+		t.Errorf("错误 code 断言不得泄漏原始值: %v", err)
 	}
 }
 

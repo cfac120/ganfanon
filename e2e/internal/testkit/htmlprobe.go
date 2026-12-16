@@ -59,7 +59,7 @@ func CheckTextPreserved(htmlText, text string) error {
 	if strings.Contains(htmlText, text) || strings.Contains(html.UnescapeString(htmlText), text) {
 		return nil
 	}
-	return fmt.Errorf("正文文本 %q 未保留", text)
+	return fmt.Errorf("正文文本未保留（期望长度=%d）", len(text))
 }
 
 // ---- Expect* 薄包装（失败即 t.Fatal；错误信息只含向量名与期望文本，不回显渲染结果）----

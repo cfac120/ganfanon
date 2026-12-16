@@ -119,8 +119,8 @@ func TestBudget_OTPCooldownAndDaily(t *testing.T) {
 	if err := b.CheckOTP(email); err != nil {
 		t.Fatalf("first OTP: %v", err)
 	}
-	if err := b.RecordOTP(email); err != nil {
-		t.Fatalf("RecordOTP: %v", err)
+	if err := b.AcquireOTP(email, "run1", OTPReset); err != nil {
+		t.Fatalf("AcquireOTP: %v", err)
 	}
 	now = now.Add(30 * time.Second)
 	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
@@ -136,13 +136,81 @@ func TestBudget_OTPCooldownAndDaily(t *testing.T) {
 		if err := b.CheckOTP(email); err != nil {
 			t.Fatalf("OTP %d: %v", i+2, err)
 		}
-		if err := b.RecordOTP(email); err != nil {
-			t.Fatalf("RecordOTP %d: %v", i+2, err)
+		if err := b.AcquireOTP(email, "run1", OTPReset); err != nil {
+			t.Fatalf("AcquireOTP %d: %v", i+2, err)
 		}
 	}
 	now = now.Add(61 * time.Second)
 	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
 		t.Errorf("11th OTP same day err = %v, want ErrBlocked (日10)", err)
+	}
+}
+
+func TestBudget_RegistrationOTPOncePerRun(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	path := filepath.Join(t.TempDir(), "budget.json")
+	b, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const email = "register@e2e.invalid"
+	if err := b.AcquireOTP(email, "roundA", OTPRegistration); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(61 * time.Second)
+	if err := b.AcquireOTP(email, "roundA", OTPRegistration); !errors.Is(err, ErrBlocked) {
+		t.Errorf("同邮箱同 RunID 第二次注册 OTP 应 BLOCKED: %v", err)
+	}
+	if err := b.AcquireOTP(email, "roundB", OTPRegistration); err != nil {
+		t.Errorf("不同 RunID 应使用独立注册名额: %v", err)
+	}
+	now = now.Add(61 * time.Second)
+	reloaded, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.AcquireOTP(email, "roundA", OTPRegistration); !errors.Is(err, ErrBlocked) {
+		t.Errorf("每轮注册记录须跨启动延续: %v", err)
+	}
+	if err := reloaded.AcquireOTP(email, "roundA", OTPRateLimitContract); err != nil {
+		t.Errorf("E10① 契约邮箱例外仍须可登记: %v", err)
+	}
+	if err := reloaded.AcquireOTP(email, "roundA", OTPPurpose("unknown")); !errors.Is(err, ErrBlocked) {
+		t.Errorf("未知 OTP 用途应 BLOCKED: %v", err)
+	}
+}
+
+func TestBudget_ChangePasswordDaily(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	path := filepath.Join(t.TempDir(), "budget.json")
+	b, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const email = "change@e2e.invalid"
+	for range 5 {
+		if err := b.ConsumeChangePasswordFailure(email); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.ConsumeChangePasswordFailure(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("第 6 次改密失败应 BLOCKED: %v", err)
+	}
+	if err := b.ConsumeNegativeLogin(); err != nil {
+		t.Errorf("改密锁不得消耗 IP 预算: %v", err)
+	}
+	if err := b.CheckOTP(email); err != nil {
+		t.Errorf("改密锁不得消耗 OTP 闸门: %v", err)
+	}
+	if err := b.CheckPresign("admin1"); err != nil {
+		t.Errorf("改密锁不得消耗预签名闸门: %v", err)
+	}
+	reloaded, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.ConsumeChangePasswordFailure(email); !errors.Is(err, ErrBlocked) {
+		t.Errorf("改密计数须跨启动延续: %v", err)
 	}
 }
 
@@ -229,6 +297,9 @@ func TestBudget_NegativeLoginBudgetFromConfig(t *testing.T) {
 	if _, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return now }, 0); err == nil {
 		t.Error("非正预算应报错")
 	}
+	if _, err := NewBudget(filepath.Join(t.TempDir(), "budget.json"), func() time.Time { return now }, 16); err == nil {
+		t.Error("预算超过保守上限 15 应报错")
+	}
 }
 
 func TestBudget_PresignInflightExpiresAfter30Minutes(t *testing.T) {
@@ -284,6 +355,15 @@ func TestAcquirePresign_ConcurrentCheckAndRecordIsAtomic(t *testing.T) {
 	}
 }
 
+func TestBudget_MediaWindowsDistinct(t *testing.T) {
+	if MediaClaimRetryWindow != 5*time.Minute {
+		t.Errorf("崩溃重认窗口 = %v, want 5m", MediaClaimRetryWindow)
+	}
+	if MediaOrphanCleanupWindow != 24*time.Hour || MediaClaimRetryWindow == MediaOrphanCleanupWindow {
+		t.Error("24h 清理与 5min 重认必须使用独立常量")
+	}
+}
+
 func TestBudget_GatesIndependent(t *testing.T) {
 	now := time.Unix(1764115200, 0).UTC()
 	b := newTestBudget(t, &now)
@@ -314,8 +394,11 @@ func TestBudget_StateFileHasNoPlaintextEmail(t *testing.T) {
 		t.Fatalf("NewBudget: %v", err)
 	}
 	const email = "customer-run1-1@e2e.invalid"
-	if err := b.RecordOTP(email); err != nil {
-		t.Fatalf("RecordOTP: %v", err)
+	if err := b.AcquireOTP(email, "run1", OTPRegistration); err != nil {
+		t.Fatalf("AcquireOTP: %v", err)
+	}
+	if err := b.ConsumeChangePasswordFailure(email); err != nil {
+		t.Fatalf("ConsumeChangePasswordFailure: %v", err)
 	}
 	for i := 0; i < loginFailDailyMax; i++ {
 		if err := b.RecordLoginFail(email); err != nil {
@@ -327,7 +410,7 @@ func TestBudget_StateFileHasNoPlaintextEmail(t *testing.T) {
 		t.Fatalf("读状态文件: %v", err)
 	}
 	if strings.Contains(string(data), email) || strings.Contains(string(data), "@") {
-		t.Errorf("状态文件不得含明文邮箱: %s", data)
+		t.Error("状态文件不得含明文邮箱")
 	}
 	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
 		t.Errorf("换键后 OTP 60s 冷却应仍生效: %v", err)
@@ -357,7 +440,7 @@ func TestBudget_MigratesPlaintextEmailKeys(t *testing.T) {
 		t.Fatalf("读状态文件: %v", err)
 	}
 	if strings.Contains(string(data), email) {
-		t.Errorf("迁移后状态文件不得含明文邮箱: %s", data)
+		t.Error("迁移后状态文件不得含明文邮箱")
 	}
 	if err := b.CheckOTP(email); !errors.Is(err, ErrBlocked) {
 		t.Errorf("迁移后 OTP 60s 冷却应仍生效: %v", err)
