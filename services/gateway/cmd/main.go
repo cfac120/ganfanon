@@ -221,15 +221,20 @@ func serve(
 	business, admin *http.Server, shuttingDown *atomic.Bool, grace time.Duration,
 	release []func(),
 ) error {
+	// 全局 logger 只在同步段取一次，goroutine 内一律用捕获的局部变量：监听失败分支下 serve 收到第一个
+	// 错误即返回，runMain 的 defer logCleanup() 与测试 cleanup（testutil.ObserverLogger → restoreLogger）
+	// 随即把全局 logger 复位；此时尚未调度的那个监听 goroutine 若再取 logger.L() 会命中 pkg/logger 的
+	// fail-fast panic（L13）——goroutine 内 panic 不可恢复，直接拖垮进程（CI 曾以 unit-test 偶发失败暴露）。
+	log := logger.L()
 	errCh := make(chan error, 2)
 	go func() {
-		logger.L().Info("gateway: business listening", zap.String("addr", business.Addr))
+		log.Info("gateway: business listening", zap.String("addr", business.Addr))
 		if err := business.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("business listener: %w", err)
 		}
 	}()
 	go func() {
-		logger.L().Info("gateway: admin listening", zap.String("addr", admin.Addr))
+		log.Info("gateway: admin listening", zap.String("addr", admin.Addr))
 		if err := admin.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("admin listener: %w", err)
 		}
