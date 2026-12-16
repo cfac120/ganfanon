@@ -87,8 +87,7 @@ func noStore(c *gin.Context) { c.Header("Cache-Control", "no-store") }
 func respondError(c *gin.Context, err error) {
 	auditFallback(c, err)
 	traceID := apperr.TraceIDFromCtx(c.Request.Context())
-	var re *order.ReadonlyRejectError
-	if errors.As(err, &re) {
+	if re, ok := errors.AsType[*order.ReadonlyRejectError](err); ok {
 		c.JSON(re.AppErr.HTTPStatus, apperr.NewErrorResponseWithDetails(&re.AppErr, traceID, re.Details))
 		return
 	}

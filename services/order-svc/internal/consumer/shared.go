@@ -177,10 +177,9 @@ const (
 
 // sessionBackoff 连续第 failures 次会话失败后的等待时长。
 func sessionBackoff(failures int) time.Duration {
-	base := sessionRetryBaseDelay << min(failures-1, 5) // 1s<<5 已超上限，更大的位移无意义
-	if base > sessionRetryMaxDelay {
-		base = sessionRetryMaxDelay
-	}
+	base := min(
+		// 1s<<5 已超上限，更大的位移无意义
+		sessionRetryBaseDelay<<min(failures-1, 5), sessionRetryMaxDelay)
 	jitter := time.Duration(rand.Int64N(int64(base) / 5))
 	return min(base+jitter, sessionRetryMaxDelay)
 }
