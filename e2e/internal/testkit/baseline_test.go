@@ -58,7 +58,9 @@ func TestRecordBaseline_WritesBaselineAndCurrentOnFailure(t *testing.T) {
 		t.Fatalf("未失败时只应有 baseline 一行, got %d", n)
 	}
 
-	kit.dumpBaselines()
+	if err := kit.dumpBaselines(); err != nil {
+		t.Fatalf("dumpBaselines: %v", err)
+	}
 	lines := readStateLines(t, dir)
 	if len(lines) != 2 {
 		t.Fatalf("失败后应有 baseline + current 两行, got %d", len(lines))
@@ -95,7 +97,9 @@ func TestRecordBaseline_GetterErrorRecorded(t *testing.T) {
 	if err := kit.RecordBaseline("order ORD-2", "ORD-2", ro); err != nil {
 		t.Fatalf("RecordBaseline: %v", err)
 	}
-	kit.dumpBaselines()
+	if err := kit.dumpBaselines(); err != nil {
+		t.Fatalf("dumpBaselines: %v", err)
+	}
 	lines := readStateLines(t, dir)
 	if len(lines) != 2 || lines[1].Error == "" {
 		t.Fatalf("getter 失败应记入 current.error: %+v", lines)
