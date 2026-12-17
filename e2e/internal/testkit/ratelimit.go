@@ -233,14 +233,32 @@ func migratePlaintextEmailKeys(s *budgetState) bool {
 }
 
 func (b *Budget) save() error {
-	if err := os.MkdirAll(filepath.Dir(b.statePath), 0o755); err != nil {
+	dir := filepath.Dir(b.statePath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.Marshal(b.state)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(b.statePath, data, 0o644)
+	tmp, err := os.CreateTemp(dir, ".budget-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, b.statePath)
 }
 
 func dayKey(t time.Time) string { return t.In(shanghai).Format("20060102") }

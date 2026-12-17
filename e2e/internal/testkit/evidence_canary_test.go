@@ -15,8 +15,14 @@ import (
 func TestEvidenceDirCanarySearch(t *testing.T) {
 	canaries := []string{
 		"CANARY-ACCESS", "CANARY-REFRESH", "CANARY-COOKIE", "CANARY-PASSWORD", "012345", "canary@e2e.invalid",
+		"CANARY-TRUNC-AT", "CANARY-TRUNC-PW",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/truncated" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"access_token":"CANARY-TRUNC-AT","password":"CANARY-TRUNC-PW`))
+			return
+		}
 		w.Header().Set("Set-Cookie", "session=CANARY-COOKIE")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"access_token":"CANARY-ACCESS","refresh_token":"CANARY-REFRESH",` +
@@ -31,8 +37,10 @@ func TestEvidenceDirCanarySearch(t *testing.T) {
 	t.Setenv("E2E_BASE_URL", srv.URL)
 	kit := New(t)
 
-	if _, err := kit.HTTP.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/api/v1/users/me"}); err != nil {
-		t.Fatalf("Do: %v", err)
+	for _, path := range []string{"/api/v1/users/me", "/api/v1/truncated"} {
+		if _, err := kit.HTTP.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: path}); err != nil {
+			t.Fatalf("Do(%s): %v", path, err)
+		}
 	}
 	if err := kit.SaveState(StateCurrent, "login", "ORD-1", map[string]any{
 		"access_token": "CANARY-ACCESS",

@@ -78,9 +78,15 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if asyncTimeout <= 0 {
+		return nil, fmt.Errorf("E2E_ASYNC_TIMEOUT=%v 非法：须为正时长", asyncTimeout)
+	}
 	rateLimitRPS, err := envInt("E2E_RATE_LIMIT_RPS", 8)
 	if err != nil {
 		return nil, err
+	}
+	if rateLimitRPS < 1 || rateLimitRPS > 9 {
+		return nil, fmt.Errorf("E2E_RATE_LIMIT_RPS=%d 非法：须在 1–9（低于 gateway IP 桶 10 rps）", rateLimitRPS)
 	}
 	negativeLoginBudget, err := envInt("E2E_NEGATIVE_LOGIN_BUDGET", 15)
 	if err != nil {
@@ -108,22 +114,25 @@ func Load() (*Config, error) {
 		JWTSecret:              os.Getenv("E2E_JWT_SECRET"),
 	}
 
-	// URL 键：默认 loopback，拒绝非法 URL 与非本地地址（远程复用须后续显式许可）。
+	// URL 键：默认 loopback，拒绝非法 URL、不支持协议与非本地地址（远程复用须后续显式许可）。
+	httpSchemes := []string{"http", "https"}
+	wsSchemes := []string{"ws", "wss"}
 	urlKeys := []struct {
-		env string
-		def string
-		dst *string
+		env     string
+		def     string
+		dst     *string
+		schemes []string
 	}{
-		{"E2E_BASE_URL", "http://127.0.0.1:8080", &cfg.BaseURL},
-		{"E2E_WS_URL", "ws://127.0.0.1:8089/ws/chat", &cfg.WSURL},
-		{"E2E_MAILPIT_URL", "http://127.0.0.1:8025", &cfg.MailpitURL},
-		{"E2E_ES_URL", "http://127.0.0.1:9200", &cfg.ESURL},
-		{"E2E_PROMETHEUS_URL", "http://127.0.0.1:9090", &cfg.PrometheusURL},
-		{"E2E_JAEGER_URL", "http://127.0.0.1:16686", &cfg.JaegerURL},
+		{"E2E_BASE_URL", "http://127.0.0.1:8080", &cfg.BaseURL, httpSchemes},
+		{"E2E_WS_URL", "ws://127.0.0.1:8089/ws/chat", &cfg.WSURL, wsSchemes},
+		{"E2E_MAILPIT_URL", "http://127.0.0.1:8025", &cfg.MailpitURL, httpSchemes},
+		{"E2E_ES_URL", "http://127.0.0.1:9200", &cfg.ESURL, httpSchemes},
+		{"E2E_PROMETHEUS_URL", "http://127.0.0.1:9090", &cfg.PrometheusURL, httpSchemes},
+		{"E2E_JAEGER_URL", "http://127.0.0.1:16686", &cfg.JaegerURL, httpSchemes},
 	}
 	for _, uk := range urlKeys {
 		raw := envOr(uk.env, uk.def)
-		if err := validateLoopbackURL(raw); err != nil {
+		if err := validateLoopbackURL(raw, uk.schemes...); err != nil {
 			return nil, fmt.Errorf("%s: %w", uk.env, err)
 		}
 		*uk.dst = raw
@@ -184,14 +193,25 @@ func insideDir(child, parent string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
 }
 
-// validateLoopbackURL 拒绝非法 URL 与非 loopback 主机（默认只允许本地，总述 §5.4）。
-func validateLoopbackURL(raw string) error {
+// validateLoopbackURL 拒绝非法 URL、非允许协议与非 loopback 主机（默认只允许本地，总述 §5.4）。
+func validateLoopbackURL(raw string, allowedSchemes ...string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("非法 URL")
 	}
 	if u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("URL 缺 scheme 或 host")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	schemeOK := false
+	for _, s := range allowedSchemes {
+		if scheme == s {
+			schemeOK = true
+			break
+		}
+	}
+	if !schemeOK {
+		return fmt.Errorf("URL scheme %q 不受支持（须为 %s）", u.Scheme, strings.Join(allowedSchemes, "/"))
 	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("URL 不得携带用户信息、query 或 fragment")
@@ -204,7 +224,7 @@ func validateLoopbackURL(raw string) error {
 }
 
 func isLoopbackHost(host string) bool {
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
