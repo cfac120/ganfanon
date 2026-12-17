@@ -14,12 +14,37 @@ func TestIsReadOnlyGrant(t *testing.T) {
 		{"GRANT UPDATE ON `user_db`.* TO `e2e_ro_user`@`%`", false},
 		{"GRANT DELETE ON `user_db`.* TO `e2e_ro_user`@`%`", false},
 		{"GRANT SELECT ON `user_db`.`users` TO `e2e_ro_user`@`%`", false}, // 表级（非 .*）不在只读账号口径
+		{"GRANT SELECT ON *.* TO `e2e_ro_user`@`%`", false},
+		{"GRANT SELECT ON `user_db`.* TO `e2e_ro_user`@`%` WITH GRANT OPTION", false},
+		{"GRANT USAGE ON *.* TO `e2e_ro_user`@`%` WITH GRANT OPTION", false},
 		{"GRANT CREATE USER ON *.* TO `e2e_ro_user`@`%`", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.grant, func(t *testing.T) {
 			if got := IsReadOnlyGrant(tt.grant); got != tt.want {
 				t.Errorf("IsReadOnlyGrant(%q) = %v, want %v", tt.grant, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsReadOnlyGrantForDB(t *testing.T) {
+	tests := []struct {
+		grant string
+		db    string
+		want  bool
+	}{
+		{"GRANT USAGE ON *.* TO `e2e_ro_user`@`%`", "user_db", true},
+		{"GRANT SELECT ON `user_db`.* TO `e2e_ro_user`@`%`", "user_db", true},
+		{"GRANT SELECT ON user_db.* TO `e2e_ro_user`@`%`", "user_db", true},
+		{"GRANT SELECT ON `order_db`.* TO `e2e_ro_user`@`%`", "user_db", false},
+		{"GRANT SELECT ON *.* TO `e2e_ro_user`@`%`", "user_db", false},
+		{"GRANT SELECT ON `user_db`.* TO `e2e_ro_user`@`%` WITH GRANT OPTION", "user_db", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.grant, func(t *testing.T) {
+			if got := IsReadOnlyGrantForDB(tt.grant, tt.db); got != tt.want {
+				t.Errorf("IsReadOnlyGrantForDB(%q, %q) = %v, want %v", tt.grant, tt.db, got, tt.want)
 			}
 		})
 	}

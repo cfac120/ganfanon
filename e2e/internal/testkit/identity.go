@@ -45,6 +45,7 @@ type AcceptanceEvidence struct {
 	SalesChatMessage    bool   `json:"sales_chat_message"`
 	DuplicateAckSameSeq bool   `json:"duplicate_ack_same_seq"`
 	DuplicateNewSeq     bool   `json:"duplicate_new_seq"`
+	FollowUpSeq         uint64 `json:"follow_up_seq"`
 	HelperSalesDisabled bool   `json:"helper_sales_disabled"`
 }
 
@@ -150,6 +151,9 @@ func registerIdentity(ctx context.Context, kit *Kit, f *Factory, role, label str
 	if err := CheckStatus(otpResp, http.StatusNoContent); err != nil {
 		return nil, nil, fmt.Errorf("OTP 发送: %w", err)
 	}
+	if err := CheckNoBody(otpResp); err != nil {
+		return nil, nil, fmt.Errorf("OTP 发送: %w", err)
+	}
 	mailpit := NewMailpitClient(kit.Cfg.MailpitURL)
 	msg, err := mailpit.WaitForMessage(ctx, kit.RunID, email, "Your verification code", AsyncConvergeBudget)
 	if err != nil {
@@ -215,6 +219,9 @@ func RegisterCustomer(ctx context.Context, kit *Kit, f *Factory, label string, s
 	if err != nil {
 		return nil, nil, err
 	}
+	if res.UserID == "" || res.CertID == "" || res.Role != "customer" || res.AccountStatus != "active" {
+		return nil, nil, fmt.Errorf("客户注册响应身份/证书状态不符: user_id=%q role=%q status=%q cert_id=%q", res.UserID, res.Role, res.AccountStatus, res.CertID)
+	}
 	loginResp, err := a.login(ctx, a.password)
 	if err != nil {
 		return nil, nil, err
@@ -222,8 +229,13 @@ func RegisterCustomer(ctx context.Context, kit *Kit, f *Factory, label string, s
 	if loginResp.Status != http.StatusOK {
 		return nil, nil, fmt.Errorf("客户登录失败 status=%d", loginResp.Status)
 	}
-	if _, err := a.Me(ctx); err != nil {
+	me, err := a.Me(ctx)
+	if err != nil {
 		return nil, nil, err
+	}
+	if me.UserID != res.UserID || me.Role != "customer" || me.Status != "active" ||
+		me.CertID == nil || *me.CertID != res.CertID || me.CertStatus == nil || *me.CertStatus != "active" {
+		return nil, nil, fmt.Errorf("客户 users/me 身份/证书与注册响应不符")
 	}
 	return a, res, nil
 }
@@ -234,6 +246,9 @@ func SetupSupplier(ctx context.Context, kit *Kit, admin *Actor, f *Factory, labe
 	a, res, err := registerIdentity(ctx, kit, f, "supplier", label, spec, "")
 	if err != nil {
 		return nil, err
+	}
+	if res.UserID == "" || res.CertID == "" || res.Role != "supplier" {
+		return nil, fmt.Errorf("供应商注册响应身份/证书不符: user_id=%q role=%q cert_id=%q", res.UserID, res.Role, res.CertID)
 	}
 	if res.AccountStatus != "pending_review" {
 		return nil, fmt.Errorf("供应商注册状态 = %q, want pending_review", res.AccountStatus)
@@ -308,10 +323,14 @@ func CreateEmployee(ctx context.Context, kit *Kit, sa *Actor, f *Factory, role, 
 	}
 	var item struct {
 		UserID             string `json:"user_id"`
+		Role               string `json:"role"`
 		MustChangePassword bool   `json:"must_change_password"`
 	}
 	if err := json.Unmarshal(resp.Body, &item); err != nil {
 		return nil, fmt.Errorf("解码员工创建响应: %w", err)
+	}
+	if item.UserID == "" || item.Role != role {
+		return nil, fmt.Errorf("员工 %s 创建响应身份不符: user_id=%q role=%q want_role=%q", label, item.UserID, item.Role, role)
 	}
 	if !item.MustChangePassword {
 		return nil, fmt.Errorf("员工 %s 创建响应 must_change_password != true", label)

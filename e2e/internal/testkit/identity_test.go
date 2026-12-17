@@ -1,6 +1,10 @@
 package testkit
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+)
 
 func TestPickUnboundLanguage(t *testing.T) {
 	tests := []struct {
@@ -67,4 +71,65 @@ func containsStr(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestValidateMeViewUTC(t *testing.T) {
+	issued := "2026-12-17T14:12:03.123Z"
+	valid := &MeView{CreatedAt: "2026-12-17T14:12:03Z", CertIssuedAt: &issued}
+	if err := validateMeView(valid); err != nil {
+		t.Errorf("UTC users/me 应通过: %v", err)
+	}
+	badCreated := *valid
+	badCreated.CreatedAt = "2026-12-17T22:12:03+08:00"
+	if err := validateMeView(&badCreated); err == nil {
+		t.Error("created_at 非 UTC 应拒绝")
+	}
+	badIssued := *valid
+	badIssued.CertIssuedAt = &badCreated.CreatedAt
+	if err := validateMeView(&badIssued); err == nil {
+		t.Error("cert_issued_at 非 UTC 应拒绝")
+	}
+}
+
+func TestValidateCustomerViewUTC(t *testing.T) {
+	bound := "2026-12-17T14:12:03.123Z"
+	valid := &CustomerView{CreatedAt: "2026-12-17T14:12:03Z", SalesBoundAt: &bound}
+	if err := validateCustomerView(valid); err != nil {
+		t.Errorf("UTC 客户详情应通过: %v", err)
+	}
+	badCreated := *valid
+	badCreated.CreatedAt = "2026-12-17 14:12:03"
+	if err := validateCustomerView(&badCreated); err == nil {
+		t.Error("客户 created_at 非 ISO8601 UTC 应拒绝")
+	}
+	badBound := *valid
+	badBound.SalesBoundAt = &badCreated.CreatedAt
+	if err := validateCustomerView(&badBound); err == nil {
+		t.Error("sales_bound_at 非 ISO8601 UTC 应拒绝")
+	}
+}
+
+func TestValidateEmployeeViewUTC(t *testing.T) {
+	disabled := "2026-12-17T14:12:03.123Z"
+	valid := &EmployeeView{CreatedAt: "2026-12-17T14:12:03Z", DisabledAt: &disabled}
+	if err := validateEmployeeView(valid); err != nil {
+		t.Errorf("UTC 员工详情应通过: %v", err)
+	}
+	badDisabled := *valid
+	badDisabled.DisabledAt = &disabled
+	*badDisabled.DisabledAt = "2026-12-17T22:12:03+08:00"
+	if err := validateEmployeeView(&badDisabled); err == nil {
+		t.Error("disabled_at 非 UTC 应拒绝")
+	}
+}
+
+func TestActorDoUnauthenticatedMasksEmail(t *testing.T) {
+	a := &Actor{Email: "alice@example.invalid"}
+	_, err := a.Do(context.Background(), RequestSpec{})
+	if err == nil {
+		t.Fatal("未登录 Actor.Do 应返回错误")
+	}
+	if strings.Contains(err.Error(), a.Email) || !strings.Contains(err.Error(), "a***@example.invalid") {
+		t.Errorf("未登录错误未按口径掩码邮箱: %v", err)
+	}
 }

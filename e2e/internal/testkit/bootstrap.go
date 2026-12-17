@@ -137,6 +137,9 @@ func selfHealBootstrap(ctx context.Context, kit *Kit, email, configPwd string) e
 	if err := CheckStatus(sendResp, http.StatusNoContent); err != nil {
 		return fmt.Errorf("发送重置 OTP: %w", err)
 	}
+	if err := CheckNoBody(sendResp); err != nil {
+		return fmt.Errorf("发送重置 OTP: %w", err)
+	}
 	msg, err := mailpit.WaitForNewMessageTo(ctx, baseline, email, "Your password reset code", AsyncConvergeBudget)
 	if err != nil {
 		return fmt.Errorf("取重置 OTP 邮件（账号可能不存在，须先 seedadmin）: %w", err)

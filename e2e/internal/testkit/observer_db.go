@@ -80,23 +80,46 @@ func (o *Observers) CheckReadOnly(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("观察账号 %s SHOW GRANTS: %w", svc, err)
 		}
+		if len(grants) != 2 {
+			return fmt.Errorf("观察账号 %s 授权条数 = %d, want 2（USAGE + 本库 SELECT）", svc, len(grants))
+		}
 		for _, g := range grants {
-			if !IsReadOnlyGrant(g) {
-				return fmt.Errorf("观察账号 %s 含非 SELECT 授权（须仅只读）: %s", svc, g)
+			if !IsReadOnlyGrantForDB(g, svc+"_db") {
+				return fmt.Errorf("观察账号 %s 含非本库 SELECT 授权（须仅只读）: %s", svc, g)
 			}
 		}
 	}
 	return nil
 }
 
-// IsReadOnlyGrant 判定一条 SHOW GRANTS 语句是否仅只读：USAGE（无权限基线）或库级 SELECT。
-// 任何写权限（INSERT/UPDATE/DELETE/ALL 等）或列级/表级之外的授权一律拒绝。e2e-bootstrap 验证同款复用。
+// IsReadOnlyGrant 判定一条 SHOW GRANTS 语句是否仅只读：USAGE（无权限基线）或特定库级 SELECT。
+// GRANT OPTION、全局 SELECT 与其他任何权限一律拒绝。
 func IsReadOnlyGrant(g string) bool {
+	return IsReadOnlyGrantForDB(g, "")
+}
+
+// IsReadOnlyGrantForDB 在 IsReadOnlyGrant 基础上要求 SELECT 仅授予 dbName 对应数据库。
+func IsReadOnlyGrantForDB(g, dbName string) bool {
 	upper := strings.ToUpper(g)
+	if strings.Contains(upper, "WITH GRANT OPTION") {
+		return false
+	}
 	if strings.Contains(upper, "GRANT USAGE ON *.*") {
 		return true
 	}
-	return strings.HasPrefix(upper, "GRANT SELECT ON ") && strings.Contains(g, ".*")
+	if !strings.HasPrefix(upper, "GRANT SELECT ON ") {
+		return false
+	}
+	if strings.HasPrefix(upper, "GRANT SELECT ON *.*") {
+		return false
+	}
+	if dbName != "" {
+		db := strings.ToUpper(dbName)
+		return strings.HasPrefix(upper, "GRANT SELECT ON `"+db+"`.*") ||
+			strings.HasPrefix(upper, "GRANT SELECT ON "+db+".*")
+	}
+	return strings.HasPrefix(upper, "GRANT SELECT ON `") && strings.Contains(upper, "`.*") ||
+		strings.Contains(upper, ".*")
 }
 
 func (o *Observers) showGrants(ctx context.Context, db *sql.DB) ([]string, error) {
