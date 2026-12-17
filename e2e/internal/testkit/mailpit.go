@@ -117,10 +117,13 @@ func (c *MailpitClient) WaitForMessage(ctx context.Context, runID, recipient, su
 				continue
 			}
 			for _, addr := range msgs[i].Recipients() {
-				if addr != recipient {
+				// 收件人/RunID 匹配大小写不敏感：服务端把邮箱归一化为小写投递，而 RunID 值域允许大写
+				// （config runIDRe），故按小写比较，避免大写 RunID/邮箱令检索全部跳过而超时。
+				if !strings.EqualFold(addr, recipient) {
 					continue
 				}
-				if runID != "" && !strings.Contains(addr, runID) && !strings.Contains(subject, runID) {
+				if runID != "" && !strings.Contains(strings.ToLower(addr), strings.ToLower(runID)) &&
+					!strings.Contains(strings.ToLower(subject), strings.ToLower(runID)) {
 					continue
 				}
 				foundID = msgs[i].ID
@@ -131,6 +134,54 @@ func (c *MailpitClient) WaitForMessage(ctx context.Context, runID, recipient, su
 	})
 	if err != nil {
 		return nil, fmt.Errorf("等待邮件（recipient=%s subject=%q）: %w", MaskEmailInString(recipient), subject, err)
+	}
+	msg, err := c.GetMessage(ctx, foundID)
+	if err != nil {
+		return nil, fmt.Errorf("取邮件详情（id=%s）: %w", foundID, err)
+	}
+	return msg, nil
+}
+
+// SnapshotMessageIDs 取当前 Mailpit 默认窗口内邮件 ID 集合，供「动作前后差值」检索新邮件（纪律 3）。
+// 新到邮件为最新、必在默认窗口内，故无需分页全量即可作 baseline。
+// 用于收件人为跨轮共享固定邮箱（如引导管理员，地址不含 RunID）的重置 OTP——WaitForMessage 的
+// RunID 过滤无法匹配这类地址，改以 baseline 差值避免读到历史邮件。
+func (c *MailpitClient) SnapshotMessageIDs(ctx context.Context) (map[string]bool, error) {
+	msgs, err := c.ListMessages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool, len(msgs))
+	for i := range msgs {
+		ids[msgs[i].ID] = true
+	}
+	return ids, nil
+}
+
+// WaitForNewMessageTo 按收件人 + 主题有界轮询 baseline 之后**新到**的邮件（ID ∉ baseline），
+// 命中后取详情返回。首次立即检查；不依赖 RunID 入地址，适用于固定共享邮箱。
+func (c *MailpitClient) WaitForNewMessageTo(ctx context.Context, baseline map[string]bool, recipient, subject string, budget time.Duration) (*MailMessage, error) {
+	var foundID string
+	err := Eventually(ctx, budget, 500*time.Millisecond, func() (bool, string, error) {
+		msgs, err := c.ListMessages(ctx)
+		if err != nil {
+			return false, "", err
+		}
+		for i := range msgs {
+			if msgs[i].Subject != subject || baseline[msgs[i].ID] {
+				continue
+			}
+			for _, addr := range msgs[i].Recipients() {
+				if strings.EqualFold(addr, recipient) {
+					foundID = msgs[i].ID
+					return true, foundID, nil
+				}
+			}
+		}
+		return false, "no new matching message", nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("等待新邮件（recipient=%s subject=%q）: %w", MaskEmailInString(recipient), subject, err)
 	}
 	msg, err := c.GetMessage(ctx, foundID)
 	if err != nil {

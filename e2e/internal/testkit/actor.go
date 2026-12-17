@@ -1,0 +1,242 @@
+package testkit
+
+import (
+	"context"
+	"crypto/rsa"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+// Actor 是一个测试身份句柄：持有当前口令与双 token（仅内存，绝不入证据/日志）、账号级 HTTP
+// 客户端（按 user_id 计角色桶），客户/供应商另持 RSA 私钥与 cert_id（阶段 4.4：私钥绝不从日志/DB 恢复）。
+// 所有认证请求经 Do 自动注入 Authorization；公开请求（登录/注册/OTP）经 kit.HTTP。
+type Actor struct {
+	kit *Kit
+
+	UserID     string
+	Email      string
+	Name       string
+	Role       string
+	RegionID   int
+	Country    string
+	Language   string
+	EmployeeNo string // 员工持有；客户/供应商为空
+	CertID     string // 客户/供应商持有；员工为空
+	RSAKey     *rsa.PrivateKey
+
+	password           string
+	accessToken        string
+	refreshToken       string
+	mustChangePassword bool
+	http               *Client
+}
+
+// MeView 是 GET /api/v1/users/me 响应（U23 权威 15 字段；可空列以指针承载 JSON null）。
+type MeView struct {
+	UserID             string  `json:"user_id"`
+	Email              string  `json:"email"`
+	Name               string  `json:"name"`
+	Role               string  `json:"role"`
+	Language           string  `json:"language"`
+	Country            string  `json:"country"`
+	RegionID           int     `json:"region_id"`
+	RegionName         string  `json:"region_name"`
+	Status             string  `json:"status"`
+	MustChangePassword bool    `json:"must_change_password"`
+	SalesID            *string `json:"sales_id"`
+	CertID             *string `json:"cert_id"`
+	CertStatus         *string `json:"cert_status"`
+	CertIssuedAt       *string `json:"cert_issued_at"`
+	CreatedAt          string  `json:"created_at"`
+}
+
+// CustomerView 是客户列表项/详情/换绑响应（U16/U17 同构 10 字段）。
+type CustomerView struct {
+	UserID       string  `json:"user_id"`
+	Email        string  `json:"email"`
+	Name         string  `json:"name"`
+	RegionID     int     `json:"region_id"`
+	Country      string  `json:"country"`
+	Language     string  `json:"language"`
+	Status       string  `json:"status"`
+	SalesID      *string `json:"sales_id"`
+	SalesBoundAt *string `json:"sales_bound_at"`
+	CreatedAt    string  `json:"created_at"`
+}
+
+// Tag 是供应商能力标签（U9：L1 材质 category + quality_standard 0–5）。
+type Tag struct {
+	Category        string `json:"category"`
+	QualityStandard int    `json:"quality_standard"`
+}
+
+// loginTokens 是登录响应（U6 权威清单）。token 仅内存持有。
+type loginTokens struct {
+	AccessToken        string `json:"access_token"`
+	RefreshToken       string `json:"refresh_token"`
+	ExpiresIn          int    `json:"expires_in"`
+	MustChangePassword bool   `json:"must_change_password"`
+}
+
+// Do 以当前 access token 发认证请求（账号级限速）。未登录即报错。
+func (a *Actor) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error) {
+	if a.http == nil || a.accessToken == "" {
+		return nil, fmt.Errorf("actor %s 未登录，无法发认证请求", a.Email)
+	}
+	if spec.Header == nil {
+		spec.Header = http.Header{}
+	}
+	spec.Header.Set("Authorization", "Bearer "+a.accessToken)
+	return a.http.Do(ctx, spec)
+}
+
+// Me 取当前用户信息（U23）。
+func (a *Actor) Me(ctx context.Context) (*MeView, error) {
+	resp, err := a.Do(ctx, RequestSpec{Method: http.MethodGet, Path: "/api/v1/users/me", BusinessID: a.UserID})
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckStatus(resp, http.StatusOK); err != nil {
+		return nil, fmt.Errorf("users/me: %w", err)
+	}
+	var me MeView
+	if err := json.Unmarshal(resp.Body, &me); err != nil {
+		return nil, fmt.Errorf("解码 users/me: %w", err)
+	}
+	return &me, nil
+}
+
+// login 经公开登录入口取双 token 并建账号级 client（成功登录不消耗负向登录预算，U5）。
+// 失败返回原始响应供调用方按状态分支（401 凭证不符 / 403 状态拒绝 / 429 锁定）。
+func (a *Actor) login(ctx context.Context, password string) (*RawResponse, error) {
+	body, err := json.Marshal(map[string]string{"email": a.Email, "password": password})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := a.kit.HTTP.Do(ctx, RequestSpec{
+		Method: http.MethodPost, Path: "/api/v1/auth/login", Body: body,
+		Header: http.Header{"Content-Type": []string{"application/json"}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status != http.StatusOK {
+		return resp, nil
+	}
+	var tk loginTokens
+	if err := json.Unmarshal(resp.Body, &tk); err != nil {
+		return nil, fmt.Errorf("解码登录响应: %w", err)
+	}
+	if tk.AccessToken == "" || tk.RefreshToken == "" {
+		return nil, fmt.Errorf("登录响应缺 access/refresh token")
+	}
+	userID, err := AccessTokenSubject(tk.AccessToken)
+	if err != nil {
+		return nil, fmt.Errorf("登录 token 缺本地限速所需 sub: %w", err)
+	}
+	client, err := a.kit.HTTP.ForAccount(userID)
+	if err != nil {
+		return nil, err
+	}
+	a.UserID = userID
+	a.password = password
+	a.accessToken = tk.AccessToken
+	a.refreshToken = tk.RefreshToken
+	a.mustChangePassword = tk.MustChangePassword
+	a.http = client
+	return resp, nil
+}
+
+// postChangePassword 仅提交改密（U6，204 无体）并跨秒边界，不重登。返回 nil 即服务端已落新 hash
+// 并 RevokeAll——调用方须在此刻之后立即登记口令还原（纪律 3），不得等重登成功才登记（重登可能失败）。
+func (a *Actor) postChangePassword(ctx context.Context, oldPassword, newPassword string) error {
+	body, err := json.Marshal(map[string]string{"old_password": oldPassword, "new_password": newPassword})
+	if err != nil {
+		return err
+	}
+	resp, err := a.Do(ctx, RequestSpec{
+		Method: http.MethodPost, Path: "/api/v1/auth/change-password", Body: body,
+		Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: a.UserID,
+	})
+	if err != nil {
+		return err
+	}
+	if err := CheckStatus(resp, http.StatusNoContent); err != nil {
+		return fmt.Errorf("change-password: %w", err)
+	}
+	if err := CheckNoBody(resp); err != nil {
+		return fmt.Errorf("change-password: %w", err)
+	}
+	// GC37/J10：吊销时间戳与新 token iat 均为秒粒度，「iat 不晚于 revoked_at（含同秒）」fail-closed 拒绝。
+	// 改密 RevokeAll 落在秒 T，若同秒重登新 token iat==T 会被 M4 拒（token has been revoked）；
+	// 须跨过秒边界再重登（有界等待，非异步收敛 sleep）。
+	waitNextSecond()
+	return nil
+}
+
+// changePassword 改密（U6，204）成功后以新口令重新登录（改密吊销全部会话，须重登）。
+func (a *Actor) changePassword(ctx context.Context, oldPassword, newPassword string) error {
+	if err := a.postChangePassword(ctx, oldPassword, newPassword); err != nil {
+		return err
+	}
+	loginResp, err := a.login(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+	if loginResp.Status != http.StatusOK {
+		return fmt.Errorf("改密后重登失败 status=%d", loginResp.Status)
+	}
+	return nil
+}
+
+// waitNextSecond 有界等待至客户端时钟跨过当前秒（最多 3s），使后续签发的 token iat 严格晚于
+// 同秒发生的 RevokeAll 吊销时间戳（GC37 含同秒 fail-closed）。客户端与服务端共享宿主时钟。
+func waitNextSecond() {
+	startSec := time.Now().Unix()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Unix() == startSec && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// RefreshTokens 经 refresh 入口续期（U6 rotation）。
+func (a *Actor) RefreshTokens(ctx context.Context) error {
+	body, err := json.Marshal(map[string]string{"refresh_token": a.refreshToken})
+	if err != nil {
+		return err
+	}
+	resp, err := a.kit.HTTP.Do(ctx, RequestSpec{
+		Method: http.MethodPost, Path: "/api/v1/auth/refresh", Body: body,
+		Header: http.Header{"Content-Type": []string{"application/json"}},
+	})
+	if err != nil {
+		return err
+	}
+	if err := CheckStatus(resp, http.StatusOK); err != nil {
+		return fmt.Errorf("refresh: %w", err)
+	}
+	var tk loginTokens
+	if err := json.Unmarshal(resp.Body, &tk); err != nil {
+		return fmt.Errorf("解码 refresh 响应: %w", err)
+	}
+	if tk.AccessToken == "" || tk.RefreshToken == "" {
+		return fmt.Errorf("refresh 响应缺 access/refresh token")
+	}
+	a.accessToken = tk.AccessToken
+	a.refreshToken = tk.RefreshToken
+	return nil
+}
+
+// Logout 登出（U6，204 无体）。
+func (a *Actor) Logout(ctx context.Context) error {
+	resp, err := a.Do(ctx, RequestSpec{Method: http.MethodPost, Path: "/api/v1/auth/logout", BusinessID: a.UserID})
+	if err != nil {
+		return err
+	}
+	if err := CheckStatus(resp, http.StatusNoContent); err != nil {
+		return fmt.Errorf("logout: %w", err)
+	}
+	return CheckNoBody(resp)
+}
