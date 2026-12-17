@@ -25,6 +25,11 @@ func BuildIdentityFixture(kit *Kit) (*IdentityFixture, error) {
 		return nil, err
 	}
 	fx.Bootstrap = bootstrap
+	if err := kit.RecordBaseline("active_sales", bootstrap.UserID, func() (any, error) {
+		return activeSales(ctx, bootstrap)
+	}); err != nil {
+		return nil, fmt.Errorf("记录 active sales 基线: %w", err)
+	}
 
 	// helper 验收闸门：真实注册 + WS 收发，通过后才批量生成完整 fixture（§5.1.4）。
 	acc, err := helperAcceptance(ctx, kit, f, bootstrap)
@@ -110,6 +115,9 @@ func helperAcceptance(ctx context.Context, kit *Kit, f *Factory, bootstrap *Acto
 	acc.SalesID = res.SalesID
 	acc.CertID = res.CertID
 	acc.SalesBindFallback = res.SalesBindFallback
+	if res.UserID == "" || res.CertID == "" {
+		return acc, fmt.Errorf("helper 客户注册响应缺用户或证书 ID: user_id=%q cert_id=%q", res.UserID, res.CertID)
+	}
 	if res.SalesID != helperSales.UserID || res.SalesBindFallback {
 		return acc, fmt.Errorf("helper 客户显式绑定失败: sales_id=%q fallback=%v want %q/false", res.SalesID, res.SalesBindFallback, helperSales.UserID)
 	}
@@ -117,17 +125,19 @@ func helperAcceptance(ctx context.Context, kit *Kit, f *Factory, bootstrap *Acto
 	if err != nil {
 		return acc, err
 	}
-	acc.CertActive = me.CertStatus != nil && *me.CertStatus == "active"
+	acc.CertActive = me.CertID != nil && *me.CertID == res.CertID && me.CertStatus != nil && *me.CertStatus == "active"
 	if !acc.CertActive {
-		return acc, fmt.Errorf("helper 客户证书未 active")
+		return acc, fmt.Errorf("helper 客户证书未 active 或与注册响应不符")
 	}
 
-	convID, seq, dupSame, dupNew, custChat, salesChat, err := wsAcceptance(ctx, kit, f, helperCust, helperSales)
+	var followUpSeq uint64
+	convID, seq, dupSame, dupNew, custChat, salesChat, err := wsAcceptance(ctx, kit, f, helperCust, helperSales, &followUpSeq)
 	if err != nil {
 		return acc, fmt.Errorf("WS 收发验收: %w", err)
 	}
 	acc.ConversationID = convID
 	acc.Seq = seq
+	acc.FollowUpSeq = followUpSeq
 	acc.DuplicateAckSameSeq = dupSame
 	acc.DuplicateNewSeq = dupNew
 	acc.CustomerChatMessage = custChat
@@ -148,6 +158,25 @@ func helperAcceptance(ctx context.Context, kit *Kit, f *Factory, bootstrap *Acto
 	if err := CheckStatus(disResp, http.StatusOK); err != nil {
 		return acc, fmt.Errorf("禁用 helper sales: %w", err)
 	}
+	var disabled EmployeeView
+	if err := json.Unmarshal(disResp.Body, &disabled); err != nil {
+		return acc, fmt.Errorf("解码 helper sales 禁用响应: %w", err)
+	}
+	if err := validateEmployeeView(&disabled); err != nil {
+		return acc, fmt.Errorf("helper sales 禁用响应时间字段: %w", err)
+	}
+	if disabled.UserID != helperSales.UserID || disabled.Status != "disabled" || disabled.DisabledAt == nil {
+		return acc, fmt.Errorf("helper sales 禁用响应最终状态不符: user_id=%q status=%q", disabled.UserID, disabled.Status)
+	}
+	active, err := activeSales(ctx, bootstrap)
+	if err != nil {
+		return acc, fmt.Errorf("复核 active sales 不含 helper: %w", err)
+	}
+	for _, s := range active {
+		if s.UserID == helperSales.UserID {
+			return acc, fmt.Errorf("helper sales 禁用后仍在 active 列表")
+		}
+	}
 	acc.HelperSalesDisabled = true
 
 	if err := writeAcceptanceEvidence(kit, acc); err != nil {
@@ -157,8 +186,9 @@ func helperAcceptance(ctx context.Context, kit *Kit, f *Factory, bootstrap *Acto
 }
 
 // wsAcceptance 客户与销售分别建连，客户发带本轮 client_msg_id 的 text 帧，断言 send_ack 与双方
-// chat_message 同会话/seq，重复 client_msg_id 不派生新 seq（REST 历史按本轮 ID 计数=1）。
-func wsAcceptance(ctx context.Context, kit *Kit, f *Factory, cust, sales *Actor) (convID string, seq uint64, dupSame, dupNew, custChat, salesChat bool, err error) {
+// chat_message 同会话/seq。重复帧须回既有 seq 且历史仅一条；随后正向 marker 必须取 seq+1，
+// 证明重复帧没有消耗序号，也排除重复广播被误当 marker。
+func wsAcceptance(ctx context.Context, kit *Kit, f *Factory, cust, sales *Actor, followUpSeq *uint64) (convID string, seq uint64, dupSame, dupNew, custChat, salesChat bool, err error) {
 	custWS, err := DialWS(kit.T, ctx, kit.Cfg.WSURL+"?token="+cust.accessToken, true)
 	if err != nil {
 		return "", 0, false, false, false, false, fmt.Errorf("客户 WS 建连: %w", err)
@@ -181,16 +211,21 @@ func wsAcceptance(ctx context.Context, kit *Kit, f *Factory, cust, sales *Actor)
 		return "", 0, false, false, false, false, fmt.Errorf("读 send_ack: %w", err)
 	}
 	convID, seq = ack.ConversationID, ack.Seq
+	if ack.ClientMsgID != clientMsgID || convID == "" || seq == 0 {
+		return convID, seq, false, false, false, false, fmt.Errorf("首个 send_ack 与发送帧不符: client_msg_id=%q conversation_id=%q seq=%d", ack.ClientMsgID, convID, seq)
+	}
 	var custMsg ChatMessageFrame
 	if err := custWS.ReadType(ctx, FrameChatMessage, &custMsg); err != nil {
 		return convID, seq, false, false, false, false, fmt.Errorf("客户读 chat_message: %w", err)
 	}
-	custChat = custMsg.ConversationID == convID && custMsg.Seq == seq
+	custChat = custMsg.ConversationID == convID && custMsg.Seq == seq && custMsg.ClientMsgID == clientMsgID &&
+		custMsg.Kind == "text" && custMsg.Payload == text && custMsg.SenderID == cust.UserID
 	var salesMsg ChatMessageFrame
 	if err := salesWS.ReadType(ctx, FrameChatMessage, &salesMsg); err != nil {
 		return convID, seq, false, false, custChat, false, fmt.Errorf("销售读 chat_message: %w", err)
 	}
-	salesChat = salesMsg.ConversationID == convID && salesMsg.Seq == seq
+	salesChat = salesMsg.ConversationID == convID && salesMsg.Seq == seq && salesMsg.ClientMsgID == clientMsgID &&
+		salesMsg.Kind == "text" && salesMsg.Payload == text && salesMsg.SenderID == cust.UserID
 
 	// 重复 client_msg_id：回既有 seq、不取号、不落库、不广播。
 	if err := custWS.Send(ctx, FrameSendMessage, send); err != nil {
@@ -200,18 +235,45 @@ func wsAcceptance(ctx context.Context, kit *Kit, f *Factory, cust, sales *Actor)
 	if err := custWS.ReadType(ctx, FrameSendAck, &ack2); err != nil {
 		return convID, seq, false, false, custChat, salesChat, fmt.Errorf("读重复 send_ack: %w", err)
 	}
-	dupSame = ack2.Seq == seq
-	count, err := countClientMsg(ctx, cust, convID, clientMsgID)
+	dupSame = ack2.Seq == seq && ack2.ConversationID == convID && ack2.ClientMsgID == clientMsgID
+	count, storedSeq, err := countClientMsg(ctx, cust, convID, clientMsgID)
 	if err != nil {
 		return convID, seq, dupSame, false, custChat, salesChat, err
 	}
-	dupNew = ack2.Seq != seq || count != 1
+	dupNew = !dupSame || count != 1 || storedSeq != seq
+	if dupNew {
+		return convID, seq, dupSame, true, custChat, salesChat, nil
+	}
+
+	markerID := f.ClientMsgID()
+	markerText := "e2e acceptance seq marker " + kit.RunID
+	if err := custWS.Send(ctx, FrameSendMessage, SendMessageFrame{ClientMsgID: markerID, Kind: "text", Payload: markerText}); err != nil {
+		return convID, seq, dupSame, false, custChat, salesChat, fmt.Errorf("发送 seq 正向 marker: %w", err)
+	}
+	var markerAck SendAckFrame
+	if err := custWS.ReadType(ctx, FrameSendAck, &markerAck); err != nil {
+		return convID, seq, dupSame, false, custChat, salesChat, fmt.Errorf("读 seq 正向 marker ack: %w", err)
+	}
+	*followUpSeq = markerAck.Seq
+	var custMarker, salesMarker ChatMessageFrame
+	if err := custWS.ReadType(ctx, FrameChatMessage, &custMarker); err != nil {
+		return convID, seq, dupSame, false, custChat, salesChat, fmt.Errorf("客户读 seq 正向 marker: %w", err)
+	}
+	if err := salesWS.ReadType(ctx, FrameChatMessage, &salesMarker); err != nil {
+		return convID, seq, dupSame, false, custChat, salesChat, fmt.Errorf("销售读 seq 正向 marker: %w", err)
+	}
+	dupNew = markerAck.ClientMsgID != markerID || markerAck.ConversationID != convID || markerAck.Seq != seq+1 ||
+		custMarker.ConversationID != convID || custMarker.Seq != seq+1 || custMarker.ClientMsgID != markerID ||
+		custMarker.Kind != "text" || custMarker.Payload != markerText || custMarker.SenderID != cust.UserID ||
+		salesMarker.ConversationID != convID || salesMarker.Seq != seq+1 || salesMarker.ClientMsgID != markerID ||
+		salesMarker.Kind != "text" || salesMarker.Payload != markerText || salesMarker.SenderID != cust.UserID
 	return convID, seq, dupSame, dupNew, custChat, salesChat, nil
 }
 
-// countClientMsg 经 REST 会话历史按本轮 client_msg_id 精确计数（游标分页，不做全局计数）。
-func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string) (int, error) {
+// countClientMsg 经 REST 会话历史按本轮 client_msg_id 精确计数并返回其存储 seq（游标分页，不做全局计数）。
+func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string) (int, uint64, error) {
 	count := 0
+	var storedSeq uint64
 	cursor := ""
 	for {
 		path := "/api/v1/conversations/" + convID + "/messages?limit=100"
@@ -220,23 +282,25 @@ func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string
 		}
 		resp, err := cust.Do(ctx, RequestSpec{Method: http.MethodGet, Path: path, BusinessID: convID})
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if err := CheckStatus(resp, http.StatusOK); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		var page struct {
 			Items []struct {
 				ClientMsgID string `json:"client_msg_id"`
+				Seq         uint64 `json:"seq"`
 			} `json:"items"`
 			NextCursor string `json:"next_cursor"`
 		}
 		if err := json.Unmarshal(resp.Body, &page); err != nil {
-			return 0, fmt.Errorf("解码会话历史: %w", err)
+			return 0, 0, fmt.Errorf("解码会话历史: %w", err)
 		}
 		for _, m := range page.Items {
 			if m.ClientMsgID == clientMsgID {
 				count++
+				storedSeq = m.Seq
 			}
 		}
 		if page.NextCursor == "" {
@@ -244,7 +308,7 @@ func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string
 		}
 		cursor = page.NextCursor
 	}
-	return count, nil
+	return count, storedSeq, nil
 }
 
 // registerUnboundCustomer 构造无绑定销售客户 D（§5.3 / ORD-005）：注册前自检 active 销售语言，
@@ -277,6 +341,9 @@ func registerUnboundCustomer(ctx context.Context, kit *Kit, admin *Actor, f *Fac
 	if err != nil {
 		return nil, err
 	}
+	if res.UserID == "" || res.CertID == "" || res.Role != "customer" || res.AccountStatus != "active" {
+		return nil, fmt.Errorf("客户 D 注册响应身份/证书状态不符")
+	}
 	if res.SalesID != "" {
 		return nil, fmt.Errorf("客户 D 意外绑定销售 %q（语言 %q 应不命中任何 active 销售）", res.SalesID, lang)
 	}
@@ -287,8 +354,13 @@ func registerUnboundCustomer(ctx context.Context, kit *Kit, admin *Actor, f *Fac
 	if loginResp.Status != http.StatusOK {
 		return nil, fmt.Errorf("客户 D 登录失败 status=%d", loginResp.Status)
 	}
-	if _, err := a.Me(ctx); err != nil {
+	me, err := a.Me(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if me.UserID != res.UserID || me.Role != "customer" || me.Status != "active" ||
+		me.CertID == nil || *me.CertID != res.CertID || me.CertStatus == nil || *me.CertStatus != "active" {
+		return nil, fmt.Errorf("客户 D users/me 身份/证书与注册响应不符")
 	}
 	return a, nil
 }

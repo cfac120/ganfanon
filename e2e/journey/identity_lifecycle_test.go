@@ -75,26 +75,38 @@ func TestFixtureIdentityLifecycle(t *testing.T) {
 	if acc.DuplicateNewSeq {
 		t.Errorf("重复 client_msg_id 派生了新 seq")
 	}
+	if acc.FollowUpSeq != acc.Seq+1 {
+		t.Errorf("重复 client_msg_id 后正向 marker seq = %d, want %d（证明未消耗序号）", acc.FollowUpSeq, acc.Seq+1)
+	}
 	if !acc.HelperSalesDisabled {
 		t.Errorf("专用 helper sales 未在关闭 WS 后禁用")
 	}
 
 	// --- §5.2 员工角色（均为本轮员工，已首登改密）---
-	employees := map[string]*testkit.Actor{
-		"senior_admin":  fx.SeniorAdmin,
-		"destructiveSA": fx.DestructiveSA,
-		"admin":         fx.Admin,
-		"salesA":        fx.SalesA,
-		"salesB":        fx.SalesB,
-		"inspector":     fx.Inspector,
+	employees := map[string]struct {
+		actor *testkit.Actor
+		role  string
+	}{
+		"senior_admin":  {fx.SeniorAdmin, "senior_admin"},
+		"destructiveSA": {fx.DestructiveSA, "senior_admin"},
+		"admin":         {fx.Admin, "admin"},
+		"salesA":        {fx.SalesA, "sales"},
+		"salesB":        {fx.SalesB, "sales"},
+		"inspector":     {fx.Inspector, "inspector"},
 	}
-	for name, a := range employees {
+	employeeMe := map[string]*testkit.MeView{}
+	for name, expected := range employees {
+		a := expected.actor
 		if a == nil {
 			t.Fatalf("fixture 缺员工 %s", name)
 		}
 		me, err := a.Me(ctx)
 		if err != nil {
 			t.Fatalf("员工 %s users/me 失败: %v", name, err)
+		}
+		employeeMe[name] = me
+		if me.UserID != a.UserID || me.Role != expected.role {
+			t.Errorf("员工 %s 身份不符: user_id=%q role=%q, want %q/%q", name, me.UserID, me.Role, a.UserID, expected.role)
 		}
 		if me.MustChangePassword {
 			t.Errorf("员工 %s 未完成首登改密（must_change_password=true）", name)
@@ -103,21 +115,12 @@ func TestFixtureIdentityLifecycle(t *testing.T) {
 			t.Errorf("员工 %s status = %q, want active", name, me.Status)
 		}
 	}
-	if fx.SeniorAdmin.Role != "senior_admin" || fx.DestructiveSA.Role != "senior_admin" {
-		t.Errorf("SA 角色不符: %q / %q", fx.SeniorAdmin.Role, fx.DestructiveSA.Role)
-	}
 	if fx.SeniorAdmin.UserID == fx.DestructiveSA.UserID {
 		t.Errorf("破坏性 SA 须为另一名本轮 senior_admin 员工")
 	}
-	if fx.Admin.Role != "admin" || fx.Inspector.Role != "inspector" {
-		t.Errorf("admin/inspector 角色不符")
-	}
-	if fx.SalesA.Role != "sales" || fx.SalesB.Role != "sales" {
-		t.Errorf("sales 角色不符")
-	}
 	// 销售甲/乙语言不取 en（客户 D 英语回退负向用例的前提，§5.3）。
-	if fx.SalesA.Language == "en" || fx.SalesB.Language == "en" {
-		t.Errorf("fixture 销售语言不得为 en: 甲=%q 乙=%q", fx.SalesA.Language, fx.SalesB.Language)
+	if employeeMe["salesA"].Language == "en" || employeeMe["salesB"].Language == "en" {
+		t.Errorf("fixture 销售语言不得为 en: 甲=%q 乙=%q", employeeMe["salesA"].Language, employeeMe["salesB"].Language)
 	}
 
 	// --- 客户归属：A/B 归销售甲，C 归销售乙，D 无绑定 ---
@@ -127,11 +130,14 @@ func TestFixtureIdentityLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("客户 %s users/me 失败: %v", name, err)
 		}
+		if me.UserID != a.UserID || me.Role != "customer" || me.Status != "active" {
+			t.Errorf("客户 %s 身份状态不符: user_id=%q role=%q status=%q", name, me.UserID, me.Role, me.Status)
+		}
 		if me.SalesID == nil || *me.SalesID != sales.UserID {
 			t.Errorf("客户 %s 绑定销售不符: got %v want %s", name, me.SalesID, sales.UserID)
 		}
-		if me.CertID == nil || *me.CertID == "" || me.CertStatus == nil || *me.CertStatus != "active" {
-			t.Errorf("客户 %s 证书无效: cert_id=%v cert_status=%v", name, me.CertID, me.CertStatus)
+		if me.CertID == nil || *me.CertID != a.CertID || me.CertStatus == nil || *me.CertStatus != "active" {
+			t.Errorf("客户 %s 证书无效或与注册响应不符: cert_id=%v cert_status=%v", name, me.CertID, me.CertStatus)
 		}
 	}
 	assertBound("A", fx.CustomerA, fx.SalesA)
@@ -142,8 +148,14 @@ func TestFixtureIdentityLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("客户 D users/me 失败: %v", err)
 	}
+	if meD.UserID != fx.CustomerD.UserID || meD.Role != "customer" || meD.Status != "active" {
+		t.Errorf("客户 D 身份状态不符: user_id=%q role=%q status=%q", meD.UserID, meD.Role, meD.Status)
+	}
 	if meD.SalesID != nil && *meD.SalesID != "" {
 		t.Errorf("客户 D 应无绑定销售, got %v", meD.SalesID)
+	}
+	if meD.CertID == nil || *meD.CertID != fx.CustomerD.CertID || meD.CertStatus == nil || *meD.CertStatus != "active" {
+		t.Errorf("客户 D 证书无效或与注册响应不符")
 	}
 	// 管理端待分配清单含 D（按本轮 ID 精确定位，不做全局计数）。
 	found, err := testkit.CustomerInUnassignedList(ctx, fx.Admin, fx.CustomerD.UserID)
@@ -167,26 +179,55 @@ func TestFixtureIdentityLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("供应商 %s users/me 失败: %v", name, err)
 		}
-		if me.Role != "supplier" || me.Status != "active" {
-			t.Errorf("供应商 %s role/status = %q/%q, want supplier/active", name, me.Role, me.Status)
+		if me.UserID != s.UserID || me.Role != "supplier" || me.Status != "active" {
+			t.Errorf("供应商 %s 身份状态不符: user_id=%q role=%q status=%q", name, me.UserID, me.Role, me.Status)
+		}
+		if me.CertID == nil || *me.CertID != s.CertID || me.CertStatus == nil || *me.CertStatus != "active" {
+			t.Errorf("供应商 %s 证书无效或与注册响应不符", name)
 		}
 	}
 
-	// --- 管理端绑定接口：同值幂等不刷新 sales_bound_at（§5.3 / U17）---
-	before, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
+	// --- 管理端绑定接口：真实换绑 + 同值幂等（§5.3 / U17）---
+	toB, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesB.UserID)
 	if err != nil {
-		t.Fatalf("取客户 A 详情失败: %v", err)
+		t.Fatalf("客户 A 换绑到销售乙失败: %v", err)
 	}
-	if _, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesA.UserID); err != nil {
+	if toB.SalesID == nil || *toB.SalesID != fx.SalesB.UserID {
+		t.Errorf("客户 A 换绑响应归属不符: got %v want %s", toB.SalesID, fx.SalesB.UserID)
+	}
+	afterB, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
+	if err != nil {
+		t.Fatalf("取客户 A 换绑到销售乙后的详情失败: %v", err)
+	}
+	if afterB.SalesID == nil || *afterB.SalesID != fx.SalesB.UserID {
+		t.Errorf("客户 A 换绑后最终归属不符: got %v want %s", afterB.SalesID, fx.SalesB.UserID)
+	}
+	backToA, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesA.UserID)
+	if err != nil {
+		t.Fatalf("客户 A 换绑回销售甲失败: %v", err)
+	}
+	if backToA.SalesID == nil || *backToA.SalesID != fx.SalesA.UserID {
+		t.Errorf("客户 A 换绑回销售甲的响应归属不符")
+	}
+	beforeSame, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
+	if err != nil {
+		t.Fatalf("取客户 A 同值换绑前详情失败: %v", err)
+	}
+	same, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesA.UserID)
+	if err != nil {
 		t.Fatalf("同值换绑失败: %v", err)
 	}
-	after, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
+	if same.SalesID == nil || *same.SalesID != fx.SalesA.UserID {
+		t.Errorf("客户 A 同值换绑响应归属不符")
+	}
+	afterSame, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
 	if err != nil {
-		t.Fatalf("取客户 A 详情（换绑后）失败: %v", err)
+		t.Fatalf("取客户 A 同值换绑后详情失败: %v", err)
 	}
-	if !strPtrEqual(before.SalesBoundAt, after.SalesBoundAt) {
-		t.Errorf("同值换绑刷新了 sales_bound_at: %v → %v", strPtrVal(before.SalesBoundAt), strPtrVal(after.SalesBoundAt))
+	if !strPtrEqual(beforeSame.SalesBoundAt, same.SalesBoundAt) || !strPtrEqual(beforeSame.SalesBoundAt, afterSame.SalesBoundAt) {
+		t.Errorf("同值换绑刷新了 sales_bound_at: before=%v response=%v final=%v", strPtrVal(beforeSame.SalesBoundAt), strPtrVal(same.SalesBoundAt), strPtrVal(afterSame.SalesBoundAt))
 	}
+	assertBound("A（换绑恢复后）", fx.CustomerA, fx.SalesA)
 
 	// --- 只读观察账号：SHOW GRANTS 仅含 SELECT（普通 fixture 无业务表写即证）---
 	obs, err := testkit.OpenObservers(kit)

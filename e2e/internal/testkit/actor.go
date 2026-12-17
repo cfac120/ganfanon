@@ -66,6 +66,57 @@ type CustomerView struct {
 	CreatedAt    string  `json:"created_at"`
 }
 
+// EmployeeView 是员工详情/创建/状态变更响应（U18 同构 12 字段）。
+type EmployeeView struct {
+	UserID             string  `json:"user_id"`
+	Email              string  `json:"email"`
+	Name               string  `json:"name"`
+	Role               string  `json:"role"`
+	EmployeeNo         string  `json:"employee_no"`
+	RegionID           int     `json:"region_id"`
+	Country            string  `json:"country"`
+	Language           string  `json:"language"`
+	Status             string  `json:"status"`
+	MustChangePassword bool    `json:"must_change_password"`
+	DisabledAt         *string `json:"disabled_at"`
+	CreatedAt          string  `json:"created_at"`
+}
+
+func validateUTCField(name, value string) error {
+	if err := CheckISO8601UTC(value); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+func validateOptionalUTCField(name string, value *string) error {
+	if value == nil {
+		return nil
+	}
+	return validateUTCField(name, *value)
+}
+
+func validateMeView(me *MeView) error {
+	if err := validateUTCField("created_at", me.CreatedAt); err != nil {
+		return err
+	}
+	return validateOptionalUTCField("cert_issued_at", me.CertIssuedAt)
+}
+
+func validateCustomerView(v *CustomerView) error {
+	if err := validateUTCField("created_at", v.CreatedAt); err != nil {
+		return err
+	}
+	return validateOptionalUTCField("sales_bound_at", v.SalesBoundAt)
+}
+
+func validateEmployeeView(v *EmployeeView) error {
+	if err := validateUTCField("created_at", v.CreatedAt); err != nil {
+		return err
+	}
+	return validateOptionalUTCField("disabled_at", v.DisabledAt)
+}
+
 // Tag 是供应商能力标签（U9：L1 材质 category + quality_standard 0–5）。
 type Tag struct {
 	Category        string `json:"category"`
@@ -83,7 +134,7 @@ type loginTokens struct {
 // Do 以当前 access token 发认证请求（账号级限速）。未登录即报错。
 func (a *Actor) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error) {
 	if a.http == nil || a.accessToken == "" {
-		return nil, fmt.Errorf("actor %s 未登录，无法发认证请求", a.Email)
+		return nil, fmt.Errorf("actor %s 未登录，无法发认证请求", MaskEmailInString(a.Email))
 	}
 	if spec.Header == nil {
 		spec.Header = http.Header{}
@@ -104,6 +155,9 @@ func (a *Actor) Me(ctx context.Context) (*MeView, error) {
 	var me MeView
 	if err := json.Unmarshal(resp.Body, &me); err != nil {
 		return nil, fmt.Errorf("解码 users/me: %w", err)
+	}
+	if err := validateMeView(&me); err != nil {
+		return nil, fmt.Errorf("users/me 时间字段: %w", err)
 	}
 	return &me, nil
 }

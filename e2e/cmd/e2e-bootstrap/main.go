@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,14 +30,22 @@ import (
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
 
-// observerServices 是 6 个观察库（服务名 → 库名 → 导出 env 键），与 testkit.ObserverDSNKeys 同口径。
-var observerServices = []struct{ svc, db, envKey string }{
-	{"user", "user_db", "E2E_OBSERVER_DSN_USER"},
-	{"product", "product_db", "E2E_OBSERVER_DSN_PRODUCT"},
-	{"order", "order_db", "E2E_OBSERVER_DSN_ORDER"},
-	{"sourcing", "sourcing_db", "E2E_OBSERVER_DSN_SOURCING"},
-	{"payment", "payment_db", "E2E_OBSERVER_DSN_PAYMENT"},
-	{"ca", "ca_db", "E2E_OBSERVER_DSN_CA"},
+// observerServices 是 6 个观察库（服务名 → 库名）；导出 env 键统一取 testkit.ObserverDSNKeys。
+var observerServices = []struct{ svc, db string }{
+	{"user", "user_db"},
+	{"product", "product_db"},
+	{"order", "order_db"},
+	{"sourcing", "sourcing_db"},
+	{"payment", "payment_db"},
+	{"ca", "ca_db"},
+}
+
+func observerEnvKey(svc string) (string, error) {
+	key := testkit.ObserverDSNKeys[svc]
+	if key == "" {
+		return "", fmt.Errorf("服务 %s 未在 testkit.ObserverDSNKeys 登记", svc)
+	}
+	return key, nil
 }
 
 func main() {
@@ -77,6 +86,10 @@ func run() error {
 	dsns := map[string]string{}
 	pwds := map[string]string{}
 	for _, s := range observerServices {
+		envKey, err := observerEnvKey(s.svc)
+		if err != nil {
+			return err
+		}
 		user := "e2e_ro_" + s.svc
 		pwd, err := randomPassword()
 		if err != nil {
@@ -93,13 +106,17 @@ func run() error {
 			}
 		}
 		obsDSN := fmt.Sprintf("%s:%s@tcp(%s)/%s?parseTime=true&timeout=5s&readTimeout=10s", user, pwd, cfg.Addr, s.db)
-		dsns[s.envKey] = obsDSN
-		pwds[s.envKey] = pwd
+		dsns[envKey] = obsDSN
+		pwds[envKey] = pwd
 	}
 
 	// 逐账号验证：以新 DSN 连接、SHOW GRANTS 仅 SELECT、SELECT 1 可读。
 	for _, s := range observerServices {
-		if err := verifyReadOnly(dsns[s.envKey]); err != nil {
+		envKey, err := observerEnvKey(s.svc)
+		if err != nil {
+			return err
+		}
+		if err := verifyReadOnly(dsns[envKey], s.db); err != nil {
 			return fmt.Errorf("验证只读账号 %s: %w", s.svc, err)
 		}
 	}
@@ -112,7 +129,7 @@ func run() error {
 }
 
 // verifyReadOnly 以观察 DSN 连接并断言 SHOW GRANTS 仅 USAGE/SELECT，且 SELECT 1 成功。
-func verifyReadOnly(dsn string) error {
+func verifyReadOnly(dsn, dbName string) error {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return err
@@ -126,17 +143,24 @@ func verifyReadOnly(dsn string) error {
 		return fmt.Errorf("SHOW GRANTS: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	var grants []string
 	for rows.Next() {
 		var g string
 		if err := rows.Scan(&g); err != nil {
 			return err
 		}
-		if !testkit.IsReadOnlyGrant(g) {
-			return fmt.Errorf("含非 SELECT 授权: %s", g)
-		}
+		grants = append(grants, g)
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	if len(grants) != 2 {
+		return fmt.Errorf("授权条数 = %d, want 2（USAGE + 本库 SELECT）", len(grants))
+	}
+	for _, g := range grants {
+		if !testkit.IsReadOnlyGrantForDB(g, dbName) {
+			return fmt.Errorf("含非本库 SELECT 授权: %s", g)
+		}
 	}
 	var one int
 	if err := db.QueryRow("SELECT 1").Scan(&one); err != nil {
@@ -146,16 +170,24 @@ func verifyReadOnly(dsn string) error {
 }
 
 func writeGithubEnv(path string, dsns, pwds map[string]string) error {
+	return writeGithubEnvWithMaskWriter(os.Stdout, path, dsns, pwds)
+}
+
+func writeGithubEnvWithMaskWriter(maskOut io.Writer, path string, dsns, pwds map[string]string) error {
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("打开 GITHUB_ENV: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	for _, s := range observerServices {
-		if _, err := fmt.Fprintf(f, "::add-mask::%s\n", pwds[s.envKey]); err != nil {
+		envKey, err := observerEnvKey(s.svc)
+		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(f, "%s=%s\n", s.envKey, dsns[s.envKey]); err != nil {
+		if _, err := fmt.Fprintf(maskOut, "::add-mask::%s\n", pwds[envKey]); err != nil {
+			return fmt.Errorf("登记口令 mask: %w", err)
+		}
+		if _, err := fmt.Fprintf(f, "%s=%s\n", envKey, dsns[envKey]); err != nil {
 			return err
 		}
 	}
@@ -176,13 +208,35 @@ func writeStateFile(dsns map[string]string) error {
 		return err
 	}
 	path := filepath.Join(dir, "observer-dsn.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeFileAtomic0600(path, data); err != nil {
 		return fmt.Errorf("写状态文件: %w", err)
 	}
 	fmt.Printf("只读观察账号已创建并验证（6 库仅 SELECT）；DSN 状态文件: %s\n", path)
 	fmt.Println("导出到环境后运行 journey/resilience（值含 &/? 须加引号）：")
 	fmt.Println("  set -a; . <(python3 -c 'import json;[print(f\"{k}=\\\"{v}\\\"\") for k,v in json.load(open(\"" + path + "\")).items()]'); set +a")
 	return nil
+}
+
+func writeFileAtomic0600(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".observer-dsn-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func findRepoRoot() (string, error) {
