@@ -396,6 +396,23 @@ func (b *Budget) CheckOTP(email string) error {
 	return b.checkOTPLocked(email, b.now())
 }
 
+// OTPCooldownRemaining 返回该邮箱 60s 冷却的剩余时长（无冷却或已过期返回 0）。
+// 供轮首自愈等「须距上次发送 ≥60s」的有界等待区分冷却（可等）与日配额（不可恢复，BLOCKED）。
+func (b *Budget) OTPCooldownRemaining(email string) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	events := b.state.OTP[emailGateKey(email)]
+	if len(events) == 0 {
+		return 0
+	}
+	last := time.Unix(0, events[len(events)-1])
+	rem := otpCooldown - b.now().Sub(last)
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
 type OTPPurpose string
 
 const (

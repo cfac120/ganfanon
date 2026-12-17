@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	mysql "github.com/go-sql-driver/mysql"
 )
 
 // defaultRunID 每个测试进程生成一次：未显式设 E2E_RUN_ID 时，同一进程内全部测试共享同一 RunID，
@@ -50,11 +52,28 @@ type Config struct {
 	APIDocsEnabled  bool
 	AllowDisruption bool
 
+	// 只读观察 DSN（6 库各一个仅 SELECT 账号，由 e2e-bootstrap 创建并导出；总述 §5.4）。
+	// journey/resilience 必需（缺失在 fixture 入口 Fatal），smoke/contract 可选。键名见 ObserverDSNKeys。
+	ObserverDSNs map[string]string
+
 	// ./disruptive 专用 Redis 凭据：仅 AllowDisruption=true 时解析（总述 §5.4）。
 	RedisAddr     string
 	RedisUsername string
 	RedisPassword string
 }
+
+// ObserverDSNKeys 是 6 个只读观察 DSN 的环境键（服务名 → env key）。e2e-bootstrap 以同名键导出。
+var ObserverDSNKeys = map[string]string{
+	"user":     "E2E_OBSERVER_DSN_USER",
+	"product":  "E2E_OBSERVER_DSN_PRODUCT",
+	"order":    "E2E_OBSERVER_DSN_ORDER",
+	"sourcing": "E2E_OBSERVER_DSN_SOURCING",
+	"payment":  "E2E_OBSERVER_DSN_PAYMENT",
+	"ca":       "E2E_OBSERVER_DSN_CA",
+}
+
+// ObserverServices 是 6 个观察库的固定顺序（断言/遍历用）。
+var ObserverServices = []string{"user", "product", "order", "sourcing", "payment", "ca"}
 
 // Load 解析配置并做安全启动检查。返回 error 由调用方（New）转 t.Fatal，
 // 不 Skip（总述 §5.4：必需 URL/身份缺失直接 Fatal）。
@@ -155,7 +174,41 @@ func Load() (*Config, error) {
 		cfg.RedisPassword = os.Getenv("E2E_REDIS_PASSWORD")
 	}
 
+	// 只读观察 DSN：存在即校验 loopback；缺失留空（journey/resilience 在 fixture 入口强制必需）。
+	cfg.ObserverDSNs = map[string]string{}
+	for _, svc := range ObserverServices {
+		key := ObserverDSNKeys[svc]
+		raw := os.Getenv(key)
+		if raw == "" {
+			continue
+		}
+		if err := validateLoopbackDSN(raw); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.ObserverDSNs[svc] = raw
+	}
+
 	return cfg, nil
+}
+
+// validateLoopbackDSN 校验 MySQL DSN 并强制 loopback 主机（默认只允许本地，总述 §5.4）。
+// 用驱动同款 mysql.ParseDSN 解析（取最后一个 @ 前的 net/addr），再校验解析后的主机——
+// 避免手写解析取首个 @tcp( 而被多段 DSN（首个 loopback、末个远程）绕过。口令不回显。
+func validateLoopbackDSN(dsn string) error {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return fmt.Errorf("DSN 解析失败: %w", err)
+	}
+	if cfg.DBName == "" {
+		return fmt.Errorf("DSN 缺 dbname")
+	}
+	if cfg.Net != "tcp" {
+		return fmt.Errorf("DSN 须为 tcp 网络（拒 unix socket 等）")
+	}
+	if err := validateLoopbackHostPort(cfg.Addr); err != nil {
+		return fmt.Errorf("DSN 主机非 loopback: %w", err)
+	}
+	return nil
 }
 
 // findRepoRoot 自工作目录向上定位首个含 go.work 的目录为仓库根（总述 §5.4）。
