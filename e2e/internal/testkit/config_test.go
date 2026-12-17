@@ -236,3 +236,46 @@ func TestGenRunID_ShortAndValidCharset(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_RejectsUnsupportedURLScheme(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"E2E_BASE_URL", "ftp://127.0.0.1:8080"},
+		{"E2E_BASE_URL", "file://localhost/tmp/x"},
+		{"E2E_WS_URL", "http://127.0.0.1:8089/ws/chat"},
+		{"E2E_ES_URL", "ws://127.0.0.1:9200"},
+	} {
+		clearE2EEnv(t)
+		t.Setenv(tc.key, tc.val)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s=%q 应被拒绝（协议不在允许列表）", tc.key, tc.val)
+		}
+	}
+	clearE2EEnv(t)
+	t.Setenv("E2E_WS_URL", "wss://127.0.0.1:8089/ws/chat")
+	t.Setenv("E2E_BASE_URL", "https://LOCALHOST:8080")
+	if _, err := Load(); err != nil {
+		t.Errorf("wss/https + LOCALHOST 应合法: %v", err)
+	}
+}
+
+func TestLoad_RejectsOutOfRangeNumericConfig(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"E2E_RATE_LIMIT_RPS", "0"},
+		{"E2E_RATE_LIMIT_RPS", "10"},
+		{"E2E_RATE_LIMIT_RPS", "-1"},
+		{"E2E_ASYNC_TIMEOUT", "0s"},
+		{"E2E_ASYNC_TIMEOUT", "-1s"},
+	} {
+		clearE2EEnv(t)
+		t.Setenv(tc.key, tc.val)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s=%q 应被拒绝", tc.key, tc.val)
+		}
+	}
+	clearE2EEnv(t)
+	t.Setenv("E2E_RATE_LIMIT_RPS", "9")
+	t.Setenv("E2E_ASYNC_TIMEOUT", "30s")
+	if _, err := Load(); err != nil {
+		t.Errorf("边界合法值应通过: %v", err)
+	}
+}

@@ -67,8 +67,13 @@ func newEvidenceFile(dir, name, kind string) (*EvidenceWriter, error) {
 // Path 返回证据文件绝对路径。
 func (w *EvidenceWriter) Path() string { return w.path }
 
-// Record 追加一条脱敏请求证据。
+// Record 追加一条脱敏请求证据：写入前统一做 GC46 脱敏（头按敏感键、体按键级/键值兜底），
+// 避免调用方漏脱敏把凭据落盘。
 func (w *EvidenceWriter) Record(e RequestEvidence) error {
+	e.Path = RedactString(e.Path)
+	e.BusinessID = RedactString(e.BusinessID)
+	e.Headers = redactHeaderMap(e.Headers)
+	e.Body = redactBody([]byte(e.Body))
 	return w.AppendLine(e)
 }
 

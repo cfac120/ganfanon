@@ -423,3 +423,114 @@ func TestClient_TransportFailureRecordsEvidence(t *testing.T) {
 		t.Errorf("evidence should name path: %q", ev2)
 	}
 }
+
+// TestClient_TraceparentInjectedAndRecorded 自动生成合法 traceparent 随请求头发送，
+// 证据 trace_id 记录请求注入值（而非成功响应里的 trace_id），BusinessID 同步落证。
+func TestClient_TraceparentInjectedAndRecorded(t *testing.T) {
+	type seenHeaders struct{ traceparent, tracestate string }
+	seen := make(chan seenHeaders, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- seenHeaders{r.Header.Get("traceparent"), r.Header.Get("tracestate")}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"trace_id":"server-response-trace"}`))
+	}))
+	defer srv.Close()
+	c, dir := newTestClient(t, srv)
+
+	resp, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/x", BusinessID: "BIZ-1"})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	got := <-seen
+	if !ValidateTraceparent(got.traceparent) {
+		t.Fatalf("请求未携带合法 traceparent: %q", got.traceparent)
+	}
+	if got.tracestate != "" {
+		t.Errorf("未显式指定时不应发送 tracestate: %q", got.tracestate)
+	}
+	if resp.TraceID != "server-response-trace" {
+		t.Errorf("RawResponse.TraceID = %q, want server-response-trace", resp.TraceID)
+	}
+	var entry struct {
+		TraceID    string `json:"trace_id"`
+		BusinessID string `json:"business_id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(readEvidence(t, dir))), &entry); err != nil {
+		t.Fatalf("证据非 JSON 行: %v", err)
+	}
+	if want := TraceIDFromTraceparent(got.traceparent); entry.TraceID == "" || entry.TraceID != want {
+		t.Errorf("证据 trace_id = %q, want 请求注入值 %q（不得取响应体/server 值）", entry.TraceID, want)
+	}
+	if entry.BusinessID != "BIZ-1" {
+		t.Errorf("证据 business_id = %q, want BIZ-1", entry.BusinessID)
+	}
+}
+
+func TestClient_ExplicitTraceparentAndTracestate(t *testing.T) {
+	const tp = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	const ts = "vendor=value"
+	seen := make(chan [2]string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- [2]string{r.Header.Get("traceparent"), r.Header.Get("tracestate")}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c, dir := newTestClient(t, srv)
+	if _, err := c.Do(context.Background(), RequestSpec{
+		Method: http.MethodGet, Path: "/x", Traceparent: tp, Tracestate: ts,
+	}); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	got := <-seen
+	if got[0] != tp || got[1] != ts {
+		t.Errorf("显式 trace 上下文未原样透传: traceparent=%q tracestate=%q", got[0], got[1])
+	}
+	var entry struct {
+		TraceID string `json:"trace_id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(readEvidence(t, dir))), &entry); err != nil {
+		t.Fatalf("证据非 JSON 行: %v", err)
+	}
+	if entry.TraceID != "0123456789abcdef0123456789abcdef" {
+		t.Errorf("证据 trace_id = %q, want 显式 traceparent 的 trace ID", entry.TraceID)
+	}
+}
+
+func TestClient_BodyReadFailureRecordsEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"access_token":"CANARY-BODY-READ"`))
+	}))
+	defer srv.Close()
+	c, dir := newTestClient(t, srv)
+
+	resp, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/api/v1/auth/login"})
+	if err == nil || resp != nil {
+		t.Fatalf("期望读响应体失败并返回 error，resp=%v err=%v", resp, err)
+	}
+	for _, want := range []string{"读响应体", "GET /api/v1/auth/login"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("错误缺少 %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "CANARY-BODY-READ") {
+		t.Errorf("读体错误不得回显响应体内容: %v", err)
+	}
+	ev := readEvidence(t, dir)
+	if !strings.Contains(ev, `"status":200`) || !strings.Contains(ev, "/api/v1/auth/login") {
+		t.Errorf("读体失败也应留 status/path 证据行: %s", ev)
+	}
+	if strings.Contains(ev, "CANARY-BODY-READ") {
+		t.Errorf("证据不得写入未完成读取的响应体: %s", ev)
+	}
+	var entry struct {
+		TraceID string `json:"trace_id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(ev)), &entry); err != nil {
+		t.Fatalf("证据非 JSON 行: %v", err)
+	}
+	if entry.TraceID == "" {
+		t.Error("读体失败证据行缺 trace_id")
+	}
+}

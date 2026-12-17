@@ -230,7 +230,20 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	dur := time.Since(start)
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("读响应体: %w", err)
+		readErr := fmt.Errorf("%s %s: 读响应体: %w", spec.Method, ref.Path, err)
+		if c.ev != nil {
+			if recErr := c.ev.Record(RequestEvidence{
+				Method:     spec.Method,
+				Path:       ref.Path,
+				BusinessID: spec.BusinessID,
+				Status:     resp.StatusCode,
+				DurationMS: dur.Milliseconds(),
+				TraceID:    requestTraceID,
+			}); recErr != nil {
+				return nil, errors.Join(readErr, fmt.Errorf("记录请求证据失败: %w", recErr))
+			}
+		}
+		return nil, readErr
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests && !spec.probe {

@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -447,5 +448,36 @@ func TestBudget_MigratesPlaintextEmailKeys(t *testing.T) {
 	}
 	if err := b.CheckLoginFail(email); !errors.Is(err, ErrBlocked) {
 		t.Errorf("迁移后登录邮箱锁日配额（5 次）应仍生效: %v", err)
+	}
+}
+
+// TestBudget_SaveIsAtomicAndLeavesNoTemp save 走临时文件 + rename，不在状态目录残留临时文件，文件始终可解析。
+func TestBudget_SaveIsAtomicAndLeavesNoTemp(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "budget.json")
+	b, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget)
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	if err := b.ConsumeNegativeLogin(); err != nil {
+		t.Fatalf("ConsumeNegativeLogin: %v", err)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".budget-*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("save 后残留临时文件: %v", leftovers)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读预算状态: %v", err)
+	}
+	if !json.Valid(data) {
+		t.Errorf("预算状态非合法 JSON: %q", data)
+	}
+	if _, err := NewBudget(path, func() time.Time { return now }, defaultNegativeLoginBudget); err != nil {
+		t.Errorf("重载预算状态失败: %v", err)
 	}
 }

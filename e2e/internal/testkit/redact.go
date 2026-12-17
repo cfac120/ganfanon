@@ -117,9 +117,121 @@ func RedactString(s string) string {
 	return MaskEmailInString(s)
 }
 
+// 畸形/非 JSON 文本的键值兜底：响应体被截断（如 `{"access_token":"...`）时 json.Unmarshal
+// 失败，键级规则不能只依赖解析结果；这里按 key[:=]value 形态扫描并脱敏。键名判定复用
+// IsSensitiveKey（精确 + 后缀规则）；code 仅在文本含 email 上下文且值为 6 位数字串时按 OTP 脱敏。
+var looseKeyRe = regexp.MustCompile(`(?i)(["']?)([A-Za-z_][A-Za-z0-9_-]*)(["']?)(\s*[:=]\s*)`)
+
+func isHeaderLineKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "authorization", "cookie", "set-cookie", "set_cookie":
+		return true
+	}
+	return false
+}
+
+// looseValueEnd 从 start 起定位键值对的值区间 [start,end)：引号值扫到配对的未转义引号
+// （截断时到文本末尾）；对象/数组用 Decoder 取完整值（不完整则吞到文本末尾）；
+// 头部类键取整行；其余无引号值取到常见分隔符。
+func looseValueEnd(s string, start int, headerLine bool) (end int, quote byte, closed bool) {
+	if start >= len(s) {
+		return start, 0, false
+	}
+	switch c := s[start]; c {
+	case '"', '\'':
+		for i := start + 1; i < len(s); i++ {
+			if s[i] == '\\' {
+				i++
+				continue
+			}
+			if s[i] == c {
+				return i + 1, c, true
+			}
+		}
+		return len(s), c, false
+	case '{', '[':
+		dec := json.NewDecoder(strings.NewReader(s[start:]))
+		var v json.RawMessage
+		if err := dec.Decode(&v); err == nil {
+			return start + int(dec.InputOffset()), 0, false
+		}
+		return len(s), 0, false
+	default:
+		if headerLine {
+			i := start
+			for i < len(s) && s[i] != '\r' && s[i] != '\n' {
+				i++
+			}
+			return i, 0, false
+		}
+		i := start
+		for i < len(s) && !strings.ContainsRune(" \t\r\n,}])&;", rune(s[i])) {
+			i++
+		}
+		return i, 0, false
+	}
+}
+
+// redactLoosePairs 对任意文本做键值形态兜底脱敏（畸形/截断 JSON、非 JSON 的 key=value /
+// Authorization 头文本）。对已是合法 JSON 的脱敏结果幂等（引号值替换后仍保留引号）。
+func redactLoosePairs(s string) string {
+	if s == "" {
+		return s
+	}
+	matches := looseKeyRe.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	hasEmail := strings.Contains(strings.ToLower(s), "email")
+	var b strings.Builder
+	last := 0
+	changed := false
+	for _, m := range matches {
+		if m[0] < last {
+			continue
+		}
+		key := s[m[4]:m[5]]
+		vstart := m[1]
+		if vstart >= len(s) {
+			continue
+		}
+		sensitive := IsSensitiveKey(key)
+		isCode := strings.EqualFold(key, "code")
+		if !sensitive && !isCode {
+			continue
+		}
+		vend, quote, closed := looseValueEnd(s, vstart, isHeaderLineKey(key))
+		if vend <= vstart {
+			continue
+		}
+		if isCode && !sensitive {
+			inner := strings.Trim(s[vstart:vend], `"'`)
+			if !hasEmail || !otpCodeValueRe.MatchString(inner) {
+				continue
+			}
+		}
+		b.WriteString(s[last:vstart])
+		if quote != 0 {
+			b.WriteByte(quote)
+		}
+		b.WriteString(redactedPlaceholder)
+		if quote != 0 && closed {
+			b.WriteByte(quote)
+		}
+		last = vend
+		changed = true
+	}
+	if !changed {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 // redactText 在 RedactString 之上，对字符串里整体或内嵌的 JSON 对象 / 数组再按键级规则脱敏：
 // 快照与错误文案常是「响应体原文」或「说明 + 响应体」的字符串，只做值形态脱敏会让键级禁入键
-// （access_token 等）整段绕过。逐个定位 JSON 值片段（Decoder 取首个完整值），不是 JSON 的花括号原样保留。
+// （access_token 等）整段绕过。逐个定位 JSON 值片段（Decoder 取首个完整值），不是 JSON 的花括号原样保留；
+// 截断/畸形 JSON 的残余片段再由 redactLoosePairs 按 key[:=]value 兜底脱敏。
 func redactText(s string) string {
 	s = RedactString(s)
 	var b strings.Builder
@@ -142,7 +254,7 @@ func redactText(s string) string {
 		b.Write(RedactJSON([]byte(s[i : i+n])))
 		i += n
 	}
-	return b.String()
+	return redactLoosePairs(b.String())
 }
 
 // otpCodeValueRe OTP 的形态：6 位数字（U2；含前导零）。
@@ -211,11 +323,28 @@ func redactAny(v any) any {
 	return r
 }
 
-// RedactJSON 解析 JSON 对象/数组并脱敏后重新序列化；非法 JSON 原样返回（不吞错误证据）。
+// redactHeaderMap 对已合并为字符串的头做脱敏（EvidenceWriter.Record 收口用）。
+func redactHeaderMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if IsSensitiveKey(k) {
+			out[k] = redactedPlaceholder
+			continue
+		}
+		out[k] = redactText(v)
+	}
+	return out
+}
+
+// RedactJSON 解析 JSON 对象/数组并脱敏后重新序列化；非法 JSON 先经值形态与键值兜底脱敏再返回
+// （不吞错误证据，也不让截断 JSON 里的凭据键值原样穿透）。
 func RedactJSON(data []byte) []byte {
 	var v any
 	if err := json.Unmarshal(data, &v); err != nil {
-		return data
+		return []byte(redactLoosePairs(RedactString(string(data))))
 	}
 	var red any
 	switch val := v.(type) {

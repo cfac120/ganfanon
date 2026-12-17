@@ -1,6 +1,8 @@
 package testkit
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -319,5 +321,111 @@ func TestRedactAny(t *testing.T) {
 	}
 	if got := redactAny(make(chan int)); got != "[REDACTED]" {
 		t.Errorf("不可序列化的值应整值 [REDACTED], got %v", got)
+	}
+}
+
+// TestRedact_TruncatedJSONKeyRedaction 响应体被截断（非法 JSON）时键级规则仍须生效：
+// 不能因 json.Unmarshal 失败就把凭据键值原样落证据（GC46）。
+func TestRedact_TruncatedJSONKeyRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		in      string
+		canary  string
+		present string
+	}{
+		{"truncated access_token", `{"access_token":"CANARY-TRUNC-AT"`, "CANARY-TRUNC-AT", `"access_token"`},
+		{"truncated refresh_token", `{"refresh_token":"CANARY-TRUNC-RT","x":1`, "CANARY-TRUNC-RT", `"x":1`},
+		{"truncated password unclosed quote", `{"email":"a@e2e.invalid","password":"CANARY-TRUNC-PW`, "CANARY-TRUNC-PW", `"email"`},
+		{"truncated private key", `{"private_key":"-----BEGIN PRIVATE KEY-----\nCANARY-TRUNC-PEM`, "CANARY-TRUNC-PEM", `"private_key"`},
+		{"truncated nested secret", `{"data":{"api_key":"CANARY-TRUNC-AK","n":1`, "CANARY-TRUNC-AK", `"data"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, out := range []string{redactText(tc.in), string(RedactJSON([]byte(tc.in)))} {
+				if ContainsCanary([]byte(out), tc.canary) {
+					t.Errorf("截断 JSON 的敏感值残留: %q", out)
+				}
+				if !strings.Contains(out, tc.present) {
+					t.Errorf("非敏感结构应保留 %q: %q", tc.present, out)
+				}
+			}
+		})
+	}
+}
+
+// TestRedact_TruncatedJSONOTPWithEmail 截断 JSON 中 email 同对象的 code 6 位数字同样按 OTP 脱敏；
+// 错误 envelope 的数字 code 与非 OTP 的 6 位数字不受影响。
+func TestRedact_TruncatedJSONOTPWithEmail(t *testing.T) {
+	out := redactText(`{"email":"a@e2e.invalid","code":"012345"`)
+	if strings.Contains(out, "012345") {
+		t.Errorf("截断 JSON 的 OTP code 残留: %q", out)
+	}
+	if !strings.Contains(out, "a***@e2e.invalid") {
+		t.Errorf("email 应掩码: %q", out)
+	}
+	errOut := redactText(`{"code":40100,"message":"authorization token required","trace_id":"t"`)
+	if !strings.Contains(errOut, `"code":40100`) || !strings.Contains(errOut, "authorization token required") {
+		t.Errorf("错误 envelope 的 code/message 不应被误脱敏: %q", errOut)
+	}
+	noEmail := redactText(`{"code":"123456"`)
+	if !strings.Contains(noEmail, "123456") {
+		t.Errorf("无 email 上下文的 code 不应被当作 OTP 脱敏: %q", noEmail)
+	}
+}
+
+// TestRedact_LooseKeyValueText 非 JSON 文本的 key=value / Authorization 头形态同样脱敏；
+// must_change_password 标志保持可见。
+func TestRedact_LooseKeyValueText(t *testing.T) {
+	for _, tc := range []struct{ name, in, canary string }{
+		{"bare equals", "access_token=CANARY-KV-AT&x=1", "CANARY-KV-AT"},
+		{"bare colon", "password: CANARY-KV-PW", "CANARY-KV-PW"},
+		{"authorization header", "Authorization: Bearer CANARY-KV-BEARER", "CANARY-KV-BEARER"},
+		{"cookie header", "Cookie: sid=CANARY-KV-COOKIE; csrf=other", "CANARY-KV-COOKIE"},
+		{"dsn", "dsn=user:CANARY-KV-DSN@tcp(127.0.0.1:3306)/db", "CANARY-KV-DSN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := redactText(tc.in)
+			if ContainsCanary([]byte(out), tc.canary) {
+				t.Errorf("键值文本的敏感值残留: %q", out)
+			}
+		})
+	}
+	if out := redactText("must_change_password: false"); !strings.Contains(out, "must_change_password: false") {
+		t.Errorf("must_change_password 不应被脱敏: %q", out)
+	}
+}
+
+// TestEvidenceWriter_RecordRedacts Record 自身统一脱敏（不依赖调用方）：头按敏感键、体按截断 JSON 兜底。
+func TestEvidenceWriter_RecordRedacts(t *testing.T) {
+	dir := t.TempDir()
+	w, err := NewEvidenceWriter(dir, "record")
+	if err != nil {
+		t.Fatalf("NewEvidenceWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	err = w.Record(RequestEvidence{
+		Method: "POST", Path: "/api/v1/auth/login?token=CANARY-PATH-TOKEN", Status: 200, TraceID: "t1",
+		Headers: map[string]string{
+			"Authorization": "Bearer CANARY-HDR-AT",
+			"Set-Cookie":    "sid=CANARY-HDR-COOKIE",
+			"Cache-Control": "no-store",
+		},
+		Body: `{"access_token":"CANARY-BODY-AT","email":"a@e2e.invalid"`,
+	})
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "record.requests.jsonl"))
+	if err != nil {
+		t.Fatalf("读证据: %v", err)
+	}
+	for _, canary := range []string{"CANARY-HDR-AT", "CANARY-HDR-COOKIE", "CANARY-BODY-AT", "CANARY-PATH-TOKEN", "a@e2e.invalid"} {
+		if ContainsCanary(data, canary) {
+			t.Errorf("Record 证据残留 canary %q: %s", canary, data)
+		}
+	}
+	for _, keep := range []string{`"Cache-Control":"no-store"`, `[REDACTED]`} {
+		if !strings.Contains(string(data), keep) {
+			t.Errorf("证据应保留 %q: %s", keep, data)
+		}
 	}
 }
