@@ -270,12 +270,18 @@ func wsAcceptance(ctx context.Context, kit *Kit, f *Factory, cust, sales *Actor,
 	return convID, seq, dupSame, dupNew, custChat, salesChat, nil
 }
 
+// maxConversationHistoryPages 会话历史游标分页的页数上限：验收会话只有个位数消息，数页即尽；
+// 服务端若对同一 next_cursor 反复回非空值，不设上限的循环会挂死用例。
+const maxConversationHistoryPages = 20
+
 // countClientMsg 经 REST 会话历史按本轮 client_msg_id 精确计数并返回其存储 seq（游标分页，不做全局计数）。
+// cursor 重复或超过 maxConversationHistoryPages 仍未到末页即报错。
 func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string) (int, uint64, error) {
 	count := 0
 	var storedSeq uint64
-	cursor := ""
-	for {
+	var cursor string
+	seen := map[string]bool{}
+	for pageNo := 1; ; pageNo++ {
 		path := "/api/v1/conversations/" + convID + "/messages?limit=100"
 		if cursor != "" {
 			path += "&cursor=" + cursor
@@ -306,6 +312,10 @@ func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string
 		if page.NextCursor == "" {
 			break
 		}
+		if seen[page.NextCursor] || pageNo >= maxConversationHistoryPages {
+			return 0, 0, fmt.Errorf("会话历史游标分页未在 %d 页内结束（next_cursor 重复或无限翻页）", maxConversationHistoryPages)
+		}
+		seen[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
 	return count, storedSeq, nil
@@ -430,6 +440,9 @@ func GetCustomer(ctx context.Context, admin *Actor, customerID string) (*Custome
 	if err := json.Unmarshal(resp.Body, &v); err != nil {
 		return nil, fmt.Errorf("解码客户详情: %w", err)
 	}
+	if err := validateCustomerView(&v); err != nil {
+		return nil, fmt.Errorf("客户详情时间字段: %w", err)
+	}
 	return &v, nil
 }
 
@@ -449,6 +462,9 @@ func BindCustomerSales(ctx context.Context, admin *Actor, customerID, salesID st
 	var v CustomerView
 	if err := json.Unmarshal(resp.Body, &v); err != nil {
 		return nil, fmt.Errorf("解码换绑响应: %w", err)
+	}
+	if err := validateCustomerView(&v); err != nil {
+		return nil, fmt.Errorf("换绑响应时间字段: %w", err)
 	}
 	return &v, nil
 }

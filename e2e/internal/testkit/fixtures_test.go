@@ -107,6 +107,29 @@ func TestFixtures_IdempotencyKeyUUID(t *testing.T) {
 	}
 }
 
+// TestFixtures_IdempotencyKeyDerivedFromRunID Idempotency-Key 由 RunID + 工厂序号派生（02 §5.1.5）：
+// 同 RunID 同序号可复算，不同序号或不同 RunID 不碰撞，版本为 5。
+func TestFixtures_IdempotencyKeyDerivedFromRunID(t *testing.T) {
+	a1, a2 := mustFactory(t, "runA"), mustFactory(t, "runA")
+	b := mustFactory(t, "runB")
+	first, second := a1.IdempotencyKey(), a1.IdempotencyKey()
+	if first != a2.IdempotencyKey() || second != a2.IdempotencyKey() {
+		t.Error("同 RunID 同序号应派生出相同的 Idempotency-Key")
+	}
+	if first == second || first == b.IdempotencyKey() {
+		t.Error("不同序号或不同 RunID 的 Idempotency-Key 不得相同")
+	}
+	for _, k := range []string{first, second} {
+		id, err := uuid.Parse(k)
+		if err != nil {
+			t.Fatalf("IdempotencyKey %q 非合法 UUID: %v", k, err)
+		}
+		if id.Version() != 5 {
+			t.Errorf("IdempotencyKey %q 版本 = %d, want 5（由 RunID 派生）", k, id.Version())
+		}
+	}
+}
+
 func TestFixtures_ClientMsgID(t *testing.T) {
 	f := mustFactory(t, "run1")
 	re := regexp.MustCompile(`^[A-Za-z0-9._-]+$`)

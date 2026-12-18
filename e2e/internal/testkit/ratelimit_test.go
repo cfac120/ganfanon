@@ -147,6 +147,38 @@ func TestBudget_OTPCooldownAndDaily(t *testing.T) {
 	}
 }
 
+// TestBudget_AcquireOTPEnforcesCooldownAndDaily 注册/重置/契约 OTP 实际走的是 AcquireOTP（CheckOTP 无生产
+// 调用方）：冷却与日配额必须在 AcquireOTP 入口拒绝，被拒的尝试不得记入当日次数。
+func TestBudget_AcquireOTPEnforcesCooldownAndDaily(t *testing.T) {
+	now := time.Unix(1764115200, 0).UTC()
+	b := newTestBudget(t, &now)
+	const email = "acquire@e2e.invalid"
+	if err := b.AcquireOTP(email, "run1", OTPReset); err != nil {
+		t.Fatalf("首次 AcquireOTP: %v", err)
+	}
+	// 60s 冷却内：三种用途一律拒绝（注册换 RunID 也不豁免——冷却按邮箱计）。
+	now = now.Add(30 * time.Second)
+	for _, purpose := range []OTPPurpose{OTPRegistration, OTPReset, OTPRateLimitContract} {
+		if err := b.AcquireOTP(email, "run2", purpose); !errors.Is(err, ErrBlocked) {
+			t.Errorf("冷却内 AcquireOTP(%s) err = %v, want ErrBlocked", purpose, err)
+		}
+	}
+	if n := len(b.state.OTP[emailGateKey(email)]); n != 1 {
+		t.Fatalf("冷却内被拒的尝试记入了 OTP 次数: %d, want 1", n)
+	}
+	// 冷却结束后当日剩余额度仍可发满（累计 10 次），第 11 次按日配额拒绝。
+	for i := 0; i < otpDailyMax-1; i++ {
+		now = now.Add(61 * time.Second)
+		if err := b.AcquireOTP(email, "run1", OTPReset); err != nil {
+			t.Fatalf("当日第 %d 次 AcquireOTP: %v", i+2, err)
+		}
+	}
+	now = now.Add(61 * time.Second)
+	if err := b.AcquireOTP(email, "run1", OTPReset); !errors.Is(err, ErrBlocked) {
+		t.Errorf("当日第 %d 次 AcquireOTP err = %v, want ErrBlocked（日 %d）", otpDailyMax+1, err, otpDailyMax)
+	}
+}
+
 func TestBudget_RegistrationOTPOncePerRun(t *testing.T) {
 	now := time.Unix(1764115200, 0).UTC()
 	path := filepath.Join(t.TempDir(), "budget.json")

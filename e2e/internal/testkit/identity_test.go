@@ -2,7 +2,12 @@ package testkit
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -132,4 +137,111 @@ func TestActorDoUnauthenticatedMasksEmail(t *testing.T) {
 	if strings.Contains(err.Error(), a.Email) || !strings.Contains(err.Error(), "a***@example.invalid") {
 		t.Errorf("未登录错误未按口径掩码邮箱: %v", err)
 	}
+}
+
+// TestCustomerEndpoints_TimeFieldValidation GetCustomer / BindCustomerSales 解码后须经 validateCustomerView
+// （纪律 4）：非 UTC 的 created_at / sales_bound_at 在 helper 层即报错，不留给调用方逐个补。
+func TestCustomerEndpoints_TimeFieldValidation(t *testing.T) {
+	const fields = `"user_id":"u1","email":"c-run1-1@e2e.invalid","name":"C","region_id":1,"country":"CN","language":"zh","status":"active","sales_id":"s1"`
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"created_at 非 UTC", `{` + fields + `,"sales_bound_at":"2026-12-17T14:12:03Z","created_at":"2026-12-17T22:12:03+08:00"}`, true},
+		{"sales_bound_at 非 ISO", `{` + fields + `,"sales_bound_at":"2026-12-17 14:12:03","created_at":"2026-12-17T14:12:03Z"}`, true},
+		// 真实栈上 PUT 响应的 sales_bound_at 是应用时钟值，带 9 位小数；纳秒精度的 UTC 须被接受。
+		{"纳秒精度 UTC 合法", `{` + fields + `,"sales_bound_at":"2026-12-17T14:28:59.611206011Z","created_at":"2026-12-17T14:28:49.335Z"}`, false},
+		{"无绑定时间合法", `{` + fields + `,"sales_bound_at":null,"created_at":"2026-12-17T14:28:49.335Z"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !json.Valid([]byte(tc.body)) {
+				t.Fatalf("测试数据本身须是合法 JSON")
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			client, err := NewClient(srv.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin := &Actor{
+				kit: &Kit{T: t, HTTP: client, Cfg: &Config{}}, UserID: "admin1",
+				Email: "admin-run1-1@e2e.invalid", accessToken: fakeAccessToken, http: client,
+			}
+			_, errGet := GetCustomer(context.Background(), admin, "u1")
+			_, errBind := BindCustomerSales(context.Background(), admin, "u1", "s1")
+			for name, err := range map[string]error{"GetCustomer": errGet, "BindCustomerSales": errBind} {
+				if !tc.wantErr {
+					if err != nil {
+						t.Errorf("%s 应接受合法时间字段: %v", name, err)
+					}
+					continue
+				}
+				// 须是时间字段校验拒绝，不能是解码或其它错误顶替。
+				if err == nil || !strings.Contains(err.Error(), "时间字段") {
+					t.Errorf("%s 应因非 UTC 时间字段被拒，got %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+// TestCountClientMsg_BoundedPagination 会话历史游标分页有界：next_cursor 重复或页数超限须报错退出，
+// 不得无限翻页；正常翻到末页仍能按本轮 client_msg_id 精确计数。
+func TestCountClientMsg_BoundedPagination(t *testing.T) {
+	newCust := func(t *testing.T, handler http.HandlerFunc) *Actor {
+		t.Helper()
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		client, err := NewClient(srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Actor{
+			kit: &Kit{T: t, HTTP: client, Cfg: &Config{}}, UserID: "u1",
+			Email: "cust-run1-1@e2e.invalid", accessToken: fakeAccessToken, http: client,
+		}
+	}
+
+	t.Run("游标重复即报错", func(t *testing.T) {
+		var calls atomic.Int32
+		cust := newCust(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			_, _ = w.Write([]byte(`{"items":[{"client_msg_id":"run1-9","seq":1}],"next_cursor":"c1"}`))
+		})
+		if _, _, err := countClientMsg(context.Background(), cust, "conv1", "run1-9"); err == nil {
+			t.Error("next_cursor 重复时应报错，不得无限翻页")
+		}
+		// 重复的 cursor 第二次出现就该退出，不靠页数上限兜底：每页都消耗限速预算。
+		if n := calls.Load(); n > 2 {
+			t.Errorf("游标重复后仍请求了 %d 页，want ≤2", n)
+		}
+	})
+	t.Run("页数超限即报错", func(t *testing.T) {
+		var calls atomic.Int32
+		cust := newCust(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"items":[],"next_cursor":"c` + strconv.FormatInt(int64(calls.Add(1)), 10) + `"}`))
+		})
+		if _, _, err := countClientMsg(context.Background(), cust, "conv1", "run1-9"); err == nil {
+			t.Error("翻页超过上限时应报错，不得无限翻页")
+		}
+		if n := calls.Load(); n > maxConversationHistoryPages {
+			t.Errorf("请求页数 = %d, 不得超过 %d", n, maxConversationHistoryPages)
+		}
+	})
+	t.Run("翻到末页按 client_msg_id 计数", func(t *testing.T) {
+		cust := newCust(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("cursor") == "" {
+				_, _ = w.Write([]byte(`{"items":[{"client_msg_id":"other-1","seq":1}],"next_cursor":"c1"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"client_msg_id":"run1-9","seq":2}],"next_cursor":""}`))
+		})
+		count, seq, err := countClientMsg(context.Background(), cust, "conv1", "run1-9")
+		if err != nil || count != 1 || seq != 2 {
+			t.Errorf("countClientMsg = (%d, %d, %v), want (1, 2, nil)", count, seq, err)
+		}
+	})
 }

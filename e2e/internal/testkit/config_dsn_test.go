@@ -1,6 +1,49 @@
 package testkit
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// TestLoad_ObserverDSNRejectedThroughLoad 观察 DSN 的 loopback 闸门须经 Config.Load 生效（02 §5.4），
+// 不只在 validateLoopbackDSN 层成立：非 loopback 主机在 Load 即拒，错误带键名且不回显 DSN 口令。
+func TestLoad_ObserverDSNRejectedThroughLoad(t *testing.T) {
+	clearE2EEnv(t)
+	t.Setenv("E2E_OBSERVER_DSN_USER", "e2e_ro_user:CANARY-PASSWORD@tcp(10.0.0.5:3306)/user_db")
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "E2E_OBSERVER_DSN_USER") {
+		t.Fatalf("非 loopback 观察 DSN 应被 Load 拒绝并带键名: %v", err)
+	}
+	if strings.Contains(err.Error(), "CANARY-PASSWORD") {
+		t.Error("Load 的拒绝错误不得回显 DSN 口令")
+	}
+}
+
+// TestLoad_ObserverDSNOptionalAndStored 缺失不报错（smoke/contract 可选）；合法值按服务名进 ObserverDSNs。
+func TestLoad_ObserverDSNOptionalAndStored(t *testing.T) {
+	clearE2EEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(cfg.ObserverDSNs) != 0 {
+		t.Errorf("未设置时 ObserverDSNs = %v, want 空", cfg.ObserverDSNs)
+	}
+	const userDSN = "e2e_ro_user:pwd@tcp(127.0.0.1:3306)/user_db?parseTime=true"
+	const orderDSN = "e2e_ro_order:pwd@tcp(localhost:3306)/order_db"
+	t.Setenv("E2E_OBSERVER_DSN_USER", userDSN)
+	t.Setenv("E2E_OBSERVER_DSN_ORDER", orderDSN)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ObserverDSNs["user"] != userDSN || cfg.ObserverDSNs["order"] != orderDSN {
+		t.Errorf("ObserverDSNs 未按服务名保存: %v", cfg.ObserverDSNs)
+	}
+	if len(cfg.ObserverDSNs) != 2 {
+		t.Errorf("ObserverDSNs 条数 = %d, want 2", len(cfg.ObserverDSNs))
+	}
+}
 
 func TestValidateLoopbackDSN(t *testing.T) {
 	tests := []struct {

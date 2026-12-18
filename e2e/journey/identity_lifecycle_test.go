@@ -188,42 +188,71 @@ func TestFixtureIdentityLifecycle(t *testing.T) {
 	}
 
 	// --- 管理端绑定接口：真实换绑 + 同值幂等（§5.3 / U17）---
+	// 绑定时间的前后比较一律取 GET（落库值）：PUT 响应回带的是应用侧时钟值，与落库后读回的值精度不同，
+	// 只断言其非空，不逐字符比较。
+	beforeRebind, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
+	if err != nil {
+		t.Fatalf("取客户 A 换绑前详情失败: %v", err)
+	}
+	if beforeRebind.SalesID == nil || *beforeRebind.SalesID != fx.SalesA.UserID {
+		t.Fatalf("客户 A 换绑前归属不符: sales_id=%v want %s", beforeRebind.SalesID, fx.SalesA.UserID)
+	}
+	if beforeRebind.SalesBoundAt == nil {
+		t.Fatal("客户 A 换绑前 sales_bound_at 为空（注册即显式绑定，应有绑定时间）")
+	}
 	toB, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesB.UserID)
 	if err != nil {
 		t.Fatalf("客户 A 换绑到销售乙失败: %v", err)
 	}
-	if toB.SalesID == nil || *toB.SalesID != fx.SalesB.UserID {
-		t.Errorf("客户 A 换绑响应归属不符: got %v want %s", toB.SalesID, fx.SalesB.UserID)
+	if toB.SalesID == nil || *toB.SalesID != fx.SalesB.UserID || toB.SalesBoundAt == nil {
+		t.Errorf("客户 A 换绑响应快照不符: sales_id=%v sales_bound_at=%v", toB.SalesID, strPtrVal(toB.SalesBoundAt))
 	}
 	afterB, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
 	if err != nil {
 		t.Fatalf("取客户 A 换绑到销售乙后的详情失败: %v", err)
 	}
 	if afterB.SalesID == nil || *afterB.SalesID != fx.SalesB.UserID {
-		t.Errorf("客户 A 换绑后最终归属不符: got %v want %s", afterB.SalesID, fx.SalesB.UserID)
+		t.Errorf("客户 A 换绑后最终归属不符: sales_id=%v want %s", afterB.SalesID, fx.SalesB.UserID)
+	}
+	// 正向对照：真实换绑须刷新 sales_bound_at（U17）。它成立，下面「同值不刷新」才说明问题。
+	if afterB.SalesBoundAt == nil || strPtrEqual(beforeRebind.SalesBoundAt, afterB.SalesBoundAt) {
+		t.Errorf("真实换绑未刷新 sales_bound_at: before=%v after=%v", strPtrVal(beforeRebind.SalesBoundAt), strPtrVal(afterB.SalesBoundAt))
 	}
 	backToA, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesA.UserID)
 	if err != nil {
 		t.Fatalf("客户 A 换绑回销售甲失败: %v", err)
 	}
-	if backToA.SalesID == nil || *backToA.SalesID != fx.SalesA.UserID {
-		t.Errorf("客户 A 换绑回销售甲的响应归属不符")
+	if backToA.SalesID == nil || *backToA.SalesID != fx.SalesA.UserID || backToA.SalesBoundAt == nil {
+		t.Errorf("客户 A 换绑回销售甲的响应快照不符: sales_id=%v sales_bound_at=%v", backToA.SalesID, strPtrVal(backToA.SalesBoundAt))
 	}
 	beforeSame, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
 	if err != nil {
 		t.Fatalf("取客户 A 同值换绑前详情失败: %v", err)
 	}
+	if beforeSame.SalesID == nil || *beforeSame.SalesID != fx.SalesA.UserID {
+		t.Fatalf("客户 A 换绑回销售甲后归属不符: sales_id=%v", beforeSame.SalesID)
+	}
+	if beforeSame.SalesBoundAt == nil {
+		t.Fatal("客户 A 同值换绑前 sales_bound_at 为空，同值幂等断言无从成立")
+	}
+	if strPtrEqual(afterB.SalesBoundAt, beforeSame.SalesBoundAt) {
+		t.Errorf("换绑回销售甲未刷新 sales_bound_at: %v → %v", strPtrVal(afterB.SalesBoundAt), strPtrVal(beforeSame.SalesBoundAt))
+	}
 	same, err := testkit.BindCustomerSales(ctx, fx.Admin, fx.CustomerA.UserID, fx.SalesA.UserID)
 	if err != nil {
 		t.Fatalf("同值换绑失败: %v", err)
 	}
-	if same.SalesID == nil || *same.SalesID != fx.SalesA.UserID {
-		t.Errorf("客户 A 同值换绑响应归属不符")
+	if same.SalesID == nil || *same.SalesID != fx.SalesA.UserID || same.SalesBoundAt == nil {
+		t.Fatalf("客户 A 同值换绑响应快照不符: sales_id=%v sales_bound_at=%v", same.SalesID, strPtrVal(same.SalesBoundAt))
 	}
 	afterSame, err := testkit.GetCustomer(ctx, fx.Admin, fx.CustomerA.UserID)
 	if err != nil {
 		t.Fatalf("取客户 A 同值换绑后详情失败: %v", err)
 	}
+	if afterSame.SalesBoundAt == nil {
+		t.Fatal("客户 A 同值换绑后 sales_bound_at 为空，同值幂等断言无从成立")
+	}
+	// 三个值已由上面的 Fatal 保证非空，比较不会因 nil == nil 恒真。
 	if !strPtrEqual(beforeSame.SalesBoundAt, same.SalesBoundAt) || !strPtrEqual(beforeSame.SalesBoundAt, afterSame.SalesBoundAt) {
 		t.Errorf("同值换绑刷新了 sales_bound_at: before=%v response=%v final=%v", strPtrVal(beforeSame.SalesBoundAt), strPtrVal(same.SalesBoundAt), strPtrVal(afterSame.SalesBoundAt))
 	}

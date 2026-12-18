@@ -984,14 +984,17 @@ jobs:
             | python3 tools/check_go_test.py --expect-package smoke --min-pass smoke=4 \
                 --require smoke=TestSmoke_PublicOpenAPIDocs,TestSmoke_ProtectedEndpointNoTokenIs401,TestSmoke_OrderDetailNoStore,TestSmoke_AccountRateLimitNoUnexpected429
 
-      # testkit 单测（阶段4 真实单测入库同提交启用；阶段2 第8条预留）。全栈已起，证据头部实测可采集。
+      # testkit 与 e2e-bootstrap 单测（阶段4 真实单测入库同提交启用；阶段2 第8条预留）。全栈已起，证据头部实测可采集。
+      # cmd/e2e-bootstrap 的单测只用临时目录与 httptest，不依赖栈；但 ./internal/... 不含 ./cmd/...，须显式列出，
+      # 守卫同时点名该包，路径拼错即失败。
       # 守卫口径同上；下限 150 相对 2026-12-15 的 180 个顶层用例留余量（新增不必改，删到下限以下须有意识地改）。
       - name: Run e2e testkit unit tests
         shell: bash
         run: |
           cd e2e
-          GOWORK=off go test -json -p=1 -count=1 -timeout=5m ./internal/... \
-            | python3 tools/check_go_test.py --expect-package testkit --min-pass testkit=150
+          GOWORK=off go test -json -p=1 -count=1 -timeout=5m ./internal/... ./cmd/... \
+            | python3 tools/check_go_test.py --expect-package testkit --expect-package e2e-bootstrap \
+                --min-pass testkit=150
 
   # ==================== CI 结果报告（供无浏览器环境经 git 读取） ====================
   # 把各 job 结论 + 失败 job 的步骤清单与日志尾部写到专用分支 `ci-report`。
