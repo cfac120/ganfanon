@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"regexp"
+	"strconv"
 	"sync/atomic"
 
 	"github.com/google/uuid"
@@ -122,8 +123,14 @@ func (f *Factory) EmployeeNo() string {
 	return fmt.Sprintf("E2E-%s-%d", f.runID, f.nextSeq())
 }
 
-// IdempotencyKey 生成合法 UUIDv4（36 字符，OR16 / orders.idempotency_key VARCHAR(36)）。
-func (f *Factory) IdempotencyKey() string { return uuid.NewString() }
+// idempotencyKeyNamespace 是订单 Idempotency-Key 的 UUIDv5 命名空间（固定值，派生结果可复算）。
+var idempotencyKeyNamespace = uuid.NewSHA1(uuid.NameSpaceURL, []byte("ganfanon/e2e/idempotency-key"))
+
+// IdempotencyKey 生成合法 UUIDv5（36 字符，OR16 / orders.idempotency_key VARCHAR(36)）：由 RunID 与工厂
+// 序号派生（02 §5.1.5「由 RunID 派生或登记其与 RunID 的映射」），键可反查本轮，不另建映射台账。
+func (f *Factory) IdempotencyKey() string {
+	return uuid.NewSHA1(idempotencyKeyNamespace, []byte(f.runID+"/"+strconv.FormatInt(f.nextSeq(), 10))).String()
+}
 
 // ClientMsgID 生成带 RunID 的会话消息 ID（N28：1–64 字符 [A-Za-z0-9._-]）。
 func (f *Factory) ClientMsgID() string {

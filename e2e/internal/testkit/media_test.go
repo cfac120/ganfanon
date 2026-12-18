@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -155,5 +156,39 @@ func TestAcquirePresign_QuotaLedger(t *testing.T) {
 	}
 	if err := AcquirePresign(b, u); err != nil {
 		t.Errorf("释放后应可再签发: %v", err)
+	}
+}
+
+// TestPresignedDoesNotFollowRedirect URL 校验只覆盖第一跳：本地端点回 3xx 时不得跟随，否则上传体
+// （307 重发）或带签名的请求会被带到任意主机。3xx 须原样返回给调用方判定。
+func TestPresignedDoesNotFollowRedirect(t *testing.T) {
+	allowAnyPresignURL(t)
+	var redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+
+	status, err := PutPresigned(context.Background(), source.URL+"/b/k", "image/jpeg", []byte("imgbytes"))
+	if err != nil {
+		t.Fatalf("PutPresigned: %v", err)
+	}
+	if status != http.StatusTemporaryRedirect {
+		t.Errorf("PUT status = %d, want 307 原样返回", status)
+	}
+	got, _, err := GetPresigned(context.Background(), source.URL+"/b/k")
+	if err != nil {
+		t.Fatalf("GetPresigned: %v", err)
+	}
+	if got != http.StatusTemporaryRedirect {
+		t.Errorf("GET status = %d, want 307 原样返回", got)
+	}
+	if n := redirected.Load(); n != 0 {
+		t.Errorf("重定向目标收到 %d 个请求，want 0（不得跟随）", n)
 	}
 }

@@ -33,7 +33,14 @@ func ValidateLocalRustFSURL(raw string) error {
 	return nil
 }
 
-var mediaHTTP = &http.Client{Timeout: 30 * time.Second}
+// mediaHTTP 预签名专用客户端。不跟随重定向：ValidateLocalRustFSURL 只校验第一跳，跟随 3xx 会把上传体
+// （307/308 重发）或带签名的请求带到任意主机；3xx 原样返回，由调用方判定。
+var mediaHTTP = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 func safePresignError(op, rawurl string, err error) error {
 	cause := err

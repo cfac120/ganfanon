@@ -22,6 +22,14 @@ func bootstrapAdmin(kit *Kit, f *Factory) (*Actor, error) {
 	if email == "" || configPwd == "" {
 		return nil, fmt.Errorf("缺 E2E_BOOTSTRAP_ADMIN_EMAIL/PASSWORD（引导管理员入口身份，须先 seedadmin）")
 	}
+	if kit.Budget == nil {
+		return nil, fmt.Errorf("预算未初始化（kit.Budget 为空），引导管理员登录无从登记负向预算")
+	}
+	// 这一次登录预期成功，但口令若已被改，它就是一次凭证错误。余量为 0 时不发请求：
+	// 等到下方 401 分支再登记，会让错误登录超出预算一次。
+	if kit.Budget.RemainingNegativeLogin() == 0 {
+		return nil, fmt.Errorf("%w: 负向登录 IP 预算已耗尽（滚动 1h 窗口），不发引导管理员登录；解锁：窗口滚过最早一次凭证错误后再启动", ErrBlocked)
+	}
 	a := &Actor{kit: kit, Email: email, Role: "senior_admin"}
 	loginResp, err := a.login(ctx, configPwd)
 	if err != nil {
