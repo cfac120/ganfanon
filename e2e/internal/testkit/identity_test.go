@@ -244,4 +244,24 @@ func TestCountClientMsg_BoundedPagination(t *testing.T) {
 			t.Errorf("countClientMsg = (%d, %d, %v), want (1, 2, nil)", count, seq, err)
 		}
 	})
+	t.Run("游标含特殊字符须转义", func(t *testing.T) {
+		// 不转义时 + 会被服务端解为空格、/ = 会被截断或改写；服务端收到的游标须与下发值逐字相同。
+		const rawCursor = "a+b/c="
+		var gotCursor string
+		cust := newCust(t, func(w http.ResponseWriter, r *http.Request) {
+			gotCursor = r.URL.Query().Get("cursor")
+			if gotCursor == "" {
+				_, _ = w.Write([]byte(`{"items":[],"next_cursor":"` + rawCursor + `"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"client_msg_id":"run1-9","seq":7}],"next_cursor":""}`))
+		})
+		count, seq, err := countClientMsg(context.Background(), cust, "conv1", "run1-9")
+		if err != nil || count != 1 || seq != 7 {
+			t.Errorf("countClientMsg = (%d, %d, %v), want (1, 7, nil)", count, seq, err)
+		}
+		if gotCursor != rawCursor {
+			t.Errorf("服务端收到的 cursor = %q, want %q（须经 URL 转义）", gotCursor, rawCursor)
+		}
+	})
 }
