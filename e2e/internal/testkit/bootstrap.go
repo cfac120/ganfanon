@@ -31,13 +31,27 @@ func bootstrapAdmin(kit *Kit, f *Factory) (*Actor, error) {
 		return nil, fmt.Errorf("%w: 负向登录 IP 预算已耗尽（滚动 1h 窗口），不发引导管理员登录；解锁：窗口滚过最早一次凭证错误后再启动", ErrBlocked)
 	}
 	a := &Actor{kit: kit, Email: email, Role: "senior_admin"}
+	// 轮末核验只登记一次，且须先于任何改密登记：t.Cleanup 为 LIFO，后登记的还原先执行、
+	// 本核验在其后执行，才能验证「还原后配置口令仍可用」（纪律 3 / 阶段 5 判据 6）。
+	verifyRegistered := false
+	registerRoundEndCheck := func() {
+		if verifyRegistered {
+			return
+		}
+		verifyRegistered = true
+		registerBootstrapRoundEndCheck(kit, a, configPwd)
+	}
 	loginResp, err := a.login(ctx, configPwd)
 	if err != nil {
 		return nil, fmt.Errorf("引导管理员登录: %w", err)
 	}
 	switch loginResp.Status {
 	case http.StatusOK:
+		if err := recordBootstrapFirstLogin(kit, a); err != nil {
+			return nil, err
+		}
 		if a.mustChangePassword {
+			registerRoundEndCheck()
 			if err := bootstrapChangePassword(ctx, kit, a, configPwd, configPwd, f); err != nil {
 				return nil, fmt.Errorf("引导管理员首登改密: %w", err)
 			}
@@ -65,6 +79,11 @@ func bootstrapAdmin(kit *Kit, f *Factory) (*Actor, error) {
 		if loginResp.Status != http.StatusOK {
 			return nil, fmt.Errorf("引导管理员自愈后登录仍失败 status=%d", loginResp.Status)
 		}
+		if err := recordBootstrapFirstLogin(kit, a); err != nil {
+			return nil, err
+		}
+		// 自愈已把口令置为配置值：轮末核验仍须成立（判据 6「轮末还原」的可观察证据）。
+		registerRoundEndCheck()
 		if a.mustChangePassword {
 			if err := bootstrapChangePassword(ctx, kit, a, configPwd, configPwd, f); err != nil {
 				return nil, fmt.Errorf("引导管理员自愈后首登改密: %w", err)
@@ -121,6 +140,64 @@ func bootstrapChangePassword(ctx context.Context, kit *Kit, a *Actor, currentPwd
 		return fmt.Errorf("改密后重登失败 status=%d", loginResp.Status)
 	}
 	return nil
+}
+
+// recordBootstrapFirstLogin 把本次成功登录观察到的 must_change_password 落证据（§5.1.3）：
+// 干净环境的引导管理员首登为 true、口令已改过的非干净环境为 false——两种状态都留痕，
+// 「首次登录验 must_change_password=true」由证据核对，不靠代码分支推断。
+func recordBootstrapFirstLogin(kit *Kit, a *Actor) error {
+	if kit.state == nil {
+		return nil
+	}
+	if err := kit.SaveState(StateCurrent, "bootstrap_first_login", a.UserID, map[string]any{
+		"must_change_password": a.mustChangePassword,
+	}); err != nil {
+		return fmt.Errorf("写引导管理员首登证据: %w", err)
+	}
+	return nil
+}
+
+// bootstrapRoundEndLogin 以配置口令重新登录并返回 HTTP 状态（轮末核验的可测内核）。
+func bootstrapRoundEndLogin(a *Actor, configPwd string) (int, error) {
+	resp, err := a.login(context.Background(), configPwd)
+	if err != nil {
+		return 0, err
+	}
+	return resp.Status, nil
+}
+
+// registerBootstrapRoundEndCheck 注册轮末核验：轮末以配置口令登录须 200（纪律 3 / 阶段 5 判据 6）。
+// 须在 bootstrapChangePassword 登记还原之前调用——t.Cleanup 为 LIFO，还原先执行、本核验后执行。
+// 核验失败即 t.Errorf：轮末状态不可用，下一轮无法仅凭配置启动。
+func registerBootstrapRoundEndCheck(kit *Kit, a *Actor, configPwd string) {
+	kit.T.Cleanup(func() {
+		status, err := bootstrapRoundEndLogin(a, configPwd)
+		if err != nil {
+			kit.T.Errorf("引导管理员轮末核验：以配置口令登录失败: %v", err)
+			return
+		}
+		if status == http.StatusUnauthorized && kit.Budget != nil {
+			// 轮末仍是凭证不符：按纪律 2 登记负向预算与邮箱锁，不漏计。
+			if err := kit.Budget.ConsumeNegativeLogin(); err != nil {
+				kit.T.Logf("轮末核验 401 登记负向登录预算失败: %v", err)
+			}
+			if err := kit.Budget.RecordLoginFail(a.Email); err != nil {
+				kit.T.Logf("轮末核验 401 登记邮箱登录失败失败: %v", err)
+			}
+		}
+		if status != http.StatusOK {
+			kit.T.Errorf("引导管理员轮末核验：配置口令登录 status=%d, want 200（轮末未还原为 E2E_BOOTSTRAP_ADMIN_PASSWORD）", status)
+			return
+		}
+		if kit.state == nil {
+			return
+		}
+		if err := kit.SaveState(StateCurrent, "bootstrap_round_end", a.UserID, map[string]any{
+			"config_password_login": status,
+		}); err != nil {
+			kit.T.Errorf("写轮末核验证据失败: %v", err)
+		}
+	})
 }
 
 // selfHealBootstrap 经 U6 自助密码重置把引导管理员口令恢复为配置值（OTP 取自 Mailpit）。

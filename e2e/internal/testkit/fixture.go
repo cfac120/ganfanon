@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -284,7 +285,9 @@ func countClientMsg(ctx context.Context, cust *Actor, convID, clientMsgID string
 	for pageNo := 1; ; pageNo++ {
 		path := "/api/v1/conversations/" + convID + "/messages?limit=100"
 		if cursor != "" {
-			path += "&cursor=" + cursor
+			// 游标原样拼接会让 + / = 等字符被服务端按 query 语义改写（+ → 空格），
+			// 表现为翻页错位或游标重复；一律转义后再发。
+			path += "&cursor=" + url.QueryEscape(cursor)
 		}
 		resp, err := cust.Do(ctx, RequestSpec{Method: http.MethodGet, Path: path, BusinessID: convID})
 		if err != nil {
