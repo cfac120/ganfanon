@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -51,6 +52,22 @@ type Kit struct {
 	evidence  *EvidenceWriter // 每请求脱敏记录 <测试名>.requests.jsonl
 	state     *EvidenceWriter // 失败现场公开状态 <测试名>.state.jsonl
 	baselines []baselineEntry // 轮首只读基线快照（失败时取当前值对比）
+}
+
+// ProbeClient 建一个指向给定 base URL 的只读探针客户端（阶段 6 第 7 条：ES/Prometheus/Jaeger
+// 连通性），与本测试共用同一脱敏证据写入器，故探针请求同样留痕。不经 gateway，故不挂 gateway
+// 桶的两层限速器。base URL 在此重新做启动保护校验（http/https + loopback、拒 query/userinfo），
+// 使本入口不成为绕过 Config.Load loopback 限制的旁路（总述 §5.4）。
+func (k *Kit) ProbeClient(baseURL string) (*Client, error) {
+	if err := validateLoopbackURL(baseURL, "http", "https"); err != nil {
+		return nil, fmt.Errorf("探针 base URL: %w", err)
+	}
+	c, err := NewClient(baseURL, k.evidence)
+	if err != nil {
+		return nil, err
+	}
+	c.testName = k.TestName
+	return c, nil
 }
 
 // New 加载配置（失败即 Fatal，不 Skip）、生成唯一命名空间、采集并写证据头部、加载预算状态、

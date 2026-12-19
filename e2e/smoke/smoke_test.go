@@ -1,18 +1,22 @@
-// Package smoke 是最小真实冒烟套件：经真实外部入口（Gateway）验证公开文档与受保护端点鉴权。
-// 不依赖正式前端、不 import services/*/internal、不用 httptest/bufconn，必需用例不跳过（阶段 1/6 判据）。
+// Package smoke 是最小真实冒烟套件：经真实外部入口（Gateway / 直连 notify WS）验证公开文档与静态资源、
+// 公开读、鉴权负向、入口身份真实登录与核心读、Dashboard 五卡键与健康边界。
+// 不依赖正式前端、不 import services/*/internal、不用进程内假服务器或内存 gRPC 连接，
+// 必需用例不跳过（阶段 1/6 判据：全真实 HTTP/WS）。
+// 业务写一律不在本套件造数（宣传图非空形态属 journey 7.2）；唯一身份来源是可重入的引导管理员（§5.1.3）。
 package smoke
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
 
-// TestSmoke_PublicOpenAPIDocs 验证公开 OpenAPI 文档可达且为合法 OpenAPI 3.1。
-// E2E_API_DOCS_ENABLED=false 时断言 /api/docs 与 /api/docs/openapi.json 均 404。
+// TestSmoke_PublicOpenAPIDocs 验证公开 API 文档可达：`/api/docs` 与 `/api/docs/openapi.json`
+// 仅 `API_DOCS_ENABLED=true` 时注册，按 `E2E_API_DOCS_ENABLED` 判定 200/404（总述 §5.4）。
+// 开启时 openapi 版本以 `3.1` 开头且 `paths` 非空；前端未完成，不断言 Swagger UI 最终页面内容。
 func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 	kit := testkit.New(t)
 	ctx := context.Background()
@@ -28,6 +32,12 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 		return
 	}
 
+	docsResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/docs"})
+	if err != nil {
+		t.Fatalf("GET /api/docs 失败（Gateway 是否已启动？base=%s）: %v", kit.Cfg.BaseURL, err)
+	}
+	testkit.ExpectStatus(t, docsResp, http.StatusOK)
+
 	resp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/docs/openapi.json"})
 	if err != nil {
 		t.Fatalf("GET /api/docs/openapi.json 失败（Gateway 是否已启动？base=%s）: %v", kit.Cfg.BaseURL, err)
@@ -36,8 +46,9 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 
 	var doc map[string]any
 	testkit.DecodeJSON(t, resp, &doc)
-	if doc["openapi"] != "3.1.0" {
-		t.Errorf("openapi 版本 = %v, want 3.1.0", doc["openapi"])
+	version, _ := doc["openapi"].(string)
+	if !strings.HasPrefix(version, "3.1") {
+		t.Errorf("openapi 版本 = %q, want 以 3.1 开头", version)
 	}
 	paths, ok := doc["paths"].(map[string]any)
 	if !ok || len(paths) == 0 {
@@ -45,60 +56,33 @@ func TestSmoke_PublicOpenAPIDocs(t *testing.T) {
 	}
 }
 
-// TestSmoke_OrderDetailNoStore 经真实登录与订单详情端点验证 no-store，并验证 logout 204 无响应体。
+// TestSmoke_OrderDetailNoStore 经真实入口身份与订单详情端点验证 no-store，并验证 logout 204 无响应体。
+// 身份来源为可重入引导管理员（§5.1.3）：干净环境首登须改密，改完在 t.Cleanup 还原为配置口令；
+// 非干净环境直接用配置口令。直接拿配置口令登录会在干净环境撞上 E10⑨ 409（未改初始口令）。
 func TestSmoke_OrderDetailNoStore(t *testing.T) {
 	kit := testkit.New(t)
-	if kit.Cfg.BootstrapAdminEmail == "" || kit.Cfg.BootstrapAdminPassword == "" {
-		t.Fatal("真实 no-store 验证须配置 E2E_BOOTSTRAP_ADMIN_EMAIL/PASSWORD")
-	}
-	body, err := json.Marshal(map[string]string{
-		"email": kit.Cfg.BootstrapAdminEmail, "password": kit.Cfg.BootstrapAdminPassword,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := kit.HTTP.Do(context.Background(), testkit.RequestSpec{
-		Method: http.MethodPost, Path: "/api/v1/auth/login", Body: body,
-		Header: http.Header{"Content-Type": []string{"application/json"}},
-	})
-	if err != nil {
-		t.Fatalf("引导管理员登录失败: %v", err)
-	}
-	testkit.ExpectStatus(t, resp, http.StatusOK)
-	var tokens struct {
-		AccessToken string `json:"access_token"`
-	}
-	testkit.DecodeJSON(t, resp, &tokens)
-	if tokens.AccessToken == "" {
-		t.Fatal("登录响应缺 access_token")
-	}
-	userID, err := testkit.AccessTokenSubject(tokens.AccessToken)
-	if err != nil {
-		t.Fatalf("登录 token 缺本地限速所需 sub: %v", err)
-	}
-	actorHTTP, err := kit.HTTP.ForAccount(userID)
-	if err != nil {
-		t.Fatalf("创建账号级 HTTP client: %v", err)
-	}
+	ctx := context.Background()
+
+	// logout 先登记 → t.Cleanup LIFO 下最后执行：引导管理员的口令还原与轮末核验先跑完再登出，
+	// 避免登出 RevokeAll 与还原改密落在同秒被 M4 fail-closed 拒（GC37 含同秒）。
+	var admin *testkit.Actor
 	t.Cleanup(func() {
-		logoutResp, logoutErr := actorHTTP.Do(context.Background(), testkit.RequestSpec{
-			Method: http.MethodPost, Path: "/api/v1/auth/logout",
-			Header: http.Header{"Authorization": []string{"Bearer " + tokens.AccessToken}},
-		})
-		if logoutErr != nil {
-			t.Errorf("管理员 logout 失败: %v", logoutErr)
+		if admin == nil {
 			return
 		}
-		if logoutResp.Status != http.StatusNoContent {
-			t.Errorf("管理员 logout status = %d, want 204", logoutResp.Status)
-			return
+		if err := admin.Logout(ctx); err != nil {
+			t.Errorf("管理员 logout（须 204 且无响应体）: %v", err)
 		}
-		testkit.ExpectNoBody(t, logoutResp)
 	})
 
-	resp, err = actorHTTP.Do(context.Background(), testkit.RequestSpec{
+	var err error
+	admin, err = testkit.BootstrapAdmin(kit)
+	if err != nil {
+		t.Fatalf("引导管理员入口身份（须配置 E2E_BOOTSTRAP_ADMIN_EMAIL/PASSWORD 并先 seedadmin）: %v", err)
+	}
+
+	resp, err := admin.Do(ctx, testkit.RequestSpec{
 		Method: http.MethodGet, Path: "/api/v1/orders/00000000-0000-0000-0000-000000000000",
-		Header: http.Header{"Authorization": []string{"Bearer " + tokens.AccessToken}},
 	})
 	if err != nil {
 		t.Fatalf("读取不存在订单失败: %v", err)

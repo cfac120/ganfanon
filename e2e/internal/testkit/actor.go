@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"testing"
 	"time"
 )
 
@@ -283,7 +285,9 @@ func (a *Actor) RefreshTokens(ctx context.Context) error {
 	return nil
 }
 
-// Logout 登出（U6，204 无体）。
+// Logout 登出（U6，204 无体）。服务端 RevokeAll 落在秒 T；引导管理员是跨用例共享入口身份，
+// 下一用例紧接着登录若仍在秒 T，新 token iat==revoked_at 会被 M4 fail-closed 拒（GC37/J10 含同秒）。
+// 故与改密/自助重置同口径：返回前跨过秒边界（有界等待，非异步收敛 sleep）。
 func (a *Actor) Logout(ctx context.Context) error {
 	resp, err := a.Do(ctx, RequestSpec{Method: http.MethodPost, Path: "/api/v1/auth/logout", BusinessID: a.UserID})
 	if err != nil {
@@ -292,5 +296,27 @@ func (a *Actor) Logout(ctx context.Context) error {
 	if err := CheckStatus(resp, http.StatusNoContent); err != nil {
 		return fmt.Errorf("logout: %w", err)
 	}
-	return CheckNoBody(resp)
+	if err := CheckNoBody(resp); err != nil {
+		return err
+	}
+	waitNextSecond()
+	return nil
+}
+
+// DialWS 以本 Actor 当前 access token 建 WS 连接（N1：`ws://…/ws/chat?token=<JWT>` 直连 notify-svc，
+// 不经 gateway）。token 在内部拼接，调用方不接触裸 token——它属 GC46 禁入日志/证据的值，
+// 不得经 t.Fatalf 或证据泄漏；wsURL 是不带 query 的基地址（Config.WSURL）。
+func (a *Actor) DialWS(t *testing.T, ctx context.Context, wsURL string, autoPong bool) (*WSClient, error) {
+	t.Helper()
+	if a.accessToken == "" {
+		return nil, fmt.Errorf("actor %s 未登录，无法建 WS 连接", MaskEmailInString(a.Email))
+	}
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		return nil, fmt.Errorf("WS 基地址非法: %w", err)
+	}
+	q := u.Query()
+	q.Set("token", a.accessToken)
+	u.RawQuery = q.Encode()
+	return DialWS(t, ctx, u.String(), autoPong)
 }

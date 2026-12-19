@@ -13,6 +13,17 @@ import (
 // 引导管理员可重入入口（阶段 5 §5.1.3 / 纪律 3）：配置口令登录；首登须改密则改为本轮工作口令
 // 并立即注册轮末还原；凭证不符则经 U6 自助重置自愈；其余失败 Fatal。
 
+// BootstrapAdmin 是引导管理员入口身份的导出入口（阶段 6 第 4 条）：smoke 等只需入口身份的套件
+// 经它取得可重入的 senior_admin Actor，不必构建 §5.2 完整 fixture（那是 journey 的业务写规模）。
+// 可重入口径与内部实现完全一致（§5.1.3：配置口令登录 → 首登改密 + 轮末还原 → 凭证不符自愈）。
+func BootstrapAdmin(kit *Kit) (*Actor, error) {
+	f, err := NewFactory(kit.RunID)
+	if err != nil {
+		return nil, err
+	}
+	return bootstrapAdmin(kit, f)
+}
+
 // bootstrapAdmin 建立可重入的引导管理员入口身份，返回已登录、可全量访问的 senior_admin Actor。
 func bootstrapAdmin(kit *Kit, f *Factory) (*Actor, error) {
 	ctx := context.Background()
