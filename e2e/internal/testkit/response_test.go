@@ -263,6 +263,20 @@ func TestCheckDecimalEqualRejectsNonCanonicalDecimal(t *testing.T) {
 	}
 }
 
+// TestCheckDecimalString 只验 GC26 规范形：给无可独立比对期望值的金额字段用，不得拿值自比。
+func TestCheckDecimalString(t *testing.T) {
+	for _, ok := range []string{"0", "100", "0.5", "1.10", "1234.56", "1234567890.99"} {
+		if err := CheckDecimalString(ok); err != nil {
+			t.Errorf("规范十进制 %q 应通过: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "01.00", "1.234", "12.", ".5", "+1", "-1.00", "1e2", "1,200.00", "12345678901.00", " 1"} {
+		if err := CheckDecimalString(bad); err == nil {
+			t.Errorf("非 GC26 规范十进制 %q 应被拒绝", bad)
+		}
+	}
+}
+
 func TestCheckOffsetPageRejectsFractionalValues(t *testing.T) {
 	m := map[string]any{"total": 42.0, "page": 1.5, "page_size": 20.0}
 	if err := CheckOffsetPage(m, 42, 1, 20); err == nil {

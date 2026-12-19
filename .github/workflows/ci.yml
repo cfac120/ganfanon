@@ -971,9 +971,24 @@ jobs:
       - name: Download e2e module deps
         run: cd e2e && GOWORK=off go mod download
 
+      # smoke 的伪造 token 用例（阶段6 第3条）须 dev JWT 密钥（总述 §5.4 E2E_JWT_SECRET）。
+      # 取业务容器实际验签用的同一把（services/user-svc/.env 由 .env.example 生成），经 GITHUB_ENV
+      # 传给后续 go test 步骤并 add-mask——不回显、不落仓库、不进证据（纪律5）。
+      - name: Export e2e dev JWT secret
+        shell: bash
+        run: |
+          # 末尾 `|| true`：缺键时 grep 非零会让命令替换在 -eo pipefail 下直接退出，下面的 ::error:: 就不可达。
+          secret="$(grep -m1 '^JWT_SECRET=' services/user-svc/.env | cut -d= -f2- || true)"
+          if [ -z "$secret" ]; then
+            echo "::error::services/user-svc/.env 缺 JWT_SECRET，smoke 伪造 token 用例无法构造"
+            exit 1
+          fi
+          echo "::add-mask::${secret}"
+          echo "E2E_JWT_SECRET=${secret}" >> "$GITHUB_ENV"
+
       # 结果经 tools/check_go_test.py 守卫：包无测试文件 / -run 零命中 / 用例被 t.Skip 时 go test 自身退出 0，
       # 以前会静默绿（阶段4 第 1 条：必需用例不得 t.Skip）。shell: bash = pipefail，go test 非零退出同样判失败。
-      # 四个冒烟用例逐个点名：少一个即失败，不因「只要跑了 4 个」被别的用例顶替。
+      # 冒烟用例逐个点名：少一个即失败，不因「只要跑了 N 个」被别的用例顶替（阶段6 补齐至 14 个）。
       - name: Run e2e smoke
         shell: bash
         run: |
@@ -981,8 +996,8 @@ jobs:
           E2E_BOOTSTRAP_ADMIN_EMAIL="$BOOTSTRAP_ADMIN_EMAIL" \
           E2E_BOOTSTRAP_ADMIN_PASSWORD="$BOOTSTRAP_ADMIN_PASSWORD" \
           GOWORK=off go test -json -p=1 -count=1 -timeout=5m ./smoke \
-            | python3 tools/check_go_test.py --expect-package smoke --min-pass smoke=4 \
-                --require smoke=TestSmoke_PublicOpenAPIDocs,TestSmoke_ProtectedEndpointNoTokenIs401,TestSmoke_OrderDetailNoStore,TestSmoke_AccountRateLimitNoUnexpected429
+            | python3 tools/check_go_test.py --expect-package smoke --min-pass smoke=14 \
+                --require smoke=TestSmoke_PublicOpenAPIDocs,TestSmoke_ProtectedEndpointNoTokenIs401,TestSmoke_OrderDetailNoStore,TestSmoke_AccountRateLimitNoUnexpected429,TestSmoke_StaticVendorPublic,TestSmoke_PublicCategories,TestSmoke_PublicPromotionsShape,TestSmoke_PublicProducts,TestSmoke_ForgedTokenIs401,TestSmoke_GatewayHealthNotPublic,TestSmoke_BootstrapAdminLoginAndMe,TestSmoke_DashboardFiveCards,TestSmoke_WSHandshakeAndClose,TestSmoke_ObservabilityConnectivity
 
       # testkit 与 e2e-bootstrap 单测（阶段4 真实单测入库同提交启用；阶段2 第8条预留）。全栈已起，证据头部实测可采集。
       # cmd/e2e-bootstrap 的单测只用临时目录与 httptest，不依赖栈；但 ./internal/... 不含 ./cmd/...，须显式列出，
