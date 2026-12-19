@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -31,7 +32,9 @@ func TestSmoke_ForgedTokenIs401(t *testing.T) {
 	kit := testkit.New(t)
 	forger, err := testkit.NewTokenForger(kit.Cfg.JWTSecret)
 	if err != nil {
-		t.Fatalf("自造 token 须 E2E_JWT_SECRET（本地/CI 的 dev 密钥）: %v", err)
+		t.Fatalf("自造 token 须 E2E_JWT_SECRET（本地/CI 的 dev 密钥；与业务容器验签密钥同一把）: %v\n"+
+			"准备步骤：export E2E_JWT_SECRET=\"$(grep -m1 '^JWT_SECRET=' services/user-svc/.env | cut -d= -f2-)\"",
+			err)
 	}
 	const userID = "00000000-0000-0000-0000-000000000000"
 	ctx := context.Background()
@@ -52,6 +55,32 @@ func TestSmoke_ForgedTokenIs401(t *testing.T) {
 			testkit.ExpectError(sub, resp, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
 		})
 	}
+
+	// 正向对照：证明 E2E_JWT_SECRET 与服务端验签密钥一致。密钥一致时 M4 放行签名与 claims，
+	// 处理器随后按「用户不存在」返 404；密钥不一致则一律 401（E10⑦「invalid or expired token」）。
+	// 故「落到 404」即密钥一致的证据——缺了它，上面 expired/iss/aud/token_type/iat/kid 六个 claim 级向量
+	// 在密钥错配时会退化成同一条「签名错误」路径，9 个子用例照样全绿（阶段 6 第 3 条）。
+	// 锁 HTTP 404 + code=40400 并按纪律 4 查错误 envelope，不锁文案（守「smoke 只锁 code 与 HTTP」）；
+	// 只断言「非 401」会让 5xx 冒充密钥一致。用不存在的 userID 即可，不需要引导管理员登录，
+	// 也不引入 GC37 同秒吊销的干扰。
+	t.Run("legit_signature_reaches_handler", func(sub *testing.T) {
+		token, err := forger.Legit(userID, "customer", 1, 15*time.Minute)
+		if err != nil {
+			sub.Fatalf("构造正向对照 token: %v", err)
+		}
+		resp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
+			Method: http.MethodGet, Path: "/api/v1/users/me",
+			Header: http.Header{"Authorization": []string{"Bearer " + token}},
+		})
+		if err != nil {
+			sub.Fatalf("GET /api/v1/users/me 失败: %v", err)
+		}
+		if resp.Status == http.StatusUnauthorized {
+			sub.Fatalf("自造合法签名 token 被 401：E2E_JWT_SECRET 与服务端验签密钥不一致，" +
+				"上面 6 个 claim 级向量只是签名失败，诱签面结论不成立")
+		}
+		testkit.ExpectError(sub, resp, testkit.ErrorWant{HTTP: http.StatusNotFound, Code: 40400})
+	})
 }
 
 // TestSmoke_GatewayHealthNotPublic gateway 的 /health 与 /ready 只注册在 ADMIN_PORT(9080) 独立监听器，

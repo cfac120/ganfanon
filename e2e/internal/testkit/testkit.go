@@ -56,11 +56,24 @@ type Kit struct {
 
 // ProbeClient 建一个指向给定 base URL 的只读探针客户端（阶段 6 第 7 条：ES/Prometheus/Jaeger
 // 连通性），与本测试共用同一脱敏证据写入器，故探针请求同样留痕。不经 gateway，故不挂 gateway
-// 桶的两层限速器。base URL 在此重新做启动保护校验（http/https + loopback、拒 query/userinfo），
-// 使本入口不成为绕过 Config.Load loopback 限制的旁路（总述 §5.4）。
+// 桶的两层限速器——正因如此它不得指向 gateway：base URL 在此重新做启动保护校验（http/https +
+// loopback、拒 query/userinfo，总述 §5.4），且与本机 gateway 端口相同即拒绝、缺配置亦拒绝（fail-closed），
+// 使本入口既不是绕过 Config.Load loopback 限制的旁路，也不是绕过两层限速的旁路（纪律 2：故意击穿
+// 桶只走 RequestSpec.BypassRateLimit 的用例名登记）。
 func (k *Kit) ProbeClient(baseURL string) (*Client, error) {
-	if err := validateLoopbackURL(baseURL, "http", "https"); err != nil {
+	probePort, err := loopbackPortOf(baseURL)
+	if err != nil {
 		return nil, fmt.Errorf("探针 base URL: %w", err)
+	}
+	if k.Cfg == nil {
+		return nil, fmt.Errorf("探针 base URL: 配置未初始化（kit.Cfg 为空），无从确认探针不指向 gateway")
+	}
+	gatewayPort, err := loopbackPortOf(k.Cfg.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("探针 base URL: gateway base URL 不可用（%w），无从确认探针不指向 gateway", err)
+	}
+	if probePort == gatewayPort {
+		return nil, fmt.Errorf("探针 base URL 与 gateway 同为本机 %s 端口：探针 client 不挂两层限速器，经 gateway 的请求须走 kit.HTTP", probePort)
 	}
 	c, err := NewClient(baseURL, k.evidence)
 	if err != nil {

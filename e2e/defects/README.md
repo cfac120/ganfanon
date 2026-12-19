@@ -1,0 +1,54 @@
+# E2E 缺陷登记
+
+E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总述 §4.3 纪律 6）：登记 → 由单独修复流程处理 → 修复后回归对应用例。
+
+本目录只登记，不放修复。产品代码、`docker-compose*.yml`、`scripts/` 等不在 E2E 计划的改动范围（纪律 8），不得在 `e2e/` 内改产品代码或配置来消红。测试代码自身的缺陷不登记在此，直接修。
+
+## 登记口径
+
+- 每条含：编号、发现来源、被测构建、现象、配置事实、根因（已读源码或已实测的写明位置，未确认的列入未确认项）、证据（只读命令与观测值）、影响、不影响的、分级、状态、修复方向、回归方式、未确认项。
+- 分级沿用总述 §1.2：S1 数据损坏·重复支付退款·越权·核心流程不可用·消息丢失；S2 核心功能错误·关键故障不自愈·主要观测链路缺失；S3 有规避方式的局部问题或低风险体验问题。S1/S2 须清零，S3 须有处理决定；分级由需求负责人确认。
+- 状态：`未修复` / `修复中` / `待回归` / `已回归` / `已裁决`（仅 S3）。
+- 证据只写指针与观测值摘要，不复制口令、OTP、token、DSN、私钥等 GC46 禁入值；运行证据本体留在仓库根 `tmp/e2e/`（不入库）。
+
+## 索引
+
+| 编号 | 标题 | 分级 | 状态 | 影响的阶段 |
+|---|---|---|---|---|
+| E2E-DEF-001 | OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败 | S2（待需求负责人确认） | 未修复 | 7、10 |
+
+## E2E-DEF-001　OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败
+
+- **发现来源**：2026-12-19 阶段 6 审查，排查 `TestSmoke_ForgedTokenIs401` 一次 401 的拒因时在容器日志中发现。非阶段 6 改动引入：`docker-compose.yml` 最后改动为 `0d43911`（2026-12-13）。
+- **被测构建**：本地 Compose，8 个业务容器镜像 revision `0e483b7`。
+- **现象**：8 个业务容器持续输出 `traces export: Post "https:///v1/traces": http: no Host in request URL`。2026-12-19 约 11:31–11:36Z 的 5 分钟窗口内各服务命中次数：gateway 9、user-svc 33、product-svc 42、order-svc 41、sourcing-svc 40、payment-svc 4、ca-svc 4、notify-svc 41。Jaeger `GET /api/traces?lookback=3600000&limit=20` 返回 0 条 trace。
+- **配置事实**：`docker-compose.yml` 对 8 个服务均设 `OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318`（第 45、124、185、247、320、373、423、476 行），未带 scheme；根 `.env.example` 为 `localhost:4318`，同样未带 scheme；服务级 `services/*/.env.example` 不含该键。仓库配置未设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`、`OTEL_EXPORTER_OTLP_INSECURE` 或 `OTEL_SDK_DISABLED`，容器内生效的只有上述一个变量。服务侧 `pkg/otelx/otelx.go:146-148` 以 `otlptracehttp.New(ctx)`（不传 option）装配，版本由 `pkg/go.mod` 锁定为 v1.44.0。
+- **根因**（`otlptracehttp v1.44.0` 源码）：
+  1. `internal/envconfig/envconfig.go:93-103`：`OTEL_EXPORTER_OTLP_ENDPOINT` 的取值直接 `url.Parse`。
+  2. `internal/otlpconfig/envconfig.go:51-61`：端点取 `u.Host`（第 54 行），路径取 `path.Join(u.Path, "/v1/traces")`（第 58 行）；第 104-110 行仅当 scheme 为 `http` / `unix` 才走明文，否则走 `https`。
+  3. `client.go:287` 以 `scheme + Host + Path` 拼出请求 URL，`client.go:442-447` 决定 scheme。
+  4. `jaeger:4318`、`localhost:4318` 不含 `//`，`url.Parse` 得到 `Scheme="jaeger"` / `"localhost"`、`Opaque="4318"`、`Host=""`，请求 URL 即 `https:///v1/traces`，被 `net/http` 以 `no Host in request URL` 拒绝。只有取值为空时才用内置默认值，非空但无 scheme 时不会回退。`pkg/otelx/otelx.go:143` 的注释「对非法 env 自行回退默认值」与实际不符（产品代码，本登记未改）。
+- **证据（只读命令）**：
+  - `docker exec ceramic-gateway printenv OTEL_EXPORTER_OTLP_ENDPOINT`
+  - `docker logs --since 5m ceramic-order-svc 2>&1 | grep -c 'no Host in request URL'`
+  - `curl -s 'http://127.0.0.1:16686/api/traces?lookback=3600000&limit=20'`
+- **实测复现**（2026-12-19，宿主机）：与 `otelx` 同款装配的最小程序——`otlptracehttp.New(ctx)` 不传 option、`sdktrace.WithBatcher`，依赖版本取自 `pkg/go.mod`；接收端为 `127.0.0.1` 上的临时 HTTP 服务，未往共享 Jaeger 写数据。
+
+  | `OTEL_EXPORTER_OTLP_*` 取值 | `url.Parse` 的 `Host` | 结果 |
+  |---|---|---|
+  | `ENDPOINT=localhost:4318`（根 `.env.example` 值） | `""` | 失败：`traces export: Post "https:///v1/traces": http: no Host in request URL` |
+  | `ENDPOINT=jaeger:4318`（Compose / 容器值） | `""` | 失败，同上，与容器日志逐字一致 |
+  | `ENDPOINT=localhost:4318` 且 `INSECURE=true` | `""` | 失败：`traces export: Post "http:///v1/traces": http: no Host in request URL` |
+  | 均未设置 | — | 失败：内置默认 `https://localhost:4318/v1/traces`，`http: server gave HTTP response to HTTPS client` |
+  | `ENDPOINT=http://127.0.0.1:<port>` | `127.0.0.1:<port>` | 成功，接收端收到 `POST /v1/traces` |
+  | `ENDPOINT=http://localhost:<port>` | `localhost:<port>` | 成功 |
+  | `TRACES_ENDPOINT=http://127.0.0.1:<port>/v1/traces` | — | 成功 |
+
+  `ForceFlush`（`sdk@v1.44.0` `trace/batch_span_processor.go:201`，错误返回调用方）与后台周期导出（同文件第 321 行起，经 `otel.Handle` 报告，即容器内 `traces export: …` 日志的来源）两条路径结论一致。
+- **不经 Compose 直跑**：同样失败。服务经 `config.MustLoad(".env")` 读服务目录下的 `.env`，要么取到无 scheme 的 `localhost:4318`（上表第 1 行），要么未设置而落到走 `https` 的内置默认值（第 4 行）。未在宿主机上启动完整业务服务来验证：那会与容器实例争抢 Kafka 消费组与 cron leader，gateway 另与已映射的 8080 端口冲突。
+- **影响**：span 不进 Jaeger。阶段 7 完成判据「核心全链路 Jaeger 覆盖全部 8 个服务的 span」与阶段 10 的 trace 覆盖在本缺陷修复前无法成立。
+- **不影响**：阶段 6。`TestSmoke_ObservabilityConnectivity` 只断言 Jaeger / Prometheus / ES 的只读接口可达且返回合法 JSON，当前通过。
+- **分级**：S2（主要观测链路缺失），待需求负责人确认。
+- **修复方向**（由修复方确认）：实测可行的是补上 scheme（`http://jaeger:4318`），或改用 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318/v1/traces`；只设 `OTEL_EXPORTER_OTLP_INSECURE=true` 不行。根 `.env.example` 模板须同步。属产品 / 配置侧改动，走单独修复流程。
+- **回归**：修复后 8 个服务导出错误归零；经 gateway 触发请求后 Jaeger `/api/traces` 有数据且覆盖 8 个服务；阶段 7、10 的 trace 用例实现后以其为准。
+- **未确认**：CI 的 e2e job 用同一份 `docker-compose.yml`，按配置同样受影响，但未在 CI 上直接观测。

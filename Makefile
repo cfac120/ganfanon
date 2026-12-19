@@ -119,6 +119,11 @@ endif
 e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只查规格不查许可）
 	python3 e2e/tools/verify_assets.py e2e/testdata/media
 
+# 运行前置（总述 §5.4：必需项缺失即 Fatal、不 Skip）：全栈已按准备链启动并已 seedadmin，且须导出
+#   E2E_BOOTSTRAP_ADMIN_EMAIL / E2E_BOOTSTRAP_ADMIN_PASSWORD（引导管理员入口身份）
+#   E2E_JWT_SECRET（伪造 token 用例自造 token）：与业务容器验签密钥同一把，取法同 CI 的 e2e job——
+#     export E2E_JWT_SECRET="$(grep -m1 '^JWT_SECRET=' services/user-svc/.env | cut -d= -f2-)"
+# 密钥与口令只留在环境里，不回显、不落证据（纪律 5）。
 e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 

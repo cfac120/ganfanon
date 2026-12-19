@@ -99,6 +99,15 @@ func CheckNoStore(resp *RawResponse) error {
 
 var decimalStringRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$`)
 
+// CheckDecimalString 断言金额字段是 GC26 规范十进制字符串（整数位<=10、无前导零、小数<=2 位、非负）。
+// 只验形态不比值：列表项金额没有可独立比对的期望值时用它（如公开列表的 price_from），不得拿值自比。
+func CheckDecimalString(got string) error {
+	if !decimalStringRe.MatchString(got) {
+		return fmt.Errorf("金额 %q 非 GC26 规范十进制字符串", got)
+	}
+	return nil
+}
+
 // CheckDecimalEqual 以精确十进制（big.Rat）比较金额字符串，禁 float64（GC26）。
 func CheckDecimalEqual(got, want string) error {
 	if !decimalStringRe.MatchString(got) {
@@ -226,6 +235,13 @@ func ExpectNoStore(t *testing.T, resp *RawResponse) {
 func ExpectDecimalEqual(t *testing.T, got, want string) {
 	t.Helper()
 	if err := CheckDecimalEqual(got, want); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExpectDecimalString(t *testing.T, got string) {
+	t.Helper()
+	if err := CheckDecimalString(got); err != nil {
 		t.Fatal(err)
 	}
 }

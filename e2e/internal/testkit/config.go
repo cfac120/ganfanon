@@ -276,6 +276,26 @@ func validateLoopbackURL(raw string, allowedSchemes ...string) error {
 	return nil
 }
 
+// loopbackPortOf 返回 loopback HTTP(S) URL 的端口（未显式写端口时按 scheme 补缺省值 80/443）。
+// 校验口径同 validateLoopbackURL（http/https、loopback、拒 userinfo/query/fragment）。两个 URL 的宿主
+// 均为 loopback 时按端口判同：同一端口不区分 localhost / 127.0.0.1 / [::1] 的写法，保守地视为同一服务。
+func loopbackPortOf(raw string) (string, error) {
+	if err := validateLoopbackURL(raw, "http", "https"); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if p := u.Port(); p != "" {
+		return p, nil
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443", nil
+	}
+	return "80", nil
+}
+
 func isLoopbackHost(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true

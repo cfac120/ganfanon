@@ -93,7 +93,8 @@ func TestSmoke_OrderDetailNoStore(t *testing.T) {
 }
 
 // TestSmoke_ProtectedEndpointNoTokenIs401 验证受保护端点无 token 返回 401 标准错误体
-// （code=40100，含非空 trace_id 与非空 message；E5/E10⑦）。
+// （code=40100，含非空 trace_id 与非空 message；E5/E10⑦）。message 不锁精确文案——
+// E10⑦ 四条 message 的语义区分归契约套件，smoke 只锁 code 与 HTTP（阶段 6 第 3 条）。
 func TestSmoke_ProtectedEndpointNoTokenIs401(t *testing.T) {
 	kit := testkit.New(t)
 	resp, err := kit.HTTP.Do(context.Background(), testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/users/me"})
@@ -101,9 +102,7 @@ func TestSmoke_ProtectedEndpointNoTokenIs401(t *testing.T) {
 		t.Fatalf("GET /api/v1/users/me 失败（Gateway 是否已启动？base=%s）: %v", kit.Cfg.BaseURL, err)
 	}
 	// ExpectError 验 HTTP + code + 非空 trace_id + 非空 message + details 排他边界。
-	testkit.ExpectError(t, resp, testkit.ErrorWant{
-		HTTP: http.StatusUnauthorized, Code: 40100, Message: "authorization token required",
-	})
+	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
 
 	// 阶段3：冒烟经两层限速跑通，非预期 gateway 429 计数=0（纪律2）。
 	if got := kit.HTTP.Unexpected429Count(); got != 0 {

@@ -101,12 +101,15 @@ func TestSmoke_WSHandshakeAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WS 合法握手失败（直连 notify，base=%s）: %v", kit.Cfg.WSURL, err)
 	}
+	closed := true
 	if err := ws.Close(); err != nil {
+		closed = false
 		t.Errorf("关闭 WS 连接: %v", err)
 	}
-	// WS 不经 HTTP client，故握手结果另落状态证据（只记业务 ID 与布尔，不落 token / URL query）。
+	// WS 不经 HTTP client，故握手结果另落状态证据（只记业务 ID 与布尔，不落 token / URL query）；
+	// 关闭失败时如实记 closed=false。
 	if err := kit.SaveState(testkit.StateCurrent, "ws_handshake", admin.UserID, map[string]any{
-		"handshake_ok": true, "direct_notify": true, "closed": true,
+		"handshake_ok": true, "direct_notify": true, "closed": closed,
 	}); err != nil {
 		t.Errorf("写 WS 握手证据: %v", err)
 	}

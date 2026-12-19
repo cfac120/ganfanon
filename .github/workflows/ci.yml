@@ -977,7 +977,8 @@ jobs:
       - name: Export e2e dev JWT secret
         shell: bash
         run: |
-          secret="$(grep -m1 '^JWT_SECRET=' services/user-svc/.env | cut -d= -f2-)"
+          # 末尾 `|| true`：缺键时 grep 非零会让命令替换在 -eo pipefail 下直接退出，下面的 ::error:: 就不可达。
+          secret="$(grep -m1 '^JWT_SECRET=' services/user-svc/.env | cut -d= -f2- || true)"
           if [ -z "$secret" ]; then
             echo "::error::services/user-svc/.env 缺 JWT_SECRET，smoke 伪造 token 用例无法构造"
             exit 1

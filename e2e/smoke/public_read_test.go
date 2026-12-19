@@ -2,6 +2,7 @@ package smoke
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"testing"
 
@@ -138,7 +139,7 @@ func expectProductListShape(t *testing.T, resp *testkit.RawResponse) {
 		t.Errorf("缺省 page_size = %v, want 20", body["page_size"])
 	}
 	total, ok := body["total"].(float64)
-	if !ok || total < 0 {
+	if !ok || total < 0 || total != math.Trunc(total) {
 		t.Errorf("total 须为非负整数, got %v (%T)", body["total"], body["total"])
 	}
 	items, ok := body["items"].([]any)
@@ -167,7 +168,7 @@ func expectProductListShape(t *testing.T, resp *testkit.RawResponse) {
 			t.Errorf("products items[%d] price_from 非十进制字符串: %T", i, item["price_from"])
 			continue
 		}
-		// 只验 GC26 规范形（自比即校验整数位/小数位/前导零），不独立计价——那需要 SKU 与系数种子。
-		testkit.ExpectDecimalEqual(t, price, price)
+		// 只验 GC26 规范形（整数位/小数位/前导零），不独立计价——那需要 SKU 与系数种子。
+		testkit.ExpectDecimalString(t, price)
 	}
 }

@@ -10,8 +10,9 @@ import (
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
 
-// TestSmoke_ObservabilityConnectivity 可选只读观测连通性（阶段 6 第 7 条）：ES / Prometheus / Jaeger
-// 的只读接口可达且返回合法 JSON。**不断言目标数、指标值或 trace 内容**——那是阶段 10 的可观测性套件。
+// TestSmoke_ObservabilityConnectivity 只读观测连通性（阶段 6 第 7 条，必需项：环境须提供
+// ES / Prometheus / Jaeger，缺即 Fatal、不 Skip）：三者的只读接口可达且返回合法 JSON。
+// **不断言目标数、指标值或 trace 内容**——那是阶段 10 的可观测性套件；连通不代表 trace 链路可用。
 func TestSmoke_ObservabilityConnectivity(t *testing.T) {
 	kit := testkit.New(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
