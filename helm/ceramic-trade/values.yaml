@@ -111,8 +111,9 @@ global:
     password: change-me-in-production
 
   otel:
-    # pkg/otelx 用 OTLP/HTTP，端点须为 Jaeger 的 4318（4317 是 gRPC 端点，不可用）
-    endpoint: "{{ .Release.Name }}-jaeger:4318"
+    # pkg/otelx 用 OTLP/HTTP，端点须为 Jaeger 的 4318（4317 是 gRPC 端点，不可用）且带 scheme——
+    # 缺 scheme 时 url.Parse 得空 Host，请求 URL 变 https:///v1/traces 被 net/http 拒绝（E2E-DEF-001）
+    endpoint: "http://{{ .Release.Name }}-jaeger:4318"
 
   # L7：K8s 侧 logger 落点 = JSON stdout（容器日志 → kubelet /var/log/pods → Filebeat）；
   # 文件落点（dir/maxSizeMB/maxBackups/maxAgeDays 及 LOG_AUDIT_*）仅本地 compose 开发用。

@@ -65,7 +65,7 @@ global:
     tls:
       enabled: true
       caSecretName: es-ca-cert   # 含 ca.crt 的 Secret（外部托管 ES 的 CA）
-# otel 不覆盖：Jaeger 仍在集群内（<release>-jaeger:4318，OT6：导出目标 = Jaeger Collector；
+# otel 不覆盖：Jaeger 仍在集群内（http://<release>-jaeger:4318，OT6：导出目标 = Jaeger Collector；
 # 如需外置 collector，须同时置 infra.jaeger.enabled=false 并覆盖 global.otel.endpoint——两者不可并存）
 
 # 生产不使用集群内基础设施

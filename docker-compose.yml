@@ -42,7 +42,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       GIN_MODE: debug        # GC43-A：6 个 REST 服务注入（本地 debug / 集群 release）
       ADMIN_PORT: 9080       # GC43 / GW17：/health /ready 仅监听独立 admin 端口
       # 容器内地址覆盖（§13.9）：吊销检查读 user:revoked_at:*（GC55）；限流是进程内令牌桶、不走 Redis（GW3）
@@ -121,7 +121,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       GIN_MODE: debug
       TRUSTED_PROXY_CIDRS: ${USER_TRUSTED_PROXY_CIDRS:-172.16.0.0/12}   # 仅登录限流 IP；覆盖为 gateway 实际来源网段
       # 容器内地址覆盖（§13.9）
@@ -182,7 +182,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；product-media 预签名直传走 S3（§13.13）
       MYSQL_HOST: mysql
@@ -244,7 +244,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       GIN_MODE: debug
       TRUSTED_PROXY_CIDRS: ${ORDER_TRUSTED_PROXY_CIDRS:-172.16.0.0/12}   # 仅签章 client_ip；覆盖为 gateway 实际来源网段
       # 容器内地址覆盖（§13.9）；order-media（质检/提单）私有桶预签名走 S3（§13.13）
@@ -317,7 +317,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；报价截止定时器需 Redis SETNX leader 选举（S7 lock:cron-leader-sourcing）
       MYSQL_HOST: mysql
@@ -370,7 +370,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       # 容器内地址覆盖（§13.9）；支付幂等加速层与在飞占位在 Redis（GC17 pay:idem:*），权威判据仍是 MySQL UNIQUE（PAY5）
       MYSQL_HOST: mysql
       MYSQL_PORT: "${MYSQL_PORT}"
@@ -420,7 +420,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       # 容器内地址覆盖（§13.9）；CRL 吊销集合在 Redis（GC17 ca:crl）
       MYSQL_HOST: mysql
       MYSQL_PORT: "${MYSQL_PORT}"
@@ -473,7 +473,7 @@ services:
       LOG_AUDIT_MAX_AGE_DAYS: "${LOG_AUDIT_MAX_AGE_DAYS:-}"
       SHUTDOWN_GRACE: "${SHUTDOWN_GRACE}"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失）
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # OT1（OTLP/HTTP）容器内覆盖（DP8；宿主 localhost 值不可达，否则降级 noop 致链路静默丢失；scheme 不可省——缺则 url.Parse 得空 Host，导出全失败，E2E-DEF-001）
       GIN_MODE: debug
       # 容器内地址覆盖（§13.9）；MONGO_URI 是应用侧唯一入口（GC43 主表 MONGO_URI 行），
       # 多副本 WebSocket 路由用 Redis Pub/Sub 消息底板（§6.3）
