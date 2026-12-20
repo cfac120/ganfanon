@@ -52,7 +52,7 @@ global:
     tls:
       enabled: true
       caSecretName: es-ca-cert
-  # otel 不覆盖：Jaeger 仍在集群内（<release>-jaeger:4318）
+  # otel 不覆盖：Jaeger 仍在集群内（http://<release>-jaeger:4318）
   # 必填密钥占位（M6：secrets.yaml 有非 dev 渲染硬门——空值/默认 JWT 值直接 fail；
   # 部署前经外部 Secret Manager 覆盖为真实值，GC43 / GC55）
   jwt:
