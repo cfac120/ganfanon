@@ -153,8 +153,11 @@ func (f *fakeStore) MarkPaymentFailedTx(_ context.Context, _ *sql.Tx, paymentNo 
 	if !ok || (t.Status != model.StatusInit && t.Status != model.StatusFailed) {
 		return false, nil
 	}
+	// 对齐 MySQL affected rows 语义（未开 CLIENT_FOUND_ROWS）：列值未变化时 affected=0，
+	// 与「CAS 落败」同回 false —— service 层须自行区分（PAY16 幂等重入）。
+	unchanged := t.Status == model.StatusFailed
 	t.Status = model.StatusFailed
-	return true, nil
+	return !unchanged, nil
 }
 
 func (f *fakeStore) ClosePayment(_ context.Context, paymentNo string) (bool, error) {

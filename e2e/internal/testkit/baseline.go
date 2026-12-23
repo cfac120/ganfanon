@@ -78,8 +78,8 @@ func (k *Kit) dumpBaselines() error {
 }
 
 // Eventually 在 kit 上做有界异步等待：失败时把最后快照（响应 / 业务 ID / trace ID）与错误
-// 以 last_poll 写入状态证据后再返回——失败现场自带最后轮询结果，不靠人事后复述。
-// what 说明在等什么（如「订单 ORD-1 状态→CONFIRMED」），businessID 是本轮业务 ID。
+// 以 last_poll 写入状态证据后再返回——失败现场自带最后轮询结果与最后一次请求的 trace ID，不靠人事后复述。
+// what 说明在等什么（如「订单 ORD-1 状态→CONFIRMED」），businessID 是本轮业务 ID（空串仅限确无业务 ID 的等待）。
 func (k *Kit) Eventually(ctx context.Context, what, businessID string, budget time.Duration, probe Probe) error {
 	return k.eventually(ctx, what, businessID, budget, nil, probe)
 }
@@ -107,12 +107,31 @@ func (k *Kit) eventually(ctx context.Context, what, businessID string, budget ti
 	if err == nil {
 		return nil
 	}
-	result := fmt.Errorf("%s（business_id=%s）: %w", what, businessID, err)
+	// 判据 3：超时失败须给出业务 ID 与 trace ID。trace ID 取本测试最后一次落盘请求的注入值
+	//（公共 / 账号级 / 探针 client 共用写入器），审计与 Jaeger 均可按它检索该次请求的链路。
+	lr, _ := k.lastRequest()
+	result := fmt.Errorf("%s（business_id=%s）%s: %w", what, businessID, formatRequestLocator(lr), err)
 	if writeErr := k.state.Append(StateEvidence{
-		Kind: StateLastPoll, Name: what, BusinessID: businessID,
+		Kind: StateLastPoll, Name: what, BusinessID: businessID, TraceID: lr.TraceID,
 		At: time.Now().UTC(), Value: lastSnapshot, Error: err.Error(),
 	}); writeErr != nil {
 		return errors.Join(result, fmt.Errorf("写 last_poll 失败现场: %w", writeErr))
 	}
 	return result
+}
+
+// lastRequest 返回本测试最后一次落盘请求的定位字段（无记录或无写入器时为零值）。
+func (k *Kit) lastRequest() (RequestEvidence, bool) {
+	if k.evidence == nil {
+		return RequestEvidence{}, false
+	}
+	return k.evidence.LastRequest()
+}
+
+// formatRequestLocator 把请求定位字段渲染为「（最后一次请求 METHOD path status=N trace_id=X）」；无记录时为空串。
+func formatRequestLocator(lr RequestEvidence) string {
+	if lr.Method == "" && lr.Path == "" {
+		return ""
+	}
+	return fmt.Sprintf("（最后一次请求 %s %s status=%d trace_id=%s）", lr.Method, lr.Path, lr.Status, lr.TraceID)
 }

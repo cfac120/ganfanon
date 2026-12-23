@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/google/uuid"
@@ -61,9 +62,29 @@ type OrderItem struct {
 
 // Factory 是随机数据工厂：RunID 命名空间 + 原子序号保证唯一键，随机值满足全部入参约束。
 // 禁真实个人信息/邮箱域名/公司名/证书材料（总述 §4.3 纪律 3 / 阶段 3）。
+//
+// 序号按 RunID 进程级共享：一轮（make e2e / CI 导出单一 E2E_RUN_ID）内多个测试各自 NewFactory，
+// 若序号每 Factory 独立计数，无 label 的唯一键（employee_no/client_msg_id/Idempotency-Key）会跨测试
+// 对齐撞号。共享计数器保证同一 RunID 内全进程序号单调唯一（-p=1 串行，跨包不共享进程）。
 type Factory struct {
 	runID string
-	seq   atomic.Int64
+	seq   *atomic.Int64
+}
+
+var (
+	factorySeqMu sync.Mutex
+	factorySeqs  = map[string]*atomic.Int64{}
+)
+
+func seqForRunID(runID string) *atomic.Int64 {
+	factorySeqMu.Lock()
+	defer factorySeqMu.Unlock()
+	if s, ok := factorySeqs[runID]; ok {
+		return s
+	}
+	s := &atomic.Int64{}
+	factorySeqs[runID] = s
+	return s
 }
 
 // NewFactory 校验 RunID（<=12 字符 [A-Za-z0-9_-]，阶段 3）后构造工厂。
@@ -71,7 +92,7 @@ func NewFactory(runID string) (*Factory, error) {
 	if !runIDRe.MatchString(runID) {
 		return nil, fmt.Errorf("RunID %q 非法：须 1–12 字符 [A-Za-z0-9_-]", runID)
 	}
-	return &Factory{runID: runID}, nil
+	return &Factory{runID: runID, seq: seqForRunID(runID)}, nil
 }
 
 func (f *Factory) nextSeq() int64 { return f.seq.Add(1) }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,20 +27,26 @@ type RequestEvidence struct {
 
 // StateEvidence 是失败现场的公开状态记录（阶段 4.3）：kind 取 baseline / current / last_poll。
 // Value 落盘前经 GC46 脱敏；只记公开状态与业务 ID，不记请求头、完整 .env、邮件全文或 DB dump。
+// TraceID 是最后一次请求注入的 trace ID（异步等待失败现场据此检索该请求的审计与链路，判据 3）。
 type StateEvidence struct {
 	Kind       string    `json:"kind"` // baseline | current | last_poll
 	Name       string    `json:"name"`
 	BusinessID string    `json:"business_id,omitempty"`
+	TraceID    string    `json:"trace_id,omitempty"`
 	At         time.Time `json:"at"`
 	Value      any       `json:"value,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
 
 // EvidenceWriter 把脱敏证据按 JSON Lines 追加到证据目录（请求记录与状态记录各一个文件）。
+// last 保存最近一条已落盘请求记录的定位字段（method / path / business_id / status / trace_id），
+// 供异步等待超时时附带「最后一次请求」的 trace ID（阶段 7 判据 3：超时失败给出业务 ID 与 trace ID）；
+// 同一测试的公共 client、账号级 client 与探针 client 共用本写入器，故覆盖全部请求。不含响应体与头。
 type EvidenceWriter struct {
 	mu   sync.Mutex
 	f    *os.File
 	path string
+	last atomic.Pointer[RequestEvidence]
 }
 
 // NewEvidenceWriter 创建证据目录并打开 <name>.requests.jsonl。
@@ -67,6 +74,17 @@ func newEvidenceFile(dir, name, kind string) (*EvidenceWriter, error) {
 // Path 返回证据文件绝对路径。
 func (w *EvidenceWriter) Path() string { return w.path }
 
+// LastRequest 返回最近一条已落盘请求记录的定位字段（不含响应体与头）；尚无请求时 ok=false。
+func (w *EvidenceWriter) LastRequest() (RequestEvidence, bool) {
+	if w == nil {
+		return RequestEvidence{}, false
+	}
+	if r := w.last.Load(); r != nil {
+		return *r, true
+	}
+	return RequestEvidence{}, false
+}
+
 // Record 追加一条脱敏请求证据：写入前统一做 GC46 脱敏（头按敏感键、体按键级/键值兜底），
 // 避免调用方漏脱敏把凭据落盘。
 func (w *EvidenceWriter) Record(e RequestEvidence) error {
@@ -74,7 +92,14 @@ func (w *EvidenceWriter) Record(e RequestEvidence) error {
 	e.BusinessID = RedactString(e.BusinessID)
 	e.Headers = redactHeaderMap(e.Headers)
 	e.Body = redactBody([]byte(e.Body))
-	return w.AppendLine(e)
+	if err := w.AppendLine(e); err != nil {
+		return err
+	}
+	loc := e
+	loc.Headers = nil
+	loc.Body = ""
+	w.last.Store(&loc)
+	return nil
 }
 
 // Append 追加一条脱敏状态证据（Value 与 Error 先经 GC46 脱敏；内嵌 JSON 的字符串同样按键级脱敏）。

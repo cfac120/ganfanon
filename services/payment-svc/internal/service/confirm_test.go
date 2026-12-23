@@ -181,7 +181,40 @@ func TestConfirm_Failed(t *testing.T) {
 	assertAudit(t, recorded, "confirm_payment", "failed")
 }
 
-// TestConfirm_DecideError 决策器异常 → Internal + failed 审计 + 释放占位，不改状态。
+// TestConfirm_FailedRetryIsIdempotent PAY16：同一支付单连续两次决策失败时，第二次仍应 200 + FAILED。
+// 列值未变化致 affected=0，不得被误判为 CAS 落败而转 confirmReread → FailedPrecondition（E2E-DEF-003）。
+func TestConfirm_FailedRetryIsIdempotent(t *testing.T) {
+	st := newFakeStore()
+	rec := seedConfirmTx(st, model.StatusInit, testNow().Add(5*time.Minute))
+	idem := newFakeIdem()
+	pub := &fakePublisher{}
+	s := newTestService(t, st, idem, pub, newFakeMetrics(), mustDecide(false))
+	recorded := testutil.ObserverLogger(t)
+
+	// 第一次：INIT → FAILED。
+	resp, err := s.Confirm(t.Context(), rec.PaymentNo, payTokenOf(t, rec))
+	require.NoError(t, err)
+	assert.Equal(t, paymentv1.TransactionStatus_TRANSACTION_STATUS_FAILED, resp.Status)
+	assert.Equal(t, model.StatusFailed, mustTx(t, st, rec.PaymentNo).Status)
+
+	// 第二次：已是 FAILED 再失败 → 仍 200 + FAILED，不得回 FailedPrecondition。
+	rec2 := mustTx(t, st, rec.PaymentNo)
+	resp2, err := s.Confirm(t.Context(), rec.PaymentNo, payTokenOf(t, rec2))
+	require.NoError(t, err, "FAILED→FAILED 不得报状态冲突")
+	assert.Equal(t, paymentv1.TransactionStatus_TRANSACTION_STATUS_FAILED, resp2.Status)
+	assert.Empty(t, resp2.TradeNo)
+	assert.Equal(t, model.StatusFailed, mustTx(t, st, rec.PaymentNo).Status)
+	assert.Empty(t, pub.events)
+	assert.Empty(t, idem.complete, "FAILED 不写缓存")
+	// 两次都不允许落 rejected（rejected 只用于验签失败 / 关单 / 过期 / 非最新 seq / 状态被并发改走）。
+	for _, e := range recorded.All() {
+		if e.ContextMap()["action"] == "confirm_payment" {
+			assert.NotEqual(t, "rejected", e.ContextMap()["result"], "FAILED→FAILED 不得落 rejected 审计")
+		}
+	}
+}
+
+// TestConfirm_DecideError 决策器异常 → Internal + failed 审计 + 释放占位，不 改状态。
 func TestConfirm_DecideError(t *testing.T) {
 	st := newFakeStore()
 	rec := seedConfirmTx(st, model.StatusInit, testNow().Add(5*time.Minute))

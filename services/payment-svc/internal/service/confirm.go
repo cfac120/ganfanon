@@ -181,6 +181,12 @@ func (s *Service) markPaymentLinearized(ctx context.Context, rec *model.Transact
 			done, updateErr = s.store.MarkPaymentSuccessTx(ctx, tx, current.PaymentNo, tradeNo)
 		} else {
 			done, updateErr = s.store.MarkPaymentFailedTx(ctx, tx, current.PaymentNo)
+			// PAY16 幂等重入：当前行已是 FAILED 且仍为最新 seq 时，MySQL 的 affected rows 为 0
+			// （SET status='FAILED' 未改变任何列值，并非 CAS 落败）。此时目标状态已达成，视为 done，
+			// 不得转入 confirmReread —— 那会把可重试的 FAILED 误判为状态冲突并回 FailedPrecondition。
+			if updateErr == nil && !done && current.Status == model.StatusFailed {
+				done = true
+			}
 		}
 		return updateErr
 	})

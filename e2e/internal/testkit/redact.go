@@ -200,6 +200,12 @@ func redactLoosePairs(s string) string {
 		if !sensitive && !isCode {
 			continue
 		}
+		// 值已是脱敏占位符（上游按值形态替换过，如 URL 参数）：原样保留。不得再经 looseValueEnd——
+		// 占位符以 `[` 开头会被当成 JSON 数组起点，解析失败后吞到文本末尾，把其后的非敏感文本
+		// 一并截掉（预签名 URL 在证据里曾只剩 `X-Amz-Credential=[REDACTED]`）。
+		if strings.HasPrefix(s[vstart:], redactedPlaceholder) {
+			continue
+		}
 		vend, quote, closed := looseValueEnd(s, vstart, isHeaderLineKey(key))
 		if vend <= vstart {
 			continue

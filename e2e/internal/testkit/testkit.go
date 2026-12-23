@@ -83,6 +83,10 @@ func (k *Kit) ProbeClient(baseURL string) (*Client, error) {
 	return c, nil
 }
 
+// RequestsEvidencePath 返回本测试请求证据文件路径（<测试名>.requests.jsonl）。
+// 供 Jaeger 覆盖用例从已记录的请求 trace_id 并集检索链路 span。
+func (k *Kit) RequestsEvidencePath() string { return k.evidence.Path() }
+
 // New 加载配置（失败即 Fatal，不 Skip）、生成唯一命名空间、采集并写证据头部、加载预算状态、
 // 建证据写入器与 HTTP 客户端，并注册 t.Cleanup 关闭证据文件。
 func New(t *testing.T) *Kit {
