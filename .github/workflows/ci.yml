@@ -1059,6 +1059,7 @@ jobs:
           import datetime
           import json
           import os
+          import re
           import subprocess
 
           repo = os.environ['REPO']
@@ -1072,6 +1073,121 @@ jobs:
               ('docker-build', os.environ['R_DOCKER_BUILD']),
               ('e2e', os.environ['R_E2E']),
           ]
+          # job key → GitHub API 返回的 job **显示名**（ci.yml 各 job 的 name: 字段）。
+          # 耗时 / 步骤 / 日志都只能按显示名定位，故在此显式登记映射——用 key 查表恒空。
+          display = {
+              'unit-test': 'Unit Tests',
+              'lint': 'Lint',
+              'proto-check': 'Proto Lint & Breaking',
+              'config-check': 'Config Gates',
+              'integration-test': 'Integration Tests',
+              'docker-build': 'Build & Push Images',
+              'e2e': 'E2E Tests',
+          }
+
+          jobs = []
+          try:
+              jobs = json.load(open('/tmp/ci-report/jobs.json', encoding='utf-8')).get('jobs', [])
+          except Exception as exc:  # noqa: BLE001
+              jobs = []
+          job_by_name = {j.get('name'): j for j in jobs}
+
+          def fmt_duration(job):
+              """job 耗时（started_at → completed_at）；取不到返回 —。"""
+              try:
+                  s, c = job.get('started_at'), job.get('completed_at')
+                  if not s or not c:
+                      return '—'
+                  t0 = datetime.datetime.fromisoformat(s.replace('Z', '+00:00'))
+                  t1 = datetime.datetime.fromisoformat(c.replace('Z', '+00:00'))
+                  sec = max(0, int((t1 - t0).total_seconds()))
+                  return f'{sec // 60}m{sec % 60:02d}s'
+              except Exception:  # noqa: BLE001
+                  return '—'
+
+          log_cache = {}
+
+          def fetch_log(jid):
+              """拉 job 日志（302 → blob，须 curl -L）；按 job id 缓存，避免同一 job 重复下载。"""
+              if not jid:
+                  return ''
+              if jid in log_cache:
+                  return log_cache[jid]
+              log = ''
+              try:
+                  # job 级 /logs 返回 302 → blob，必须 -L 跟随重定向。`gh api` 在本 runner 上
+                  # 对该端点未输出正文，故改用 curl -L，并在正文为空时把
+                  # returncode / stderr 尾部写进报告，便于区分「拉取失败」与「日志真为空」。
+                  proc = subprocess.run(
+                      [
+                          'curl', '-sSL', '--max-time', '180',
+                          '-H', f'Authorization: Bearer {os.environ["GH_TOKEN"]}',
+                          '-H', 'Accept: application/vnd.github+json',
+                          '-H', 'X-GitHub-Api-Version: 2022-11-28',
+                          f'https://api.github.com/repos/{repo}/actions/jobs/{jid}/logs',
+                      ],
+                      capture_output=True, text=True, timeout=200, check=False,
+                  )
+                  log = proc.stdout
+                  if not log.strip():
+                      err = (proc.stderr or '').strip()[-500:]
+                      log = (f'（日志拉取返回空：rc={proc.returncode} '
+                             f'stderr={err or "无"}）')
+              except subprocess.TimeoutExpired:
+                  log = '（拉取日志超时：200s）'
+              except Exception as exc:  # noqa: BLE001
+                  log = f'（拉取日志失败：{type(exc).__name__}）'
+              log_cache[jid] = log
+              return log
+
+          def parse_go_stats(log):
+              """从 job 日志提取 go test 结果。
+
+              - `go test -json`（e2e）：按 JSON 事件的 Action/Test 计**顶层用例**（子用例名含 `/` 不计）。
+              - 未开 -json / -v（unit-test / integration-test）：只有包级 `ok` / `FAIL` 行，无逐用例行。
+              - 兼容 `--- PASS/FAIL/SKIP:` 文本行（若某处开了 -v）。
+              返回 (用例计数, 失败用例名, ok 包数, FAIL 包数, 失败包名)。
+              """
+              cases = {'pass': 0, 'fail': 0, 'skip': 0}
+              failed_cases = []
+              pkg_ok = pkg_fail = 0
+              failed_pkgs = []
+              seen = set()
+              for line in log.splitlines():
+                  s = line.strip()
+                  if not s:
+                      continue
+                  if s.startswith('{') and '"Action"' in s:
+                      try:
+                          ev = json.loads(s)
+                      except Exception:  # noqa: BLE001
+                          continue
+                      t, a = ev.get('Test'), ev.get('Action')
+                      if t and '/' not in t and a in cases and (t, a) not in seen:
+                          seen.add((t, a))
+                          cases[a] += 1
+                          if a == 'fail':
+                              failed_cases.append(t)
+                      continue
+                  m = re.match(r'^--- (PASS|FAIL|SKIP):\s+(\S+)', s)
+                  if m:
+                      name, a = m.group(2), m.group(1).lower()
+                      if '/' in name or (name, a) in seen:
+                          continue
+                      seen.add((name, a))
+                      cases[a] += 1
+                      if a == 'fail':
+                          failed_cases.append(name)
+                      continue
+                  m = re.match(r'^(ok|FAIL)\s+(\S+)', s)
+                  if m:
+                      if m.group(1) == 'ok':
+                          pkg_ok += 1
+                      else:
+                          pkg_fail += 1
+                          failed_pkgs.append(m.group(2))
+              return cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs
+
           out = [
               '# CI 运行报告',
               '',
@@ -1086,19 +1202,73 @@ jobs:
               '',
               '## 各 job 结论',
               '',
-              '| job | 结论 |',
-              '| --- | --- |',
+              '| job | 结论 | 耗时 |',
+              '| --- | --- | --- |',
           ]
           for name, res in results:
-              out.append(f'| {name} | {res} |')
+              job = job_by_name.get(display.get(name, '')) or {}
+              out.append(f'| {name} | {res} | {fmt_duration(job)} |')
           out.append('')
-
-          jobs = []
-          try:
-              jobs = json.load(open('/tmp/ci-report/jobs.json', encoding='utf-8')).get('jobs', [])
-          except Exception as exc:  # noqa: BLE001
-              out.append(f'> WARN: 解析 job 列表失败：{exc}')
+          if not jobs:
+              out.append('> WARN: job 列表为空或解析失败，耗时 / 步骤 / 用例级统计不可用。')
               out.append('')
+
+          # ---- 各 job 步骤（不只失败 job）：只列非 success 的步骤，全 success 折叠为一行计数 ----
+          out += ['## 各 job 步骤', '',
+                  '> 仅列出非 success 的步骤；全 success 的 job 折叠为一行计数。', '']
+          for key, disp in display.items():
+              job = job_by_name.get(disp)
+              if not job:
+                  continue
+              steps = job.get('steps') or []
+              bad = [s for s in steps if s.get('conclusion') not in ('success', None)]
+              if not bad:
+                  out.append(f'- **{disp}**（`{key}`）：{len(steps)} 步全部 success')
+                  out.append('')
+                  continue
+              out.append(f'- **{disp}**（`{key}`）：{len(steps)} 步，其中 {len(bad)} 步非 success')
+              out.append('')
+              out.append('  | 步骤 | 结论 |')
+              out.append('  | --- | --- |')
+              for s in bad:
+                  out.append(f'  | {s.get("name")} | {s.get("conclusion")} |')
+              out.append('')
+
+          # ---- 用例级统计：只对跑 go test 的三个 job 拉日志（其余 job 无用例概念）----
+          out += ['## 用例级统计', '',
+                  '> e2e 走 `go test -json`，按 JSON 事件计**顶层用例**（子用例名含 `/` 不计）；'
+                  'unit-test / integration-test 未开 `-json` 与 `-v`，只有包级 `ok` / `FAIL`。', '']
+          stat_rows = []
+          for key in ('unit-test', 'integration-test', 'e2e'):
+              disp = display[key]
+              job = job_by_name.get(disp)
+              if not job:
+                  continue
+              cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs = parse_go_stats(
+                  fetch_log(job.get('id')))
+              stat_rows.append((key, disp, sum(cases.values()) > 0, cases,
+                                failed_cases, pkg_ok, pkg_fail, failed_pkgs))
+          if stat_rows:
+              out += ['| job | 口径 | 用例通过 | 用例失败 | 用例跳过 | 包 ok | 包 FAIL |',
+                      '| --- | --- | --- | --- | --- | --- | --- |']
+              for key, disp, has_cases, cases, _fc, pkg_ok, pkg_fail, _fp in stat_rows:
+                  if has_cases:
+                      out.append(f'| {disp}（`{key}`） | 用例级 | {cases["pass"]} | {cases["fail"]} '
+                                 f'| {cases["skip"]} | {pkg_ok} | {pkg_fail} |')
+                  else:
+                      out.append(f'| {disp}（`{key}`） | 包级 | — | — | — | {pkg_ok} | {pkg_fail} |')
+              out.append('')
+              for key, disp, _hc, _cases, failed_cases, _po, _pf, failed_pkgs in stat_rows:
+                  if failed_cases:
+                      out.append(f'- **{disp}** 失败用例（最多 50 条）：'
+                                 + ', '.join(f'`{t}`' for t in failed_cases[:50]))
+                  if failed_pkgs:
+                      out.append(f'- **{disp}** 失败包（最多 50 条）：'
+                                 + ', '.join(f'`{p}`' for p in failed_pkgs[:50]))
+              if any(r[4] or r[7] for r in stat_rows):
+                  out.append('')
+          else:
+              out += ['（未取到 unit-test / integration-test / e2e 的 job 详情）', '']
           # 失败 job 的步骤与日志：直接遍历 API 返回的 jobs —— 其 `name` 是 job 的**显示名**
           # （如 "Unit Tests" / "Config Gates"），与 workflow 里的 job key（unit-test / config-check）
           # 不是一回事，故不能用 key 查表（早期版本据此查表导致 job id 恒为 unknown、拿不到日志）。
@@ -1122,32 +1292,7 @@ jobs:
                       for s in steps:
                           out.append(f'| {s.get("name")} | {s.get("conclusion")} |')
                       out.append('')
-                  log = ''
-                  jid = job.get('id')
-                  if jid:
-                      try:
-                          # job 级 /logs 返回 302 → blob，必须 -L 跟随重定向。`gh api` 在本 runner 上
-                          # 对该端点未输出正文，故改用 curl -L，并在正文为空时把
-                          # returncode / stderr 尾部写进报告，便于区分「拉取失败」与「日志真为空」。
-                          proc = subprocess.run(
-                              [
-                                  'curl', '-sSL', '--max-time', '180',
-                                  '-H', f'Authorization: Bearer {os.environ["GH_TOKEN"]}',
-                                  '-H', 'Accept: application/vnd.github+json',
-                                  '-H', 'X-GitHub-Api-Version: 2022-11-28',
-                                  f'https://api.github.com/repos/{repo}/actions/jobs/{jid}/logs',
-                              ],
-                              capture_output=True, text=True, timeout=200, check=False,
-                          )
-                          log = proc.stdout
-                          if not log.strip():
-                              err = (proc.stderr or '').strip()[-500:]
-                              log = (f'（日志拉取返回空：rc={proc.returncode} '
-                                     f'stderr={err or "无"}）')
-                      except subprocess.TimeoutExpired:
-                          log = '（拉取日志超时：200s）'
-                      except Exception as exc:  # noqa: BLE001
-                          log = f'（拉取日志失败：{type(exc).__name__}）'
+                  log = fetch_log(job.get('id'))
                   if log:
                       all_lines = log.splitlines()
                       # 关键错误行：含 FAIL / panic / Error 的行（最多 80 行），避免尾部被截断时丢失根因
