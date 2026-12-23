@@ -1285,7 +1285,8 @@ jobs:
 
           # ---- 用例级统计：只对跑 go test 的三个 job 拉日志（其余 job 无用例概念）----
           out += ['## 用例级统计', '',
-                  '> e2e 走 `go test -json`，按 JSON 事件计**顶层用例**（子用例名含 `/` 不计）；'
+                  '> e2e 的 `go test -json` 被管道喂给 `tools/check_go_test.py`，日志里只有守卫摘要'
+                  '（`{pkg}: 顶层通过 N， 失败 M， 跳过 K`），按该摘要计**顶层用例**；'
                   'unit-test / integration-test 未开 `-json` 与 `-v`，只有包级 `ok` / `FAIL`。', '']
           stat_rows = []
           stat_diags = []
