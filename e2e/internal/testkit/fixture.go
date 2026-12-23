@@ -449,6 +449,25 @@ func GetCustomer(ctx context.Context, admin *Actor, customerID string) (*Custome
 	return &v, nil
 }
 
+// GetEmployee 取员工详情（U18，含时间字段 UTC 校验）。
+func GetEmployee(ctx context.Context, sa *Actor, employeeID string) (*EmployeeView, error) {
+	resp, err := sa.Do(ctx, RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/employees/" + employeeID, BusinessID: employeeID})
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckStatus(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	var v EmployeeView
+	if err := json.Unmarshal(resp.Body, &v); err != nil {
+		return nil, fmt.Errorf("解码员工详情: %w", err)
+	}
+	if err := validateEmployeeView(&v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
 // BindCustomerSales 管理端换绑（U17，PUT，200 返回变更后快照；同值幂等不刷新 sales_bound_at）。
 func BindCustomerSales(ctx context.Context, admin *Actor, customerID, salesID string) (*CustomerView, error) {
 	body, _ := json.Marshal(map[string]string{"sales_id": salesID})

@@ -152,6 +152,24 @@ func TestJourney_CouponIssueUseRedeem(t *testing.T) {
 		t.Fatalf("区域缺省发券: %v", err)
 	}
 	testkit.ExpectStatus(t, regionResp, http.StatusOK)
+	var regionIssued struct {
+		IssuedCount int      `json:"issued_count"`
+		CouponIDs   []string `json:"coupon_ids"`
+	}
+	testkit.DecodeJSON(t, regionResp, &regionIssued)
+	if regionIssued.IssuedCount <= 0 || regionIssued.IssuedCount != len(regionIssued.CouponIDs) {
+		t.Fatalf("区域缺省发券计数不符: count=%d ids=%d", regionIssued.IssuedCount, len(regionIssued.CouponIDs))
+	}
+	foundRegionCoupon := false
+	for _, id := range regionIssued.CouponIDs {
+		if availableHas(t, ctx, custC, id) {
+			foundRegionCoupon = true
+			break
+		}
+	}
+	if !foundRegionCoupon {
+		t.Fatalf("区域缺省发券未使目标客户获得券")
+	}
 
 	// 客户可用券可见。
 	if !availableHas(t, ctx, custA, couponID) {
@@ -265,7 +283,7 @@ func TestJourney_CouponTemplateNameUnique(t *testing.T) {
 // 审计 coupon_invalid、无订单、available 不含（PR16①）。
 func TestJourney_CouponNotYetEffective(t *testing.T) {
 	s := setupOrder(t)
-	ctx, kit, fx := s.ctx, s.kit, s.fx
+	ctx, kit, fx, obs := s.ctx, s.kit, s.fx, s.obs
 	custA := fx.CustomerA
 	future := time.Now().UTC().Add(2 * time.Hour)
 	tplID := createTemplate(t, s, map[string]any{
@@ -297,11 +315,13 @@ func TestJourney_CouponNotYetEffective(t *testing.T) {
 	// 用券下单 → 400 40004。
 	pf := s.newProduct(t, "100.00", 1)
 	items := s.itemsFor(t, pf, custA.RegionID, 1, 1)
-	resp, err := testkit.CreateOrderRaw(ctx, custA, items, &couponID, nil, "e2e delivery "+kit.RunID, s.f.IdempotencyKey())
+	notYetKey := s.f.IdempotencyKey()
+	resp, err := testkit.CreateOrderRaw(ctx, custA, items, &couponID, nil, "e2e delivery "+kit.RunID, notYetKey)
 	if err != nil {
 		t.Fatalf("未生效券下单: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40004})
+	expectNoOrderEffects(t, ctx, obs, notYetKey)
 	// 审计 coupon_invalid：resource 恒为 `-`，按审计主体（本轮客户）精确归因（纪律 3）。
 	if _, err := kit.WaitAuditLog(ctx, "readonly_reject coupon_invalid", custA.UserID, map[string]string{
 		"service": "order-svc", "action": "readonly_reject", "result": "coupon_invalid",

@@ -53,13 +53,13 @@ type ProductFlow struct {
 
 // adminProductView 是管理端详情响应（AdminProductDetailResp，含 SKU base_price 回填）。
 type adminProductView struct {
-	ProductID      string `json:"product_id"`
-	Name           string `json:"name"`
-	Pattern        string `json:"pattern"`
-	Category       string `json:"category"`
-	Featured       bool   `json:"featured"`
-	Status         string `json:"status"`
-	GalleryImages  []struct {
+	ProductID     string `json:"product_id"`
+	Name          string `json:"name"`
+	Pattern       string `json:"pattern"`
+	Category      string `json:"category"`
+	Featured      bool   `json:"featured"`
+	Status        string `json:"status"`
+	GalleryImages []struct {
 		ThumbnailURL string `json:"thumbnail_url"`
 	} `json:"gallery_images"`
 	DetailImageURL *string `json:"detail_image_url"`
@@ -214,6 +214,10 @@ func PresignMedia(ctx context.Context, kit *Kit, admin *Actor, bucket, productID
 	if err := json.Unmarshal(resp.Body, &pr); err != nil {
 		_ = ReleasePresign(kit.Budget, admin.UserID)
 		return nil, fmt.Errorf("解码预签名响应: %w", err)
+	}
+	if err := CheckISO8601UTC(pr.ExpiresAt); err != nil {
+		_ = ReleasePresign(kit.Budget, admin.UserID)
+		return nil, fmt.Errorf("预签名 expires_at: %w", err)
 	}
 	return &pr, nil
 }

@@ -3,6 +3,7 @@ package journey
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -32,6 +33,10 @@ func issueRegisterOTP(t *testing.T, ctx context.Context, kit *testkit.Kit, email
 		t.Fatalf("OTP 发送: %v", err)
 	}
 	testkit.ExpectStatus(t, otpResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, otpResp)
+	if err := kit.Budget.RecordOTPSendCompleted(email); err != nil {
+		t.Fatalf("校正 OTP 完成时刻: %v", err)
+	}
 	mailpit := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
 	msg, err := mailpit.WaitForMessage(ctx, kit.RunID, email, "Your verification code", testkit.AsyncConvergeBudget)
 	if err != nil {
@@ -187,8 +192,8 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("编辑员工: %v", err)
 		}
 		testkit.ExpectStatus(t, editResp, http.StatusOK)
-		if me, err := emp.Me(ctx); err != nil || me.Name != newName {
-			t.Fatalf("编辑 name/language 后会话应仍有效且改名生效: %v", err)
+		if me, err := emp.Me(ctx); err != nil || me.Name != newName || me.Language != "fr" {
+			t.Fatalf("编辑 name/language 后会话应仍有效且字段生效: %v", err)
 		}
 		// 编辑 role → 先 RevokeAll，旧会话失效 + 审计 role_changed。
 		roleBody, _ := json.Marshal(map[string]any{"role": "inspector"})
@@ -200,6 +205,9 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("改角色: %v", err)
 		}
 		testkit.ExpectStatus(t, roleResp, http.StatusOK)
+		if roleEmp, err := testkit.GetEmployee(ctx, sa, emp.UserID); err != nil || roleEmp.Role != "inspector" {
+			t.Fatalf("改角色后员工 role 未生效: role=%v err=%v", roleEmp, err)
+		}
 		meResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodGet, Path: "/api/v1/users/me",
 			Header: http.Header{"Authorization": []string{"Bearer " + emp.AccessTokenValue()}},
@@ -238,6 +246,9 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("改 region: %v", err)
 		}
 		testkit.ExpectStatus(t, regionResp, http.StatusOK)
+		if regionEmp, err := testkit.GetEmployee(ctx, sa, emp.UserID); err != nil || regionEmp.RegionID != newRegion {
+			t.Fatalf("改 region 后员工 region_id 未生效: %v err=%v", regionEmp, err)
+		}
 		meRegResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodGet, Path: "/api/v1/users/me",
 			Header: http.Header{"Authorization": []string{"Bearer " + regAccess}},
@@ -313,6 +324,7 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("改密: %v", err)
 		}
 		testkit.ExpectStatus(t, changeResp, http.StatusNoContent)
+		testkit.ExpectNoBody(t, changeResp)
 		// 改密 RevokeAll 落秒 T：等客户端时钟跨过当前秒再重登（裁定 R7，不用固定 sleep）。
 		testkit.WaitNextSecond()
 		access, _, _, status = loginRaw(t, ctx, kit, emp.Email, workingPwd)
@@ -397,6 +409,7 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("reject: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
+		testkit.ExpectNoBody(t, resp)
 		// reject 后供应商禁用不可登录（403 E10⑧，错误信封齐查）；#32（收件人=供应商本人）在启用后
 		// 连同启用 #32 一并断言。
 		testkit.ExpectError(t, loginErrorRaw(t, ctx, kit, email, password), testkit.ErrorWant{
@@ -411,6 +424,7 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("供应商启用: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
+		testkit.ExpectNoBody(t, resp)
 		// 审计 supplier_enabled / recovered_from_rejected：resource=supplier:<id>（本轮定位键）+ 附加 operator_id。
 		supDocs, err := kit.WaitAuditLog(ctx, "recovered_from_rejected 审计", supID, map[string]string{
 			"service": "user-svc", "action": "supplier_enabled", "result": "recovered_from_rejected",
@@ -448,21 +462,27 @@ func TestJourney_IDN007(t *testing.T) {
 		testkit.ExpectError(t, resp, testkit.ErrorWant{
 			HTTP: http.StatusConflict, Code: 40900, Message: "account is under review; use the approve/reject endpoints",
 		})
-		// 标签 upsert 与删除幂等（U9）。
-		tagBody, _ := json.Marshal(map[string]any{"category": "glass", "quality_standard": 3})
-		resp, err = admin.Do(ctx, testkit.RequestSpec{
-			Method: http.MethodPut, Path: "/api/v1/admin/suppliers/" + supID + "/tags", Body: tagBody,
-			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: supID,
-		})
-		if err != nil {
-			t.Fatalf("标签 upsert: %v", err)
+		// 标签 upsert（同品类覆盖）与删除幂等（U9）。
+		upsertTag := func(quality int) (*testkit.RawResponse, []testkit.Tag) {
+			body, _ := json.Marshal(map[string]any{"category": "glass", "quality_standard": quality})
+			r, err := admin.Do(ctx, testkit.RequestSpec{
+				Method: http.MethodPut, Path: "/api/v1/admin/suppliers/" + supID + "/tags", Body: body,
+				Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: supID,
+			})
+			if err != nil {
+				t.Fatalf("标签 upsert: %v", err)
+			}
+			testkit.ExpectStatus(t, r, http.StatusOK)
+			var out struct {
+				Tags []testkit.Tag `json:"tags"`
+			}
+			testkit.DecodeJSON(t, r, &out)
+			return r, out.Tags
 		}
-		testkit.ExpectStatus(t, resp, http.StatusOK)
-		var tagsResp struct {
-			Tags []testkit.Tag `json:"tags"`
-		}
-		testkit.DecodeJSON(t, resp, &tagsResp)
-		// 删除存在的标签 → 200 全量 tags；删除不存在的 category → 幂等 200。
+		_, gotTags := upsertTag(3)
+		assertTagsEqual(t, gotTags, []testkit.Tag{{Category: "glass", QualityStandard: 3}})
+		_, gotTags = upsertTag(4)
+		assertTagsEqual(t, gotTags, []testkit.Tag{{Category: "glass", QualityStandard: 4}})
 		delResp, err := admin.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodDelete, Path: "/api/v1/admin/suppliers/" + supID + "/tags/glass", BusinessID: supID,
 		})
@@ -470,6 +490,16 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("删除标签: %v", err)
 		}
 		testkit.ExpectStatus(t, delResp, http.StatusOK)
+		var delTags struct {
+			Tags []testkit.Tag `json:"tags"`
+		}
+		testkit.DecodeJSON(t, delResp, &delTags)
+		assertTagsEqual(t, delTags.Tags, nil)
+		if _, err := kit.WaitAuditLog(ctx, "首次删除标签审计正向标记", supID, map[string]string{
+			"service": "user-svc", "trace_id": delResp.RequestTraceID,
+		}, time.Time{}, 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("首次删除标签审计未落库: %v", err)
+		}
 		delAgain, err := admin.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodDelete, Path: "/api/v1/admin/suppliers/" + supID + "/tags/glass", BusinessID: supID,
 		})
@@ -477,6 +507,14 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("重复删除标签: %v", err)
 		}
 		testkit.ExpectStatus(t, delAgain, http.StatusOK)
+		var againTags struct {
+			Tags []testkit.Tag `json:"tags"`
+		}
+		testkit.DecodeJSON(t, delAgain, &againTags)
+		assertTagsEqual(t, againTags.Tags, nil)
+		if docs, err := kit.ESAuditSearch(ctx, map[string]string{"service": "user-svc", "trace_id": delAgain.RequestTraceID}, time.Time{}, 10); err != nil || len(docs) != 0 {
+			t.Fatalf("幂等重复删除不应写审计: hits=%d err=%v", len(docs), err)
+		}
 	})
 
 	// ③ 销售换绑（U17）与本人改名（U16）。
@@ -542,16 +580,33 @@ func TestJourney_IDN007(t *testing.T) {
 		if afterB.SalesBoundAt == nil || strPtrEqual(before.SalesBoundAt, afterB.SalesBoundAt) {
 			t.Fatalf("真实换绑未刷新 sales_bound_at")
 		}
-		// 同值幂等 → 不刷新 sales_bound_at。
-		if _, err := testkit.BindCustomerSales(ctx, admin, cust.UserID, fx.SalesB.UserID); err != nil {
+		// 先确认真实换绑的 sales_assign 审计已可检索（审计通道正向标记）。
+		if _, err := kit.WaitAuditLog(ctx, "真实换绑审计正向标记", cust.UserID, map[string]string{
+			"service": "user-svc", "action": "sales_assign", "resource": "user:" + cust.UserID,
+		}, time.Now().Add(-5*time.Minute), 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("真实换绑审计未命中: %v", err)
+		}
+		// 同值幂等 → 不刷新 sales_bound_at、不写审计。
+		sameResp, err := admin.Do(ctx, testkit.RequestSpec{
+			Method: http.MethodPut, Path: "/api/v1/admin/customers/" + cust.UserID + "/sales",
+			Body:   []byte(`{"sales_id":"` + fx.SalesB.UserID + `"}`),
+			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: cust.UserID,
+		})
+		if err != nil {
 			t.Fatalf("同值换绑: %v", err)
 		}
+		testkit.ExpectStatus(t, sameResp, http.StatusOK)
 		afterSame, err := testkit.GetCustomer(ctx, admin, cust.UserID)
 		if err != nil {
 			t.Fatalf("同值换绑后详情: %v", err)
 		}
 		if !strPtrEqual(afterB.SalesBoundAt, afterSame.SalesBoundAt) {
 			t.Fatalf("同值换绑刷新了 sales_bound_at")
+		}
+		if docs, err := kit.ESAuditSearch(ctx, map[string]string{
+			"service": "user-svc", "trace_id": sameResp.RequestTraceID,
+		}, time.Time{}, 10); err != nil || len(docs) != 0 {
+			t.Fatalf("同值换绑不应写审计: hits=%d err=%v", len(docs), err)
 		}
 		// 本人改名（U16，全角色）。
 		newName := "E2E idn7 self rename"
@@ -586,6 +641,10 @@ func TestJourney_IDN007(t *testing.T) {
 		exactSales, err := testkit.GetCustomer(ctx, admin, custExact.UserID)
 		if err != nil || exactSales.SalesID == nil {
 			t.Fatalf("精确匹配客户详情: %v", err)
+		}
+		assignedSales, err := testkit.GetEmployee(ctx, sa, *exactSales.SalesID)
+		if err != nil || assignedSales.Language != "zh" {
+			t.Fatalf("精确匹配应分配给 zh 销售: %+v err=%v", assignedSales, err)
 		}
 		// 英语回退：建 en 销售，注册一个无 active 销售语言匹配的客户 → 回退 en 销售。
 		enSales, err := testkit.CreateEmployee(ctx, kit, sa, f, "sales", "idn7ensales", testkit.IdentitySpec{Language: "en"})
@@ -663,20 +722,27 @@ func supplierActorStub(kit *testkit.Kit, userID, email string) *testkit.Actor {
 // pickFallbackLanguage 取一个当前无 active 销售使用且非 en 的白名单语言（英语回退构造用）。
 func pickFallbackLanguage(t *testing.T, ctx context.Context, kit *testkit.Kit, admin *testkit.Actor) string {
 	t.Helper()
-	resp, err := admin.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/employees?role=sales&status=active&page_size=100"})
-	if err != nil {
-		t.Fatalf("查 active 销售: %v", err)
-	}
-	testkit.ExpectStatus(t, resp, http.StatusOK)
-	var list struct {
-		Items []struct {
-			Language string `json:"language"`
-		} `json:"items"`
-	}
-	testkit.DecodeJSON(t, resp, &list)
 	used := map[string]bool{}
-	for _, it := range list.Items {
-		used[it.Language] = true
+	for page := 1; ; page++ {
+		resp, err := admin.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: fmt.Sprintf("/api/v1/admin/employees?role=sales&status=active&page=%d&page_size=100", page)})
+		if err != nil {
+			t.Fatalf("查 active 销售: %v", err)
+		}
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		var list struct {
+			Items []struct {
+				Language string `json:"language"`
+			} `json:"items"`
+			Total    int `json:"total"`
+			PageSize int `json:"page_size"`
+		}
+		testkit.DecodeJSON(t, resp, &list)
+		for _, it := range list.Items {
+			used[it.Language] = true
+		}
+		if len(list.Items) == 0 || page*list.PageSize >= list.Total {
+			break
+		}
 	}
 	for _, l := range testkit.Languages {
 		if l != "en" && !used[l] {

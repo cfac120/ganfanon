@@ -63,10 +63,25 @@ func CreateOrderRaw(ctx context.Context, customer *Actor, items []OrderItemInput
 }
 
 // DecodeCreateOrder 解码下单成功响应。
+// DecodeCreateOrder 解码下单成功响应并校验时间与金额字段。
 func DecodeCreateOrder(resp *RawResponse) (*CreateOrderResp, error) {
 	var out CreateOrderResp
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, fmt.Errorf("解码下单响应: %w", err)
+	}
+	if err := CheckISO8601UTC(out.ExpireAt); err != nil {
+		return nil, fmt.Errorf("expire_at: %w", err)
+	}
+	if err := CheckDecimalString(out.Order.TotalAmount); err != nil {
+		return nil, err
+	}
+	if err := CheckDecimalString(out.Order.CouponAmount); err != nil {
+		return nil, err
+	}
+	for _, ts := range []*string{out.Order.PreparedAt, out.Order.ConfirmedAt, out.Order.SourcingAt} {
+		if err := validateOptionalUTCField("order timestamp", ts); err != nil {
+			return nil, err
+		}
 	}
 	return &out, nil
 }
@@ -119,6 +134,11 @@ func NewOrderFlow(ctx context.Context, kit *Kit, customer *Actor, items []OrderI
 	return of, nil
 }
 
+// MatchesPaymentCredentials 比较支付凭据而不将 pay_token 暴露给测试日志。
+func (of *OrderFlow) MatchesPaymentCredentials(paymentNo, payToken, expireAt string) bool {
+	return of.PaymentNo == paymentNo && of.payToken == payToken && of.ExpireAt == expireAt
+}
+
 // GetContract 取合同（CR5）。
 func (of *OrderFlow) GetContract(ctx context.Context) (*ContractView, error) {
 	resp, err := of.Customer.Do(ctx, RequestSpec{Method: http.MethodGet, Path: "/api/v1/orders/" + of.OrderID + "/contract", BusinessID: of.OrderID})
@@ -131,6 +151,12 @@ func (of *OrderFlow) GetContract(ctx context.Context) (*ContractView, error) {
 	var cv ContractView
 	if err := json.Unmarshal(resp.Body, &cv); err != nil {
 		return nil, fmt.Errorf("解码合同: %w", err)
+	}
+	if err := validateOptionalUTCField("contract signed_at", cv.SignedAt); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalUTCField("contract voided_at", cv.VoidedAt); err != nil {
+		return nil, err
 	}
 	return &cv, nil
 }
@@ -177,11 +203,17 @@ func (of *OrderFlow) CashierGet(ctx context.Context, paymentNo string) (*Cashier
 		return nil, nil, err
 	}
 	if resp.Status != http.StatusOK {
-		return nil, resp, nil
+		return nil, resp, fmt.Errorf("收银台取数: %w", CheckStatus(resp, http.StatusOK))
 	}
 	var cv CashierView
 	if err := json.Unmarshal(resp.Body, &cv); err != nil {
 		return nil, resp, fmt.Errorf("解码收银台: %w", err)
+	}
+	if err := validateOptionalUTCField("payment expire_at", cv.ExpireAt); err != nil {
+		return nil, resp, err
+	}
+	if err := CheckDecimalString(cv.Amount); err != nil {
+		return nil, resp, err
 	}
 	return &cv, resp, nil
 }

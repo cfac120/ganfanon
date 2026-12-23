@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -101,7 +102,7 @@ func TestJourney_ORD001(t *testing.T) {
 	}
 	testkit.DecodeJSON(t, signResp, &sv)
 	if !sv.Verified {
-		t.Fatalf("签章应 verified=true: %s", signResp.Body)
+		t.Fatalf("签章应 verified=true, trace_id=%s", signResp.RequestTraceID)
 	}
 
 	// 定金成功（有界重试）。
@@ -216,8 +217,8 @@ func TestJourney_ORD003(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解码重放: %v", err)
 	}
-	if replay.Order.OrderID != of.OrderID || replay.PaymentNo != of.PaymentNo {
-		t.Fatalf("同键同体重放应返回同订单/支付单: order=%s pay=%s", replay.Order.OrderID, replay.PaymentNo)
+	if replay.Order.OrderID != of.OrderID || !of.MatchesPaymentCredentials(replay.PaymentNo, replay.PayToken, replay.ExpireAt) {
+		t.Fatalf("同键同体重放未返回相同订单与支付凭据: order=%s payment_no=%s", replay.Order.OrderID, replay.PaymentNo)
 	}
 	// 同键异体 → 400，绝不返回旧订单。
 	diffItems := s.itemsFor(t, pf, cust.RegionID, 1, 2) // qty 不同
@@ -249,14 +250,15 @@ func TestJourney_ORD004(t *testing.T) {
 	if len(details) == 0 {
 		t.Fatalf("price mismatch 应回带差异行 details")
 	}
-	// 无订单（按本轮幂等键查不到落库）——用同键正确价重提应成功（证明键未消耗）。
+	// 无订单与支付副作用；随后用同键正确价重提成功（证明键未消耗）。
+	expectNoOrderEffects(t, ctx, obs, idemKey)
 	newPriceItems := s.itemsFor(t, pf, cust.RegionID, 2, 1)
 	of, err := testkit.NewOrderFlow(ctx, kit, cust, newPriceItems, nil, &q2, addr, idemKey)
 	if err != nil {
 		t.Fatalf("同键新价应成功（键未消耗）: %v", err)
 	}
-	if _, found, oerr := obs.OrderByID(ctx, of.OrderID); oerr != nil || !found {
-		t.Fatalf("新价订单应落库: found=%v err=%v", found, oerr)
+	if row, found, oerr := obs.OrderByID(ctx, of.OrderID); oerr != nil || !found || row.QualityStandard != q2 {
+		t.Fatalf("新价订单应落库且质量为 %d: found=%v err=%v", q2, found, oerr)
 	}
 	// L19 审计 readonly_reject result=price_mismatch。该动作的 resource 恒为 `-`（落库前无订单实体），
 	// 按审计主体（本轮客户 user_id）精确归因——只靠 service/action/result 会被历史轮次的行满足（纪律 3）。
@@ -278,7 +280,8 @@ func TestJourney_ORD005(t *testing.T) {
 
 	// MOQ 不足（qty=1 < moq=5）→ 40003 + details，文案锁 E10⑮；审计 moq_not_met。
 	lowQty := s.itemsFor(t, pf, cust.RegionID, 1, 1)
-	resp, err := testkit.CreateOrderRaw(ctx, cust, lowQty, nil, nil, addr, s.f.IdempotencyKey())
+	moqKey := s.f.IdempotencyKey()
+	resp, err := testkit.CreateOrderRaw(ctx, cust, lowQty, nil, nil, addr, moqKey)
 	if err != nil {
 		t.Fatalf("MOQ: %v", err)
 	}
@@ -287,6 +290,7 @@ func TestJourney_ORD005(t *testing.T) {
 	if d, _ := m["details"].([]any); len(d) == 0 {
 		t.Fatalf("MOQ 应回带差异行 details")
 	}
+	expectNoOrderEffects(t, ctx, obs, moqKey)
 
 	// 下架产品 → 409 40900（E10⑯ 只断言 code）。
 	offPf := s.newProduct(t, "100.00", 1)
@@ -294,30 +298,36 @@ func TestJourney_ORD005(t *testing.T) {
 		t.Fatalf("下架: %v", err)
 	}
 	offItems := s.itemsFor(t, offPf, cust.RegionID, 1, 1)
-	resp, err = testkit.CreateOrderRaw(ctx, cust, offItems, nil, nil, addr, s.f.IdempotencyKey())
+	offKey := s.f.IdempotencyKey()
+	resp, err = testkit.CreateOrderRaw(ctx, cust, offItems, nil, nil, addr, offKey)
 	if err != nil {
 		t.Fatalf("下架下单: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+	expectNoOrderEffects(t, ctx, obs, offKey)
 
 	// 无绑定销售客户 D → 409 40900，审计 sales_unbound。
 	dItems := s.itemsFor(t, pf, fx.CustomerD.RegionID, 1, 5)
-	resp, err = testkit.CreateOrderRaw(ctx, fx.CustomerD, dItems, nil, nil, addr, s.f.IdempotencyKey())
+	unboundKey := s.f.IdempotencyKey()
+	resp, err = testkit.CreateOrderRaw(ctx, fx.CustomerD, dItems, nil, nil, addr, unboundKey)
 	if err != nil {
 		t.Fatalf("客户 D 下单: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+	expectNoOrderEffects(t, ctx, obs, unboundKey)
 
 	// 超 100 行 → 400 E10⑰。
 	manyItems := make([]testkit.OrderItemInput, 101)
 	for i := range manyItems {
-		manyItems[i] = testkit.OrderItemInput{SkuID: pf.Skus[0].SKUID, Qty: 5, SnapshotPrice: "100.00"}
+		manyItems[i] = testkit.OrderItemInput{SkuID: pf.Skus[0].SKUID, Qty: 5, SnapshotPrice: s.itemsFor(t, pf, cust.RegionID, 1, 5)[0].SnapshotPrice}
 	}
-	resp, err = testkit.CreateOrderRaw(ctx, cust, manyItems, nil, nil, addr, s.f.IdempotencyKey())
+	tooManyKey := s.f.IdempotencyKey()
+	resp, err = testkit.CreateOrderRaw(ctx, cust, manyItems, nil, nil, addr, tooManyKey)
 	if err != nil {
 		t.Fatalf("超百行: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001, Message: "order items cannot exceed 100"})
+	expectNoOrderEffects(t, ctx, obs, tooManyKey)
 
 	// Σ 原价溢出：两 SKU 各 6000000000.00、各买 1，高折扣券 0.5 命中两行 →
 	// 券额/净额均在 DECIMAL(12,2) 内，仅 Σ 原价 12000000000.00 超限 → 400 40001，键未消耗。
@@ -342,6 +352,8 @@ func TestJourney_ORD005(t *testing.T) {
 		t.Fatalf("Σ溢出下单: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
+	expectNoOrderEffects(t, ctx, obs, bigKey)
+	overflowTrace := resp.RequestTraceID
 	// 键未消耗：同键换合法体（单行）重提成功。
 	singleItems := []testkit.OrderItemInput{bigItems[0]}
 	if _, err := testkit.NewOrderFlow(ctx, kit, cust, singleItems, &couponID, nil, addr, bigKey); err != nil {
@@ -351,12 +363,14 @@ func TestJourney_ORD005(t *testing.T) {
 	// 无效券（品类不符）→ 40004，文案锁 E10⑭；审计 coupon_invalid。
 	wrongCoupon := issueCouponTo(t, s, cust, "0.5", []string{"glass"}) // 产品是 bone-china
 	okItems := s.itemsFor(t, pf, cust.RegionID, 1, 5)
-	resp, err = testkit.CreateOrderRaw(ctx, cust, okItems, &wrongCoupon, nil, addr, s.f.IdempotencyKey())
+	badCouponKey := s.f.IdempotencyKey()
+	resp, err = testkit.CreateOrderRaw(ctx, cust, okItems, &wrongCoupon, nil, addr, badCouponKey)
 	if err != nil {
 		t.Fatalf("无效券下单: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{
 		HTTP: http.StatusBadRequest, Code: 40004, Message: "coupon is not available for this order"})
+	expectNoOrderEffects(t, ctx, obs, badCouponKey)
 
 	// L19 审计：moq_not_met / sales_unbound / coupon_invalid。resource 恒为 `-`，按审计主体归因到发起
 	// 下单的本轮身份（MOQ 与无效券由客户 A 触发，无绑定销售由客户 D 触发）。
@@ -370,5 +384,9 @@ func TestJourney_ORD005(t *testing.T) {
 			t.Fatalf("readonly_reject %s 审计未命中: %v", want.result, err)
 		}
 	}
-	_ = obs
+	if docs, err := kit.ESAuditSearch(ctx, map[string]string{
+		"service": "order-svc", "action": "readonly_reject", "trace_id": overflowTrace,
+	}, time.Time{}, 10); err != nil || len(docs) != 0 {
+		t.Fatalf("Σ 原价溢出不应写 readonly_reject 审计: hits=%d err=%v", len(docs), err)
+	}
 }

@@ -66,6 +66,20 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	if len(sr.Categories) != 1 || sr.Categories[0] != "bone-china" || sr.QualityStandard != 1 {
 		t.Fatalf("寻源材质/质量不符: categories=%v quality=%d", sr.Categories, sr.QualityStandard)
 	}
+	orderItems, err := obs.OrderItemsByOrderID(ctx, of.OrderID)
+	if err != nil || len(orderItems) != len(sr.Items) {
+		t.Fatalf("寻源 items 快照数量不符: got=%d want=%d err=%v", len(sr.Items), len(orderItems), err)
+	}
+	orderItemByKey := map[string]testkit.OrderItemSnapshot{}
+	for _, it := range orderItems {
+		orderItemByKey[it.ProductName+"\x00"+it.Spec] = it
+	}
+	for _, it := range sr.Items {
+		want, ok := orderItemByKey[it.ProductName+"\x00"+it.Spec]
+		if !ok || want.Qty != it.Qty {
+			t.Fatalf("寻源明细快照与订单不一致: %+v", it)
+		}
+	}
 
 	// 受邀集合：A/B/C/D/F 全 5 材质 quality1 ≥ SGS → 受邀；E 单材质 quality0 < 1 → 未受邀。
 	invited, err := obs.SourcingInvitedSuppliers(ctx, sr.ID)
@@ -76,7 +90,7 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	for _, id := range invited {
 		invitedSet[id] = true
 	}
-	for _, sup := range []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC, fx.SupplierD} {
+	for _, sup := range []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC, fx.SupplierD, fx.SupplierF} {
 		if !invitedSet[sup.UserID] {
 			t.Fatalf("供应商 %s 应在邀约快照", sup.UserID)
 		}
@@ -121,14 +135,23 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	testkit.ExpectStatus(t, detailResp, http.StatusOK)
 	var detail struct {
 		Bids []struct {
-			SupplierID  string `json:"supplier_id"`
-			QuoteAmount string `json:"quote_amount"`
+			SupplierID    string  `json:"supplier_id"`
+			QuoteAmount   string  `json:"quote_amount"`
+			QuoteLeadDays int     `json:"quote_lead_days"`
+			CreatedAt     string  `json:"created_at"`
+			UpdatedAt     *string `json:"updated_at"`
 		} `json:"bids"`
 	}
 	testkit.DecodeJSON(t, detailResp, &detail)
 	bidBySup := map[string]string{}
+	leadBySup := map[string]int{}
 	for _, b := range detail.Bids {
 		bidBySup[b.SupplierID] = b.QuoteAmount
+		leadBySup[b.SupplierID] = b.QuoteLeadDays
+		testkit.ExpectISO8601UTC(t, b.CreatedAt)
+		if b.UpdatedAt != nil {
+			testkit.ExpectISO8601UTC(t, *b.UpdatedAt)
+		}
 	}
 	if len(bidBySup) != 3 {
 		t.Fatalf("应恰 3 家报价, got %d", len(bidBySup))
@@ -136,23 +159,33 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	testkit.ExpectDecimalEqual(t, bidBySup[fx.SupplierA.UserID], "90.00")
 	testkit.ExpectDecimalEqual(t, bidBySup[fx.SupplierB.UserID], "85.00")
 	testkit.ExpectDecimalEqual(t, bidBySup[fx.SupplierC.UserID], "95.00")
+	if leadBySup[fx.SupplierA.UserID] != 10 || leadBySup[fx.SupplierB.UserID] != 15 || leadBySup[fx.SupplierC.UserID] != 8 {
+		t.Fatalf("三家报价交期不符: %v", leadBySup)
+	}
 	if _, ok := bidBySup[fx.SupplierD.UserID]; ok {
 		t.Fatalf("D 受邀未报价，不应有 bid")
 	}
 
-	// #7 采购需求发布 → 受邀供应商 inbox（+邮件）。
-	if _, err := testkit.WaitInbox(ctx, kit, fx.SupplierA, "#7", sr.ID, 1, testkit.AsyncConvergeBudget); err != nil {
-		t.Fatalf("#7 未到受邀供应商 inbox: %v", err)
+	// #7 采购需求发布 → 全部本轮受邀供应商 inbox + email 审计。
+	for _, sup := range []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC, fx.SupplierD, fx.SupplierF} {
+		if _, err := testkit.WaitInbox(ctx, kit, sup, "#7", sr.ID, 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("#7 未到受邀供应商 %s inbox: %v", sup.UserID, err)
+		}
+		if _, err := kit.WaitAuditLog(ctx, "#7 邮件通道（notify_deliver email）", sup.UserID, map[string]string{
+			"service": "notify-svc", "action": "notify_deliver", "result": "success",
+			"type.keyword": "#7", "channel.keyword": "email",
+			"target_user_id.keyword": sup.UserID,
+		}, timeNowMinus5m(), 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("#7 邮件通道审计未命中 %s: %v", sup.UserID, err)
+		}
 	}
-	// #7 邮件通道：经 ES 查 notify-svc 的 notify_deliver 审计（本轮受邀供应商的 type=#7 +
-	// channel=email + result=success）。不走 Mailpit：sourcing 匹配按全库标签 + 纪律 3 不删历史数据，
-	// 单次 sourcing.published 的受邀集合实测 1204 人，会击穿 Mailpit 默认 500 条容量把本轮邮件挤出，
-	// 且 ListMessages 不传 limit（默认只看最新 50 条）——2026-12-22 裁定，见 02 §7.6 追记。
-	if _, err := kit.WaitAuditLog(ctx, "#7 邮件通道（notify_deliver email）", fx.SupplierA.UserID, map[string]string{
-		"service": "notify-svc", "action": "notify_deliver", "result": "success",
-		"type.keyword": "#7", "channel.keyword": "email",
-		"target_user_id.keyword": fx.SupplierA.UserID,
-	}, timeNowMinus5m(), 1, testkit.AsyncConvergeBudget); err != nil {
-		t.Fatalf("#7 邮件通道审计未命中: %v", err)
+	if items, _, err := testkit.ListNotifications(ctx, fx.SupplierE, "#7", "", 100); err != nil {
+		t.Fatalf("查未受邀 E inbox: %v", err)
+	} else {
+		for _, it := range items {
+			if it.RefID != nil && *it.RefID == sr.ID {
+				t.Fatalf("未受邀供应商 E 不应收到本轮 #7")
+			}
+		}
 	}
 }

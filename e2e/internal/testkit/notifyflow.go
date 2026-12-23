@@ -47,6 +47,11 @@ func ListNotifications(ctx context.Context, actor *Actor, typeFilter, cursor str
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, "", fmt.Errorf("解码 inbox: %w", err)
 	}
+	for _, item := range out.Items {
+		if err := CheckISO8601UTC(item.CreatedAt); err != nil {
+			return nil, "", fmt.Errorf("inbox created_at: %w", err)
+		}
+	}
 	return out.Items, out.NextCursor, nil
 }
 
@@ -153,6 +158,11 @@ func ListConversations(ctx context.Context, actor *Actor, cursor string, limit i
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, "", fmt.Errorf("解码会话列表: %w", err)
 	}
+	for _, item := range out.Items {
+		if err := validateOptionalUTCField("conversation last_message_at", item.LastMessageAt); err != nil {
+			return nil, "", err
+		}
+	}
 	return out.Items, out.NextCursor, nil
 }
 
@@ -186,6 +196,11 @@ func ConversationMessages(ctx context.Context, actor *Actor, convID, cursor stri
 	}
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, "", fmt.Errorf("解码会话历史: %w", err)
+	}
+	for _, item := range out.Items {
+		if err := CheckISO8601UTC(item.SentAt); err != nil {
+			return nil, "", fmt.Errorf("message sent_at: %w", err)
+		}
 	}
 	return out.Items, out.NextCursor, nil
 }
@@ -222,6 +237,15 @@ func ConversationRead(ctx context.Context, actor *Actor, convID string, lastRead
 		return err
 	}
 	return CheckNoBody(resp)
+}
+
+func FindNotificationByRef(items []InboxItem, typeID, refID string) *InboxItem {
+	for i := range items {
+		if items[i].Type == typeID && items[i].RefID != nil && *items[i].RefID == refID {
+			return &items[i]
+		}
+	}
+	return nil
 }
 
 // FindConversation 在会话列表中按 conversation_id 精确定位（不做全局计数）。

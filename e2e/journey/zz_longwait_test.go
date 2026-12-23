@@ -44,6 +44,10 @@ func TestJourney_LongWaitBatch(t *testing.T) {
 		t.Fatalf("OTP 发送: %v", err)
 	}
 	testkit.ExpectStatus(t, otpResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, otpResp)
+	if err := kit.Budget.RecordOTPSendCompleted(otpEmail); err != nil {
+		t.Fatalf("校正 OTP 完成时刻: %v", err)
+	}
 	mailpit := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
 	msg, err := mailpit.WaitForMessage(ctx, kit.RunID, otpEmail, "Your verification code", testkit.AsyncConvergeBudget)
 	if err != nil {
@@ -93,8 +97,11 @@ func TestJourney_LongWaitBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("过期直传: %v", err)
 	}
-	if putStatus == http.StatusOK {
-		t.Fatalf("过期预签名 PUT 应被拒, got 200")
+	if putStatus != http.StatusForbidden {
+		t.Fatalf("过期预签名 PUT 应 403 拒绝, got %d", putStatus)
+	}
+	if row, found, err := obs.MediaByObjectKey(ctx, pr.ObjectKey); err != nil || !found || row.Usable {
+		t.Fatalf("过期预签名不得产生可用媒体: found=%v row=%+v err=%v", found, row, err)
 	}
 
 	// 2) OTP 过期 → 注册 400 40001「verification code has expired or was never sent」，不落 users 行、不签发证书。
@@ -132,14 +139,22 @@ func TestJourney_LongWaitBatch(t *testing.T) {
 	if exists, err := obs.UserExistsByEmail(ctx, otpEmail); err != nil || exists {
 		t.Fatalf("过期 OTP 不应落 users 行: exists=%v err=%v", exists, err)
 	}
+	if certExists, err := obs.CertExistsByEmail(ctx, otpEmail); err != nil || certExists {
+		t.Fatalf("过期 OTP 不应签发证书: exists=%v err=%v", certExists, err)
+	}
 
 	// 3) 券已过期 → 用券下单 400 40004 + 审计 coupon_invalid，无订单。
+	if availableHas(t, ctx, cust, couponID) {
+		t.Fatalf("过期券不应出现在 available")
+	}
 	items := s.itemsFor(t, pf, cust.RegionID, 1, 1)
-	orderResp, err := testkit.CreateOrderRaw(ctx, cust, items, &couponID, nil, "e2e delivery "+kit.RunID, s.f.IdempotencyKey())
+	expiredCouponKey := s.f.IdempotencyKey()
+	orderResp, err := testkit.CreateOrderRaw(ctx, cust, items, &couponID, nil, "e2e delivery "+kit.RunID, expiredCouponKey)
 	if err != nil {
 		t.Fatalf("过期券下单: %v", err)
 	}
 	testkit.ExpectError(t, orderResp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40004})
+	expectNoOrderEffects(t, ctx, obs, expiredCouponKey)
 	// 审计 coupon_invalid：resource 恒为 `-`，按审计主体（本轮客户）精确归因（纪律 3）。
 	if _, err := kit.WaitAuditLog(ctx, "readonly_reject coupon_invalid（过期券）", cust.UserID, map[string]string{
 		"service": "order-svc", "action": "readonly_reject", "result": "coupon_invalid",

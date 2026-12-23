@@ -154,6 +154,9 @@ func registerIdentity(ctx context.Context, kit *Kit, f *Factory, role, label str
 	if err := CheckNoBody(otpResp); err != nil {
 		return nil, nil, fmt.Errorf("OTP 发送: %w", err)
 	}
+	if err := kit.Budget.RecordOTPSendCompleted(email); err != nil {
+		return nil, nil, fmt.Errorf("校正 OTP 实际发送完成时刻: %w", err)
+	}
 	mailpit := NewMailpitClient(kit.Cfg.MailpitURL)
 	msg, err := mailpit.WaitForMessage(ctx, kit.RunID, email, "Your verification code", AsyncConvergeBudget)
 	if err != nil {
