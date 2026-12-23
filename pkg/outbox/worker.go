@@ -417,13 +417,17 @@ const claimTTL = 5 * time.Minute
 // 后续行仍不得越过；较早行发布成功或移入死信并删除后，后续行才可被认领。
 // LEFT JOIN 与认领 UPDATE 是单条原子语句，多副本不能分别认领同聚合的前后两行。
 //
+// 前序检查强制走 (aggregate_id, published_at, created_at, id) 覆盖索引，避免误走
+// idx_poll_retry 扫描全部待发布区间；认领在 READ COMMITTED 事务内执行，关闭
+// next-key / 间隙锁，避免与业务事务同事务插入多条 Outbox 事件形成 1213 死锁。
+//
 // 截止点用 DB 侧 DATE_ADD(NOW(3), …) 计算（非 Go 时钟）：认领窗口与
 // poll/claim 的 NOW() 比较共用同一时钟源，消除 Pod 与 DB 时钟偏移导致的
 // 认领保护失效 / 窗口拉长。
 func (w *Worker) claim(ctx context.Context, id string) (bool, error) {
 	query := fmt.Sprintf(
 		`UPDATE %s AS target
-		 LEFT JOIN %s AS predecessor
+		 LEFT JOIN %s AS predecessor FORCE INDEX (idx_aggregate_pending)
 		   ON predecessor.aggregate_id = target.aggregate_id
 		  AND predecessor.published_at IS NULL
 		  AND (predecessor.created_at < target.created_at
@@ -434,13 +438,22 @@ func (w *Worker) claim(ctx context.Context, id string) (bool, error) {
 		   AND predecessor.id IS NULL`,
 		w.cfg.tableName, w.cfg.tableName,
 	)
-	res, err := w.db.ExecContext(ctx, query, int64(claimTTL.Seconds()), id)
+	tx, err := w.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, fmt.Errorf("outbox claim begin tx %s: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, query, int64(claimTTL.Seconds()), id)
 	if err != nil {
 		return false, fmt.Errorf("outbox claim %s: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("outbox claim rows affected %s: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("outbox claim commit %s: %w", id, err)
 	}
 	return n == 1, nil
 }

@@ -3,7 +3,7 @@
 - **编号**：E2E-DEF-004
 - **发现来源**：阶段 7 修复后完整 `make e2e` 第三轮（RunID `s7f8a3b06`）`TestJourney_NotifyFrameNegatives` 的 fixture 供应商 approve。
 - **被测构建**：`ganfanon-user-svc` 当前 Compose 镜像（运行时 commit `11c2c59cde5ec3dc5809e2cb42a3b47c4cff760e`，工作区 dirty；证据头部绑定镜像 ID）。
-- **状态**：`未修复`（待独立修复流程处理；E2E 不在测试内静默重试掩盖）。
+- **状态**：`已回归`（2026-12-23 修复并通过完整 `make e2e`：RunID `s7def005`，`journey` 全部通过、`EXIT=0`；原失败证据保留于 `tmp/e2e/s7f8a3b06` 与 `tmp/e2e/s7f8a3b06.make-e2e.log`，不在测试内静默重试掩盖）。
 - **分级**：S3 候选（事务完整回滚、无半批状态，重试可恢复；是否上调由需求负责人确认）。
 
 ## 现象
@@ -27,3 +27,10 @@ user-svc 日志根因：
 ## 修复方向（交独立修复流程）
 
 核查审核事务与 Outbox 写入/后台发布的锁顺序与索引竞争，必要时在事务边界做有界死锁重试（仅限 1213，事务整体重放，不拆半事务）并补真实 MySQL 并发回归；修复后重跑供应商审核与完整 journey。
+
+## 修复实施（2026-12-23）
+
+- `pkg/outbox/worker.go`：`claim` 改用 `READ COMMITTED` 事务并对 `predecessor` 使用 `FORCE INDEX (idx_aggregate_pending)`。
+- `pkg/outbox/ddl.go` 与 `services/{user-svc,order-svc,sourcing-svc}/migrations/000004_add_outbox_aggregate_pending_index.{up,down}.sql`：新增 outbox 认领前序检查覆盖索引 `(aggregate_id, published_at, created_at, id)`；Helm 迁移副本、`expectedVersions`（三服务 3→4）与 CI `check *_db 4` 同步更新。
+- 新增真实 MySQL 并发回归 `services/user-svc/internal/integration/outbox_test.go::TestIntegration_SupplierReview_ConcurrentWithOutboxClaim`：Worker 持续认领积压行期间并发执行 16 个供应商审核 approve 事务，全部成功且每个事务两条 Outbox 事件完整落库。
+- 已验证：`pkg/outbox` / `pkg` / user-svc / order-svc / sourcing-svc 单元测试、三服务迁移 up/down、user-svc 集成回归、sourcing-svc Outbox 聚合顺序回归均通过；重建并重启三服务后完整 `make e2e`（RunID `s7def005`）全绿，`e2e/internal/testkit`、`e2e/smoke`、`e2e/journey` 全部通过，`EXIT=0`（证据 `tmp/e2e/s7def005`、`tmp/e2e/s7def005.make-e2e.log`）。

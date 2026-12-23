@@ -18,7 +18,7 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 | E2E-DEF-001 | OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败 | S2（待需求负责人确认） | 已回归 | 7、9、10、12 |
 | E2E-DEF-002 | must_change_password 强制改密拦截仅 user-svc 生效，跨服务口径差（[详情](E2E-DEF-002-must-change-password-guard-scope-s7-20261221.md)，批次 s7／2026-12-21） | S3（已裁决例外） | 已裁决 | 7 |
 | E2E-DEF-003 | 支付同单重试连续两次失败时误返 409（FAILED→FAILED 的 affected rows 语义，[详情](E2E-DEF-003-payment-retry-failed-cas-409-s7-20261222.md)，批次 s7／2026-12-22） | S3 候选（待需求负责人确认） | 已回归 | 7 |
-| E2E-DEF-004 | 供应商审核事务与 Outbox 写入出现 1213 死锁并返回 503（[详情](E2E-DEF-004-supplier-review-outbox-deadlock-s7-20261223.md)，批次 s7／2026-12-23） | S3 候选（待需求负责人确认） | 未修复 | 7 |
+| E2E-DEF-004 | 供应商审核事务与 Outbox 写入出现 1213 死锁并返回 503（[详情](E2E-DEF-004-supplier-review-outbox-deadlock-s7-20261223.md)，批次 s7／2026-12-23） | S3 候选（待需求负责人确认） | 已回归 | 7 |
 
 ## E2E-DEF-001　OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败
 

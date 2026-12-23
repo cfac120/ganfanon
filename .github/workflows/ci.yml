@@ -811,7 +811,7 @@ jobs:
           MIGRATE_REQUIRE_DSN: "1"
         run: make migrate-up
 
-      # G1b：断言迁移确实落库（user-svc 3 个 / ca-svc 5 个（序号 3 空缺）；期望值 = 各自 migrations/ 最大序号，DP3a）
+      # G1b：断言迁移确实落库（user-svc 4 个 / ca-svc 5 个（序号 3 空缺）；期望值 = 各自 migrations/ 最大序号，DP3a）
       - name: Verify migrations applied
         run: |
           set -euo pipefail
@@ -822,12 +822,12 @@ jobs:
             echo "$1.schema_migrations.version = ${v:-<空>}（期望 ≥ $2）"
             [ -n "$v" ] && [ "$v" -ge "$2" ]
           }
-          check user_db 3
+          check user_db 4
           check product_db 3
           check payment_db 1
           check ca_db 5
-          check sourcing_db 3
-          check order_db 3
+          check sourcing_db 4
+          check order_db 4
 
       - name: Run integration tests (services)
         run: |
