@@ -108,18 +108,25 @@ func TestFixtures_IdempotencyKeyUUID(t *testing.T) {
 }
 
 // TestFixtures_IdempotencyKeyDerivedFromRunID Idempotency-Key 由 RunID + 工厂序号派生（02 §5.1.5）：
-// 同 RunID 同序号可复算，不同序号或不同 RunID 不碰撞，版本为 5。
+// 派生可复算（key = UUIDv5(固定命名空间, RunID/序号)），不同序号或不同 RunID 不碰撞，版本为 5。
+// 序号按 RunID 进程级共享（阶段 7）：同 RunID 的多个 Factory 共用一个单调计数器，保证一轮内
+// 多测试各自 NewFactory 时无 label 唯一键不跨测试撞号。
 func TestFixtures_IdempotencyKeyDerivedFromRunID(t *testing.T) {
 	a1, a2 := mustFactory(t, "runA"), mustFactory(t, "runA")
 	b := mustFactory(t, "runB")
-	first, second := a1.IdempotencyKey(), a1.IdempotencyKey()
-	if first != a2.IdempotencyKey() || second != a2.IdempotencyKey() {
-		t.Error("同 RunID 同序号应派生出相同的 Idempotency-Key")
+	first, second, third := a1.IdempotencyKey(), a1.IdempotencyKey(), a2.IdempotencyKey()
+	if first == second || second == third || first == third {
+		t.Error("同 RunID 共享序号下连续派生的 Idempotency-Key 不得相同")
 	}
-	if first == second || first == b.IdempotencyKey() {
-		t.Error("不同序号或不同 RunID 的 Idempotency-Key 不得相同")
+	if first == b.IdempotencyKey() {
+		t.Error("不同 RunID 的 Idempotency-Key 不得相同")
 	}
-	for _, k := range []string{first, second} {
+	// 派生可复算：runA 计数器首次使用自 0 起，first 对应序号 1。
+	ns := uuid.NewSHA1(uuid.NameSpaceURL, []byte("ganfanon/e2e/idempotency-key"))
+	if first != uuid.NewSHA1(ns, []byte("runA/1")).String() {
+		t.Error("Idempotency-Key 应可由 RunID+序号按登记命名空间复算")
+	}
+	for _, k := range []string{first, second, third} {
 		id, err := uuid.Parse(k)
 		if err != nil {
 			t.Fatalf("IdempotencyKey %q 非合法 UUID: %v", k, err)

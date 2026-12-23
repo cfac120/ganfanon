@@ -394,6 +394,32 @@ func TestRedact_LooseKeyValueText(t *testing.T) {
 	}
 }
 
+// TestRedact_RedactedPlaceholderKeepsTrailingText 值已是 [REDACTED] 占位符的 key=value 片段，兜底键值
+// 脱敏不得把占位符后的文本一并吞掉：占位符以 `[` 开头，曾被当成 JSON 数组起点、解析失败后截到
+// 文本末尾，预签名 URL 在证据里只剩 X-Amz-Credential=[REDACTED]（阶段 7 审查 P-18）。
+func TestRedact_RedactedPlaceholderKeepsTrailingText(t *testing.T) {
+	body := []byte(`{"upload_url":"http://localhost:9000/b/k.jpg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=CANARY-CRED/20261221/us-east-1/s3/aws4_request&X-Amz-Date=20261221T000000Z&X-Amz-Expires=300&X-Amz-SignedHeaders=host&X-Amz-Signature=CANARY-SIG"}`)
+	out := redactBody(body)
+	// 证据里响应体是转义后的 JSON 字符串（& → \u0026），比较前还原。
+	out = strings.ReplaceAll(out, `\u0026`, "&")
+	for _, canary := range []string{"CANARY-CRED", "CANARY-SIG"} {
+		if ContainsCanary([]byte(out), canary) {
+			t.Errorf("预签名 URL 的凭据/签名参数残留 canary %q: %s", canary, out)
+		}
+	}
+	for _, keep := range []string{
+		`X-Amz-Credential=[REDACTED]&X-Amz-Date=20261221T000000Z&X-Amz-Expires=300&X-Amz-SignedHeaders=host&X-Amz-Signature=[REDACTED]`,
+	} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("占位符后的参数应原样保留 %q: %s", keep, out)
+		}
+	}
+	// 文本形态同理：值形态脱敏（URL 参数）先产出占位符、其后还有非敏感键值时不得截断。
+	if got := redactText("u=/ws/chat?token=CANARY-TK&next=1"); got != "u=/ws/chat?token=[REDACTED]&next=1" {
+		t.Errorf("文本形态占位符后的文本被截断: %q", got)
+	}
+}
+
 // TestEvidenceWriter_RecordRedacts Record 自身统一脱敏（不依赖调用方）：头按敏感键、体按截断 JSON 兜底。
 func TestEvidenceWriter_RecordRedacts(t *testing.T) {
 	dir := t.TempDir()

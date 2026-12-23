@@ -3,6 +3,7 @@ package testkit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -203,4 +204,201 @@ func tagSetEqual(a, b map[string]int) bool {
 		}
 	}
 	return true
+}
+
+// ProductCoefficients 只读读取 product_db 的区域/质量系数种子（PR13/PR23），供展示价独立计算比对。
+// 返回 region_id→coefficient 与 quality_standard→coefficient 的十进制字符串映射。
+func (o *Observers) ProductCoefficients(ctx context.Context) (region map[int]string, quality map[int]string, err error) {
+	db := o.dbs["product"]
+	region = map[int]string{}
+	quality = map[int]string{}
+	rrows, err := db.QueryContext(ctx, "SELECT region_id, coefficient FROM region_coefficients")
+	if err != nil {
+		return nil, nil, fmt.Errorf("读区域系数种子: %w", err)
+	}
+	defer func() { _ = rrows.Close() }()
+	for rrows.Next() {
+		var id int
+		var coeff string
+		if err := rrows.Scan(&id, &coeff); err != nil {
+			return nil, nil, err
+		}
+		region[id] = coeff
+	}
+	if err := rrows.Err(); err != nil {
+		return nil, nil, err
+	}
+	qrows, err := db.QueryContext(ctx, "SELECT quality_standard, coefficient FROM quality_coefficients")
+	if err != nil {
+		return nil, nil, fmt.Errorf("读质量系数种子: %w", err)
+	}
+	defer func() { _ = qrows.Close() }()
+	for qrows.Next() {
+		var id int
+		var coeff string
+		if err := qrows.Scan(&id, &coeff); err != nil {
+			return nil, nil, err
+		}
+		quality[id] = coeff
+	}
+	return region, quality, qrows.Err()
+}
+
+// OrderRow 只读读取本轮订单一行的状态/版本/时间戳/金额（状态机与横向断言用，O1/OR11）。
+// 行不存在返回 found=false。仅 SELECT，不推进状态。
+type OrderRow struct {
+	Status         string
+	Version        int
+	QualityStandard int
+	TotalAmount    string
+	CouponAmount   string
+	CouponID       *string
+	SalesID        *string
+	SupplierID     *string
+	InspectorID    *string
+	CreatedAt      time.Time
+	ConfirmedAt    *time.Time
+	SourcingAt     *time.Time
+	SourcingReviewAt *time.Time
+	SupplierSelectedAt *time.Time
+	ProductionAt   *time.Time
+	QcPassedAt     *time.Time
+	ShippedAt      *time.Time
+	CompletedAt    *time.Time
+	CancelledAt    *time.Time
+	ContractSignedAt *time.Time
+	PreparedAt     *time.Time
+}
+
+// OrderByID 按 order_id 只读查订单行（journey 状态机断言的权威落库值）。
+func (o *Observers) OrderByID(ctx context.Context, orderID string) (*OrderRow, bool, error) {
+	db := o.dbs["order"]
+	row := db.QueryRowContext(ctx, `SELECT status, version, quality_standard, total_amount, coupon_amount,
+		coupon_id, sales_id, supplier_id, inspector_id, created_at, confirmed_at, sourcing_at,
+		sourcing_review_at, supplier_selected_at, production_at, qc_passed_at, shipped_at, completed_at,
+		cancelled_at, contract_signed_at, prepared_at FROM orders WHERE id = ?`, orderID)
+	var r OrderRow
+	err := row.Scan(&r.Status, &r.Version, &r.QualityStandard, &r.TotalAmount, &r.CouponAmount,
+		&r.CouponID, &r.SalesID, &r.SupplierID, &r.InspectorID, &r.CreatedAt, &r.ConfirmedAt, &r.SourcingAt,
+		&r.SourcingReviewAt, &r.SupplierSelectedAt, &r.ProductionAt, &r.QcPassedAt, &r.ShippedAt, &r.CompletedAt,
+		&r.CancelledAt, &r.ContractSignedAt, &r.PreparedAt)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("查订单行: %w", err)
+	}
+	return &r, true, nil
+}
+
+// CouponInstanceRow 只读读取券实例状态/有效期快照（PR16/PR19 断言用）。
+type CouponInstanceRow struct {
+	Status      string
+	DiscountRate string
+	ValidFrom   time.Time
+	ExpiresAt   time.Time
+	UsedAt      *time.Time
+}
+
+// CouponInstanceByID 按实例 ID 只读查券行（product_db）。
+func (o *Observers) CouponInstanceByID(ctx context.Context, couponID string) (*CouponInstanceRow, bool, error) {
+	db := o.dbs["product"]
+	row := db.QueryRowContext(ctx, `SELECT status, discount_rate, valid_from, expires_at, used_at
+		FROM coupon_instances WHERE id = ?`, couponID)
+	var r CouponInstanceRow
+	err := row.Scan(&r.Status, &r.DiscountRate, &r.ValidFrom, &r.ExpiresAt, &r.UsedAt)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("查券实例: %w", err)
+	}
+	return &r, true, nil
+}
+
+// SourcingRequestRow 只读读取寻源单状态/截止/受邀集合（S1/S2/S4 断言用）。
+type SourcingRequestRow struct {
+	ID              string
+	Status          string
+	OrderID         string
+	Deadline        time.Time
+	QualityStandard int
+	Categories      []string
+	SupplierID      *string
+	QuoteCount      int
+}
+
+// SourcingByOrderID 按 order_id 只读查寻源单（订单与寻源 1:1，S2）。行不存在返回 found=false。
+func (o *Observers) SourcingByOrderID(ctx context.Context, orderID string) (*SourcingRequestRow, bool, error) {
+	db := o.dbs["sourcing"]
+	row := db.QueryRowContext(ctx, `SELECT id, status, order_id, deadline, quality_standard, categories,
+		supplier_id, quote_count FROM sourcing_requests WHERE order_id = ?`, orderID)
+	var r SourcingRequestRow
+	var catsJSON string
+	err := row.Scan(&r.ID, &r.Status, &r.OrderID, &r.Deadline, &r.QualityStandard, &catsJSON, &r.SupplierID, &r.QuoteCount)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("查寻源单: %w", err)
+	}
+	if err := json.Unmarshal([]byte(catsJSON), &r.Categories); err != nil {
+		return nil, false, fmt.Errorf("解码寻源 categories: %w", err)
+	}
+	return &r, true, nil
+}
+
+// CertRow 只读读取 ca_db 证书行的状态/有效期/吊销时刻（CA2/CA7/CA9 as-of 断言用）。
+type CertRow struct {
+	Status    string
+	Reason    *string
+	NotBefore time.Time
+	NotAfter  time.Time
+	RevokedAt *time.Time
+}
+
+// CertByID 按 cert_id 只读查证书行。行不存在返回 found=false。
+func (o *Observers) CertByID(ctx context.Context, certID string) (*CertRow, bool, error) {
+	db := o.dbs["ca"]
+	row := db.QueryRowContext(ctx, `SELECT status, reason, not_before, not_after, revoked_at
+		FROM certificates WHERE cert_id = ?`, certID)
+	var r CertRow
+	err := row.Scan(&r.Status, &r.Reason, &r.NotBefore, &r.NotAfter, &r.RevokedAt)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("查证书行: %w", err)
+	}
+	return &r, true, nil
+}
+
+// UserExistsByEmail 只读判断 user_db 是否存在该邮箱的 users 行（PoP 负向「不落 users 行」断言）。
+func (o *Observers) UserExistsByEmail(ctx context.Context, email string) (bool, error) {
+	db := o.dbs["user"]
+	var n int
+	err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email = ?", email).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("查 users 行: %w", err)
+	}
+	return n > 0, nil
+}
+
+// SourcingInvitedSuppliers 只读读取某寻源单的邀约快照供应商集合（sourcing_invitations，S1）。
+func (o *Observers) SourcingInvitedSuppliers(ctx context.Context, sourcingID string) ([]string, error) {
+	db := o.dbs["sourcing"]
+	rows, err := db.QueryContext(ctx, "SELECT supplier_id FROM sourcing_invitations WHERE sourcing_id = ?", sourcingID)
+	if err != nil {
+		return nil, fmt.Errorf("查邀约快照: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

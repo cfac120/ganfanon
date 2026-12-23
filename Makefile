@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / swag / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait e2e-verify-assets e2e-smoke
+.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait e2e-verify-assets e2e-smoke e2e
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -126,6 +126,13 @@ e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只�
 # 密钥与口令只留在环境里，不回显、不落证据（纪律 5）。
 e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
+
+# 普通完整套件（总述 §5.2）：显式列包（不用 ./...）、-p=1 串行、-timeout=30m；
+# 不含 ./timetravel、./disruptive、./longrun（它们在能力开关关闭时按设计失败、不 Skip）。
+# 依赖 e2e-verify-assets（§5.2「make e2e 依赖它」）。
+# 当前已建成的包为 internal / smoke / journey；contract / resilience / observability 由各自阶段建成后追加。
+e2e: e2e-verify-assets ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=30m ./internal/... ./smoke ./journey
 
 setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已有文件）
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env"; else echo ".env already exists, skipping"; fi

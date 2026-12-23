@@ -62,14 +62,16 @@ func (c RateLimitBypassCase) validate(actualTestName string) error {
 
 // RawResponse 保留状态、头、体与 trace_id，供断言。非 2xx 不当 transport error。
 // TraceID 取响应体 trace_id（成功响应不保证有）；Traceparent 取响应头（可能空）。
-// 请求注入的 trace ID 记入证据（OBS-001 以请求注入值检索，不从成功响应反猜）。
+// RequestTraceID 是本请求注入的 trace ID（经 gateway 透传到下游 span 与审计日志，32 位 hex），
+// 供按 trace 精确检索审计（WaitAuditLog 的 must["trace_id"]）；请求失败（transport 错误）时为空。
 type RawResponse struct {
-	Status      int
-	Header      http.Header
-	Body        []byte
-	TraceID     string
-	Traceparent string
-	Duration    time.Duration
+	Status         int
+	Header         http.Header
+	Body           []byte
+	TraceID        string
+	Traceparent    string
+	RequestTraceID string
+	Duration       time.Duration
 }
 
 // Client 是最小 HTTP 客户端：不自动重试，每请求落脱敏证据，经两层限速。
@@ -256,12 +258,13 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 
 	traceID := extractTraceID(body)
 	rr := &RawResponse{
-		Status:      resp.StatusCode,
-		Header:      resp.Header,
-		Body:        body,
-		TraceID:     traceID,
-		Traceparent: resp.Header.Get("traceparent"),
-		Duration:    dur,
+		Status:         resp.StatusCode,
+		Header:         resp.Header,
+		Body:           body,
+		TraceID:        traceID,
+		Traceparent:    resp.Header.Get("traceparent"),
+		RequestTraceID: requestTraceID, // 请求注入的 trace ID（审计按 trace 精确检索用）
+		Duration:       dur,
 	}
 
 	if c.ev != nil {

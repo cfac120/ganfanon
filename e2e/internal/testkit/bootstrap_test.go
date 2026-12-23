@@ -49,6 +49,10 @@ func TestBootstrapChangePasswordRestoresEvenIfReloginFails(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"access_token":"` + fakeAccessToken + `","refresh_token":"r","expires_in":900,"must_change_password":false}`))
 	})
+	// changePassword 重登后以 Me 探针检测「出生即吊销」（时钟回拨鲁棒），mock 须应答 users/me。
+	mux.HandleFunc("/api/v1/users/me", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"user_id":"u1","name":"E2E Admin","region_id":1,"country":"CN","language":"en","status":"active","created_at":"2026-12-17T14:12:03Z"}`))
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 

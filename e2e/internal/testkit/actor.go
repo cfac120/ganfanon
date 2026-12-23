@@ -233,18 +233,36 @@ func (a *Actor) postChangePassword(ctx context.Context, oldPassword, newPassword
 }
 
 // changePassword 改密（U6，204）成功后以新口令重新登录（改密吊销全部会话，须重登）。
+// 宿主时钟回拨（已登记环境问题②）下重登有两种表现，都以有界重登重试处理——这是对环境抖动的鲁棒处理，
+// 不放宽任何业务断言；预算内始终如此才报错：
+//   - 重登请求的墙钟时刻早于刚写入的 revoked_at：服务端按「签发与吊销交错」fail-closed 直接回 401
+//     （该拒绝不计入登录失败计数，重试不会触发账号 / IP 锁定）；
+//   - 重登成功但 token 的 iat ≤ revoked_at（出生即吊销）：Me 探针 401。
 func (a *Actor) changePassword(ctx context.Context, oldPassword, newPassword string) error {
 	if err := a.postChangePassword(ctx, oldPassword, newPassword); err != nil {
 		return err
 	}
-	loginResp, err := a.login(ctx, newPassword)
-	if err != nil {
-		return err
+	lastStatus := 0
+	for attempt := 0; attempt < 4; attempt++ {
+		loginResp, err := a.login(ctx, newPassword)
+		if err != nil {
+			return err
+		}
+		lastStatus = loginResp.Status
+		if lastStatus != http.StatusOK {
+			if lastStatus != http.StatusUnauthorized || attempt == 3 {
+				return fmt.Errorf("改密后重登失败 status=%d", lastStatus)
+			}
+			waitNextSecond()
+			continue
+		}
+		if _, err := a.Me(ctx); err == nil {
+			return nil
+		}
+		// Me 失败（可能出生即吊销）：跨秒边界后重登再探。
+		waitNextSecond()
 	}
-	if loginResp.Status != http.StatusOK {
-		return fmt.Errorf("改密后重登失败 status=%d", loginResp.Status)
-	}
-	return nil
+	return fmt.Errorf("改密后重登持续失败（last status=%d；宿主时钟回拨，环境问题②）", lastStatus)
 }
 
 // waitNextSecond 有界等待至客户端时钟跨过当前秒（最多 3s），使后续签发的 token iat 严格晚于
@@ -256,6 +274,11 @@ func waitNextSecond() {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// WaitNextSecond 是 waitNextSecond 的导出入口：有界等待至客户端时钟跨过当前秒（最多 3s），供套件在
+// 「RevokeAll 之后重登」处调用（裁定 R7）。调用方不得以固定 sleep 代替——固定时长在宿主时钟回拨下
+// 不保证跨过服务端落秒的 revoked_at。
+func WaitNextSecond() { waitNextSecond() }
 
 // RefreshTokens 经 refresh 入口续期（U6 rotation）。
 func (a *Actor) RefreshTokens(ctx context.Context) error {
@@ -319,4 +342,52 @@ func (a *Actor) DialWS(t *testing.T, ctx context.Context, wsURL string, autoPong
 	q.Set("token", a.accessToken)
 	u.RawQuery = q.Encode()
 	return DialWS(t, ctx, u.String(), autoPong)
+}
+
+// RefreshTokenValue 返回当前 refresh token（仅内存持有）。仅供 refresh 复用 / 吊销负向用例
+// （IDN-001/006）构造「特定旧 token」的请求；绝不入证据/日志（GC46）。
+func (a *Actor) RefreshTokenValue() string { return a.refreshToken }
+
+// AccessTokenValue 返回当前 access token（仅内存持有）。仅供 WS 短 exp / 吊销负向用例构造
+// 特定 token；绝不入证据/日志（GC46）。
+func (a *Actor) AccessTokenValue() string { return a.accessToken }
+
+// RefreshRaw 以指定 refresh token 调刷新入口（公开端点），返回原始响应供复用/吊销断言。
+func RefreshRaw(ctx context.Context, kit *Kit, refreshToken string) (*RawResponse, error) {
+	body, err := json.Marshal(map[string]string{"refresh_token": refreshToken})
+	if err != nil {
+		return nil, err
+	}
+	return kit.HTTP.Do(ctx, RequestSpec{
+		Method: http.MethodPost, Path: "/api/v1/auth/refresh", Body: body,
+		Header: http.Header{"Content-Type": []string{"application/json"}},
+	})
+}
+
+// DecodeTokens 解码登录/刷新响应的双 token（U6）。token 仅内存持有，不入证据。
+func DecodeTokens(resp *RawResponse) (access, refresh string, err error) {
+	var tk loginTokens
+	if err := json.Unmarshal(resp.Body, &tk); err != nil {
+		return "", "", fmt.Errorf("解码 token 响应: %w", err)
+	}
+	return tk.AccessToken, tk.RefreshToken, nil
+}
+
+// PasswordValue 返回当前口令（仅内存持有）。仅供需以已知口令重登的负向用例；绝不入证据（GC46）。
+func (a *Actor) PasswordValue() string { return a.password }
+
+// NewActorStub 构造一个未登录的身份句柄（供以已知 access token 读取 inbox 等只读断言）。
+func NewActorStub(kit *Kit, userID, email, role string) *Actor {
+	return &Actor{kit: kit, UserID: userID, Email: email, Role: role}
+}
+
+// SetAccessToken 以已知 access token 装配账号级 client（token 仅内存持有，不入证据）。
+func (a *Actor) SetAccessToken(token string) error {
+	a.accessToken = token
+	c, err := a.kit.HTTP.ForAccount(a.UserID)
+	if err != nil {
+		return err
+	}
+	a.http = c
+	return nil
 }

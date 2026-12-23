@@ -15,7 +15,9 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 
 | 编号 | 标题 | 分级 | 状态 | 影响的阶段 |
 |---|---|---|---|---|
-| E2E-DEF-001 | OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败 | S2（待需求负责人确认） | 待回归 | 7、9、10、12 |
+| E2E-DEF-001 | OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败 | S2（待需求负责人确认） | 已回归 | 7、9、10、12 |
+| E2E-DEF-002 | must_change_password 强制改密拦截仅 user-svc 生效，跨服务口径差（[详情](E2E-DEF-002-must-change-password-guard-scope-s7-20261221.md)，批次 s7／2026-12-21） | S3（已裁决例外） | 已裁决 | 7 |
+| E2E-DEF-003 | 支付同单重试连续两次失败时误返 409（FAILED→FAILED 的 affected rows 语义，[详情](E2E-DEF-003-payment-retry-failed-cas-409-s7-20261222.md)，批次 s7／2026-12-22） | S3 候选（待需求负责人确认） | 已回归 | 7 |
 
 ## E2E-DEF-001　OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败
 
@@ -49,7 +51,7 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 - **影响**：span 不进 Jaeger。阶段 7 完成判据「核心全链路 Jaeger 覆盖全部 8 个服务的 span」、阶段 9 并发套件「取 Jaeger 中该批请求 span 的时间区间相交作重叠证据，取不到即不得记为竞态覆盖」、阶段 10 的 OBS-001 trace 覆盖、阶段 12 disruptive「停 Jaeger 后恢复、新请求 trace 可查」在本缺陷修复前均无法成立。**不降级 noop**：`otlptracehttp.New` 在此情形不返回 error（`client.Start` 仅在 `Insecure && TLSCfg != nil` 时报错），故不触发 `otelx` 的降级路径——span 仍 recording、trace_id 仍随日志与响应传播，只有导出环节断。
 - **不影响**：阶段 6。`TestSmoke_ObservabilityConnectivity` 只断言 Jaeger / Prometheus / ES 的只读接口可达且返回合法 JSON，当前通过。
 - **分级**：S2（主要观测链路缺失），待需求负责人确认。
-- **状态**：`待回归`（2026-12-19 修复实施完成，待回归验证）。
+- **状态**：`已回归`（2026-12-23 回归通过：8 处 compose 端点均带 `http://`、helm `values.yaml:116` 已带 scheme、8 个业务容器近 6h `no Host in request URL` 计数全 0、阶段 7 `TestJourney_JaegerCoverage` 断言 8 服务 span 覆盖 PASS）。
 - **修复方向**（由修复方确认）：实测可行的是补上 scheme（`http://jaeger:4318`），或改用 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318/v1/traces`；只设 `OTEL_EXPORTER_OTLP_INSECURE=true` 不行。属产品 / 配置侧改动，走单独修复流程。
 - **修复实施**（2026-12-19，采用补 scheme 方案；属产品 / 配置侧改动，经计划所有者授权后实施，不在 `e2e/` 内）：
   - `docker-compose.yml` 8 处（第 45、124、185、247、320、373、423、476 行）改为 `http://jaeger:4318`。
@@ -59,3 +61,15 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
   - `pkg/otelx/otelx.go:143` 的注释不属本缺陷的导出失败成因，本轮未改。
 - **回归**：修复后 8 个服务导出错误归零；经 gateway 触发请求后 Jaeger `/api/traces` 有数据且覆盖 8 个服务；阶段 7、9、10、12 的 trace 相关用例实现后以其为准。
 - **未确认**：CI 的 e2e job 用同一份 `docker-compose.yml`（`ci.yml` 的 `make compose-up-wait FILE=docker-compose.yml`），按配置同样受影响，但未在 CI 上直接观测；K8s 侧三个环境按 `values*.yaml` 同受影响，未在集群内实测。
+
+## 回归登记（2026-12-23，三项一并回归）
+
+**批次**：阶段 7 整轮共 3 轮——`s7fc1fe74`（2026-12-22）、`s7f8170d4`（2026-12-23 09:43–10:07）、`s7f6ff795`（2026-12-23 10:32–10:57），证据 `tmp/e2e/s7-<RunID>.json`。被测构建 commit `50328ed`（`workspace_dirty: true`；`payment-svc` 镜像 `sha256:8af04155d907…`、revision 标签 `50328ed697ca…`，其余 7 个容器 revision `0e483b7…`，与工作区生产代码无漂移）。
+
+**整轮结果**：3 轮均为 39 个顶层用例 **39 PASS / 0 FAIL / 0 SKIP**；`check_go_test.py` OK；`scan_evidence.py --self-test` OK（17 脏样本全命中 / 13 干净样本 0 命中）；脱敏扫描 0 命中（canary 8 值；文件/行数分别为 119/6365、119/6215、119/6255）。
+
+| 编号 | 本次动作 | 回归证据 | 状态 |
+|---|---|---|---|
+| E2E-DEF-001 | 核查修复现状（无需再改） | 8 处 compose 端点均带 `http://`；helm `values.yaml:116` 已带 scheme；8 个业务容器导出错误 `no Host in request URL` 计数 **全 0**；`TestJourney_JaegerCoverage` PASS（27.0s）；Jaeger `/api/services` 返回全部 8 个业务服务（`ca-svc` / `gateway` / `notify-svc` / `order-svc` / `payment-svc` / `product-svc` / `sourcing-svc` / `user-svc`） | `已回归` |
+| E2E-DEF-002 | 按**方案 C** 改 U6 措辞（`requirements/4.1-user-svc.md`：强制范围澄清为 user-svc 域内 + 风险接受段，登记为已知残留风险、后期迭代再改进）；本条改判 **S3 已裁决例外** | `doclint` exit 0；`TestJourney_IDN003` PASS（0.5s，维持 user-svc 端点断言，不改产品代码） | `已裁决` |
+| E2E-DEF-003 | 需求侧核实（`requirements.md:1081` 明确 200 + `{payment_no, status: FAILED}` 且 FAILED 可同单重试 → **确认为产品缺陷**，原「若需求确为 409 则改判文档澄清」分支不成立）；`payment-svc` 全仓 4 条 `UPDATE` 逐条核查，**无其他「列值未变化」风险**；分级保持 **S3** 不动 | `cd services/payment-svc && GOFLAGS=-mod=readonly go build ./... && go test -race -count=1 ./...` 全绿；`TestJourney_NotifyInboxOnlyNoFrame` 三轮均 PASS（43.6s / 48.4s / 49.5s）；**连续 3 轮整轮全绿**（`s7fc1fe74`、`s7f8170d4`、`s7f6ff795`），已达回归口径 | `已回归` |

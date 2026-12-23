@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -186,11 +188,50 @@ func DialWS(t *testing.T, ctx context.Context, url string, autoPong bool) (*WSCl
 	return c, nil
 }
 
+// WSHandshakeStatus 只做 WS 握手并返回 HTTP 状态码（成功 101 后立即关闭连接），供「禁用后握手 401」
+// 「无绑定客户握手 403」等只关心握手状态的负向断言。token 在内部拼接，调用方不接触裸 URL；
+// 拨号失败（无 HTTP 响应）时错误信息经脱敏且不带 query。
+func WSHandshakeStatus(ctx context.Context, wsURL, accessToken string) (int, error) {
+	if accessToken == "" {
+		return 0, fmt.Errorf("WS 握手缺 access token")
+	}
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		return 0, fmt.Errorf("WS 基地址非法: %w", err)
+	}
+	q := u.Query()
+	q.Set("token", accessToken)
+	u.RawQuery = q.Encode()
+	d := websocket.Dialer{HandshakeTimeout: wsHandshakeTimeout}
+	conn, resp, err := d.DialContext(ctx, u.String(), nil)
+	if resp != nil && resp.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		if resp != nil {
+			return resp.StatusCode, nil
+		}
+		return 0, fmt.Errorf("WS 拨号 %s://%s%s: %w", u.Scheme, u.Host, u.Path, transportErrorCause(err))
+	}
+	_ = conn.Close()
+	return http.StatusSwitchingProtocols, nil
+}
+
 // SetPongHandler 暴露 pong handler（观测服务端心跳回 pong，N7）；须在启动读循环前设置。
 func (c *WSClient) SetPongHandler(h func(string) error) { c.conn.SetPongHandler(h) }
 
 // SetPingHandler 暴露 ping handler（N7/N8：记录服务端 30s ping；传 NoAutoPongHandler 即禁止回 pong）。
 func (c *WSClient) SetPingHandler(h func(string) error) { c.conn.SetPingHandler(h) }
+
+// SetPingRecorder 挂「记录 ping 并正常回 pong」的 handler（N7：服务端每 30s ping，客户端 pong）。
+// record 在每次收到 ping 时调用（并发安全由调用方保证）；回 pong 保持连接不被 60s 无入站帧关闭。
+func (c *WSClient) SetPingRecorder(record func()) {
+	c.conn.SetPingHandler(func(appData string) error {
+		record()
+		return c.conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(defaultWSWriteTimeout))
+	})
+}
 
 const (
 	defaultWSReadTimeout  = 70 * time.Second
