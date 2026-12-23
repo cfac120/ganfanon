@@ -1106,21 +1106,29 @@ jobs:
                   return '—'
 
           log_cache = {}
+          log_diag = {}
 
           def fetch_log(jid):
-              """拉 job 日志（302 → blob，须 curl -L）；按 job id 缓存，避免同一 job 重复下载。"""
+              """拉 job 日志（302 → blob，须 curl -L）；按 job id 缓存，避免同一 job 重复下载。
+
+              正文写文件、用 -w 单取 http 码，避免与正文混在一起；解码用 errors='replace'
+              （日志可能含非 UTF-8 字节，strict 解码会抛异常导致整段统计为空）。
+              失败原因记入 log_diag，供「用例级统计」段在报告里暴露。
+              """
               if not jid:
                   return ''
               if jid in log_cache:
                   return log_cache[jid]
               log = ''
+              diag = ''
+              path = f'/tmp/ci-report/log-{jid}.txt'
               try:
                   # job 级 /logs 返回 302 → blob，必须 -L 跟随重定向。`gh api` 在本 runner 上
-                  # 对该端点未输出正文，故改用 curl -L，并在正文为空时把
-                  # returncode / stderr 尾部写进报告，便于区分「拉取失败」与「日志真为空」。
+                  # 对该端点未输出正文，故改用 curl -L。
                   proc = subprocess.run(
                       [
-                          'curl', '-sSL', '--max-time', '180',
+                          'curl', '-sSL', '--compressed', '--max-time', '180',
+                          '-o', path, '-w', '%{http_code}',
                           '-H', f'Authorization: Bearer {os.environ["GH_TOKEN"]}',
                           '-H', 'Accept: application/vnd.github+json',
                           '-H', 'X-GitHub-Api-Version: 2022-11-28',
@@ -1128,16 +1136,23 @@ jobs:
                       ],
                       capture_output=True, text=True, timeout=200, check=False,
                   )
-                  log = proc.stdout
+                  code = (proc.stdout or '').strip()
+                  try:
+                      log = open(path, encoding='utf-8', errors='replace').read()
+                  except Exception as exc:  # noqa: BLE001
+                      diag = f'读日志文件失败：{type(exc).__name__}'
                   if not log.strip():
-                      err = (proc.stderr or '').strip()[-500:]
-                      log = (f'（日志拉取返回空：rc={proc.returncode} '
-                             f'stderr={err or "无"}）')
+                      err = (proc.stderr or '').strip()[-300:]
+                      diag = f'http={code} rc={proc.returncode} stderr={err or "无"}'
+                      log = (f'（日志拉取返回空：{diag}）')
               except subprocess.TimeoutExpired:
+                  diag = '拉取超时（200s）'
                   log = '（拉取日志超时：200s）'
               except Exception as exc:  # noqa: BLE001
+                  diag = f'拉取异常：{type(exc).__name__}'
                   log = f'（拉取日志失败：{type(exc).__name__}）'
               log_cache[jid] = log
+              log_diag[jid] = diag
               return log
 
           def parse_go_stats(log):
@@ -1239,15 +1254,20 @@ jobs:
                   '> e2e 走 `go test -json`，按 JSON 事件计**顶层用例**（子用例名含 `/` 不计）；'
                   'unit-test / integration-test 未开 `-json` 与 `-v`，只有包级 `ok` / `FAIL`。', '']
           stat_rows = []
+          stat_diags = []
           for key in ('unit-test', 'integration-test', 'e2e'):
               disp = display[key]
               job = job_by_name.get(disp)
               if not job:
                   continue
-              cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs = parse_go_stats(
-                  fetch_log(job.get('id')))
+              jid = job.get('id')
+              cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs = parse_go_stats(fetch_log(jid))
               stat_rows.append((key, disp, sum(cases.values()) > 0, cases,
                                 failed_cases, pkg_ok, pkg_fail, failed_pkgs))
+              if log_diag.get(jid):
+                  stat_diags.append(f'- **{disp}**（`{key}`）日志拉取异常：{log_diag[jid]}')
+          if stat_diags:
+              out += stat_diags + ['']
           if stat_rows:
               out += ['| job | 口径 | 用例通过 | 用例失败 | 用例跳过 | 包 ok | 包 FAIL |',
                       '| --- | --- | --- | --- | --- | --- | --- |']
