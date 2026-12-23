@@ -1107,6 +1107,7 @@ jobs:
 
           log_cache = {}
           log_diag = {}
+          log_meta = {}
 
           def fetch_log(jid):
               """拉 job 日志（302 → blob，须 curl -L）；按 job id 缓存，避免同一 job 重复下载。
@@ -1121,6 +1122,7 @@ jobs:
                   return log_cache[jid]
               log = ''
               diag = ''
+              code = ''
               path = f'/tmp/ci-report/log-{jid}.txt'
               try:
                   # job 级 /logs 返回 302 → blob，必须 -L 跟随重定向。`gh api` 在本 runner 上
@@ -1153,24 +1155,44 @@ jobs:
                   log = f'（拉取日志失败：{type(exc).__name__}）'
               log_cache[jid] = log
               log_diag[jid] = diag
+              log_meta[jid] = f'http={code} bytes={len(log)}'
               return log
 
           def parse_go_stats(log):
               """从 job 日志提取 go test 结果。
 
-              - `go test -json`（e2e）：按 JSON 事件的 Action/Test 计**顶层用例**（子用例名含 `/` 不计）。
-              - 未开 -json / -v（unit-test / integration-test）：只有包级 `ok` / `FAIL` 行，无逐用例行。
-              - 兼容 `--- PASS/FAIL/SKIP:` 文本行（若某处开了 -v）。
+              三种形态（按优先级）：
+              - `tools/check_go_test.py` 摘要行 `{pkg}: 顶层通过 N， 失败 M， 跳过 K`——e2e 把
+                `go test -json` 管道喂给守卫，日志里**没有 JSON 事件**，只有守卫摘要；
+                见到摘要行即以它为准（忽略下面两种的用例计数，仅保留失败用例名）。
+              - `go test -json` 的 JSON 事件：按 Action/Test 计**顶层用例**（子用例名含 `/` 不计）。
+              - 未开 -json / -v（unit-test / integration-test）：只有包级 `ok` / `FAIL` 行；
+                兼容 `--- PASS/FAIL/SKIP:` 文本行（守卫失败时的回放里也有）。
               返回 (用例计数, 失败用例名, ok 包数, FAIL 包数, 失败包名)。
               """
               cases = {'pass': 0, 'fail': 0, 'skip': 0}
+              raw_cases = {'pass': 0, 'fail': 0, 'skip': 0}
               failed_cases = []
               pkg_ok = pkg_fail = 0
               failed_pkgs = []
+              guard_seen = False
               seen = set()
               for line in log.splitlines():
                   s = line.strip()
                   if not s:
+                      continue
+                  m = re.match(r'^(\S+): 顶层通过 (\d+)，\s*失败 (\d+)，\s*跳过 (\d+)\s*$', s)
+                  if m:
+                      guard_seen = True
+                      p, ok, bad, sk = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))
+                      cases['pass'] += ok
+                      cases['fail'] += bad
+                      cases['skip'] += sk
+                      if bad:
+                          pkg_fail += 1
+                          failed_pkgs.append(p)
+                      else:
+                          pkg_ok += 1
                       continue
                   if s.startswith('{') and '"Action"' in s:
                       try:
@@ -1178,9 +1200,9 @@ jobs:
                       except Exception:  # noqa: BLE001
                           continue
                       t, a = ev.get('Test'), ev.get('Action')
-                      if t and '/' not in t and a in cases and (t, a) not in seen:
+                      if t and '/' not in t and a in raw_cases and (t, a) not in seen:
                           seen.add((t, a))
-                          cases[a] += 1
+                          raw_cases[a] += 1
                           if a == 'fail':
                               failed_cases.append(t)
                       continue
@@ -1190,10 +1212,12 @@ jobs:
                       if '/' in name or (name, a) in seen:
                           continue
                       seen.add((name, a))
-                      cases[a] += 1
-                      if a == 'fail':
+                      raw_cases[a] += 1
+                      if a == 'fail' and name not in failed_cases:
                           failed_cases.append(name)
                       continue
+                  if guard_seen:
+                      continue  # 守卫摘要已在位，不再计包级行（失败回放里会重复出现）
                   m = re.match(r'^(ok|FAIL)\s+(\S+)', s)
                   if m:
                       if m.group(1) == 'ok':
@@ -1201,6 +1225,8 @@ jobs:
                       else:
                           pkg_fail += 1
                           failed_pkgs.append(m.group(2))
+              if not guard_seen:
+                  cases = raw_cases
               return cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs
 
           out = [
@@ -1261,11 +1287,17 @@ jobs:
               if not job:
                   continue
               jid = job.get('id')
-              cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs = parse_go_stats(fetch_log(jid))
+              log_text = fetch_log(jid)
+              cases, failed_cases, pkg_ok, pkg_fail, failed_pkgs = parse_go_stats(log_text)
               stat_rows.append((key, disp, sum(cases.values()) > 0, cases,
                                 failed_cases, pkg_ok, pkg_fail, failed_pkgs))
               if log_diag.get(jid):
                   stat_diags.append(f'- **{disp}**（`{key}`）日志拉取异常：{log_diag[jid]}')
+              elif sum(cases.values()) == 0 and pkg_ok == 0 and pkg_fail == 0:
+                  # 解析出全 0：不能静默——把拉取元信息与正文头部（repr 转义、截 80 字符）写进报告
+                  head = repr(log_text[:80])
+                  stat_diags.append(f'- **{disp}**（`{key}`）未解析出任何 go test 结果：'
+                                    f'{log_meta.get(jid, "无元信息")} head={head}')
           if stat_diags:
               out += stat_diags + ['']
           if stat_rows:
