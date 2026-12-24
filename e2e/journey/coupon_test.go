@@ -160,15 +160,45 @@ func TestJourney_CouponIssueUseRedeem(t *testing.T) {
 	if regionIssued.IssuedCount <= 0 || regionIssued.IssuedCount != len(regionIssued.CouponIDs) {
 		t.Fatalf("区域缺省发券计数不符: count=%d ids=%d", regionIssued.IssuedCount, len(regionIssued.CouponIDs))
 	}
-	foundRegionCoupon := false
+	// 区域缺省发放给该区域全部在册客户（含历史轮次——纪律 3 不删历史，人数随轮次累积）。只读一次 custC 的
+	// 可用券、按 template_id 判定：不得对发放回执逐张回查——回查次数与耗时随该区域历史客户数线性增长
+	//（实测 304 次请求 / 约 100s，2026-12-24 RunID s7r2b0d78e35），直接挤占 journey 包的时间预算。
+	// 以有界轮询读取，兼顾读取面短暂滞后的情形。
+	issuedSet := make(map[string]bool, len(regionIssued.CouponIDs))
 	for _, id := range regionIssued.CouponIDs {
-		if availableHas(t, ctx, custC, id) {
-			foundRegionCoupon = true
-			break
-		}
+		issuedSet[id] = true
 	}
-	if !foundRegionCoupon {
-		t.Fatalf("区域缺省发券未使目标客户获得券")
+	var regionCouponID string
+	if err := kit.Eventually(ctx, "区域缺省发券到 custC", custC.UserID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		resp, err := custC.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/coupons/available"})
+		if err != nil {
+			return false, "", err
+		}
+		if resp.Status != http.StatusOK {
+			return false, "status=" + strconv.Itoa(resp.Status), nil
+		}
+		var list []struct {
+			CouponID   string `json:"coupon_id"`
+			TemplateID string `json:"template_id"`
+		}
+		if err := json.Unmarshal(resp.Body, &list); err != nil {
+			return false, "available 解码失败: " + err.Error(), nil
+		}
+		for _, c := range list {
+			if c.TemplateID == tplRegion && issuedSet[c.CouponID] {
+				regionCouponID = c.CouponID
+				return true, "issued", nil
+			}
+		}
+		return false, "available 暂无本模板的券", nil
+	}); err != nil {
+		t.Fatalf("区域缺省发券未使 custC 获得本次发放的本模板券（发放 %d 张）: %v", regionIssued.IssuedCount, err)
+	}
+	// 留证：custC 实得的那张券与本次发放规模（issued_count 随该区域历史客户数增长，只记录、不断言）。
+	if err := kit.SaveState(testkit.StateCurrent, "region_default_issue_received", custC.UserID, map[string]any{
+		"template_id": tplRegion, "coupon_id": regionCouponID, "issued_count": regionIssued.IssuedCount,
+	}); err != nil {
+		t.Fatalf("写区域缺省发券证据失败: %v", err)
 	}
 
 	// 客户可用券可见。
