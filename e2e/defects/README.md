@@ -76,3 +76,27 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 | E2E-DEF-003 | 需求侧核实（`requirements.md:1081` 明确 200 + `{payment_no, status: FAILED}` 且 FAILED 可同单重试 → **确认为产品缺陷**，原「若需求确为 409 则改判文档澄清」分支不成立）；`payment-svc` 全仓 4 条 `UPDATE` 逐条核查，**无其他「列值未变化」风险**；分级保持 **S3** 不动 | 三轮 E2E 未覆盖原分支的复审发现后，已用真实 MySQL 隔离库完成 `TestIntegration_ConfirmFailedRetryIsIdempotent`（决策序列 FAILED→FAILED→SUCCESS、两次 `result=failed` 审计、无 `rejected`、第三次 SUCCESS 且一次成功事件），退出码 0 | `已回归` |
 
 > **2026-12-23 复审与回归记录**：三轮 E2E 的 `pay_deposit_attempts` 均无 `attempts≥3`，不能证明覆盖原分支，故当时曾回退为待回归；随后新增真实 DB 用例 `services/payment-svc/internal/integration/confirm_retry_integration_test.go` 并执行通过。回执：`tmp/e2e/payment-retry-integration.log`，RunID `payment-retry-20261223T090428Z`，commit `11c2c59cde5ec3dc5809e2cb42a3b47c4cff760e`（工作区 dirty，证据头部已记录），`pipeline_exit=0`。
+
+## 回归登记（2026-12-24，阶段 7 复审 R2 复核轮）
+
+**被测构建**：按 CI 口径 `make proto`、`make swag` 后顺序重建 8 个业务镜像并打 `org.opencontainers.image.revision`，`make compose-up-wait` 重启。各轮写下的全部证据头部（完整轮各 53 个，中断轮 23 个）均为 `workspace_dirty: false`、`image_revision_known: true`、`image_matches_workspace: true`（`openapi.json` sha256 `7e53dab7…`、`proto/gen` 树 sha256 `4d883bfb…`）。
+
+**数据前置**：B1（推荐排序用例）的复核需要「历史 featured 占满首页窗口」的条件；清理后的 product 库在补数前只有 1 个在售 featured。经公开 API 补 25 个在售 featured 产品（计划所有者批准，RunID `s7seed97faae`，在售 featured 1 → 26）。
+
+| RunID | commit | 结果 | 说明 |
+|---|---|---|---|
+| `s7r20d78e35` | `0d78e35` | **无结论** | internal / smoke 通过后，journey 跑到第 7 个用例时随会话中断被一并终止（06:19Z）。证据保留；脱敏扫描 71 个文件 2254 行 0 命中 |
+| `s7r2b0d78e35` | `0d78e35` | **全绿**，`EXIT=0` | `internal/testkit` ok 20.5s、`smoke` ok 7.2s、`journey` ok 1711.1s（`-timeout=30m` 的 95.1%）。14 个 smoke 与 39 个 journey 用例全部执行，0 FAIL、0 SKIP；脱敏扫描 161 个文件 8052 行 0 命中（canary 8 值，自检 20 脏 / 15 干净） |
+| `s7r2c71c718d` | `71c718d` | **FAIL**，`EXIT=2` | journey 39 个用例中 20 个在 fixture 构建处 BLOCKED（见下 N2），其余 19 个通过；`journey` 887.6s。首发证据保留；脱敏扫描 165 个文件 5554 行 0 命中。与被测产品代码、与复审修复项均无关 |
+
+| 编号 | 本次动作 | 回归证据 | 状态 |
+|---|---|---|---|
+| E2E-DEF-003 | 读复核轮 `s7r2b0d78e35` 的 `pay_deposit_attempts`：8 条为 {1 次: 6、2 次: 2}，无 ≥3——未命中「连续两次 FAILED」的原缺陷分支，E2E 仍不构成该缺陷的回归证据；回归依据仍为真实 MySQL 集成用例 | `tmp/e2e/s7r2b0d78e35/*.state.jsonl` | `已回归`（不变） |
+| E2E-DEF-004 | `s7r2b0d78e35` 整轮通过，被测镜像含本修复且 revision 标签与 commit 一致；本缺陷未复现 | `tmp/e2e/s7r2b0d78e35`、`tmp/e2e/s7r2b0d78e35.make-e2e.log` | `已回归` |
+
+**测试代码侧的新发现**（不属产品缺陷，按登记口径直接修，此处只留线索）：
+
+- **N1　区域缺省发券逐张回查**（`TestJourney_CouponIssueUseRedeem`，`91a1765` 引入）：区域缺省发放覆盖该区域全部在册客户（纪律 3 不删历史，2026-12-24 实测单次 321–332 张），用例此前对发放回执中的每个 `coupon_id` 各发一次 `GET /coupons/available` 直到命中目标客户，耗时随历史客户数线性增长：`s7f6ff795` 2 次 / 23.0s → `s7def005` 226 次 / 79.5s → `s7r2b0d78e35` 304 次 / 101.1s。已修（commit `71c718d`）：有界轮询读取一次目标客户的可用券、按 `template_id` 判定并核对该券在发放回执内。验证：定向 `s7fix71c718d` PASS 26.7s（`available` 3 次）；变异 `s7mut1c914e` 转红；整轮 `s7r2c71c718d` 中 25.9s。
+- **N2　空闲语言位被历史轮次占满**：fixture 构造无绑定客户 D 要求「存在未被 active 销售占用的非 en 语言」（自动分配按语言两级匹配）。`TestJourney_IDN005` 创建的 `idn5emp` 是在岗销售且语言随机，用例结束后不收尾；只读核查（2026-12-24）：12 种非 en 语言全部被占用，冷门语言的在岗销售**全部**来自 `idn5emp`（21 个，全部在岗）。`s7r2c71c718d` 中该用例抽到最后一种空闲语言 `bn`，其后 20 个依赖完整 fixture 的用例全部 BLOCKED。已修（commit `f8a1599`）：按 IDN008 对 `idn8sales` 的既有做法在 `t.Cleanup` 经 `/status` 禁用。验证：定向 `s7fixf8a1599` PASS 16.1s，只读核查该轮 `idn5emp` 结束后 `status=disabled`。
+
+> **环境现状（待计划所有者处理）**：历史遗留的 21 个 `idn5emp` 仍全部在岗，12 种非 en 语言仍全部被占用——在该共享环境上，依赖完整 fixture 的用例在解锁前都会 BLOCKED。解锁方式（fixture 报错原文）：经管理端 `/status` 禁用部分销售，或改用独立环境。最小动作是禁用 `s7r2c71c718d` 创建的那一个 `bn` 销售，即恢复到 2026-12-24 当日开跑前的状态（当时仅剩 `bn` 一种空闲语言，同样随时会满）。本轮未对共享环境做任何身份数据清理。

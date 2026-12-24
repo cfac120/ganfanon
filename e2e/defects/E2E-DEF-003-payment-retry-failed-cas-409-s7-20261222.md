@@ -137,3 +137,7 @@
 
 - **回归入口路径**：§回归方式写的 `bash tmp/e2e/run-s7.sh` 是未入库的本地副本路径。入库入口是 `E2E_ENV_FILE=<本地环境脚本> bash e2e/tools/run_s7.sh`（journey 整轮 + `check_go_test.py` 守卫 + canary 脱敏扫描），完整套件为 `make e2e`。
 - **调用点数目**：§回归方式「全部 7 处 `PayDepositUntilSuccess` 调用点」是 2026-12-22 的计数。2026-12-24 复核为 `journey` 8 处（`order_payment_test.go` 2、`notify_test.go` 2，`coupon_test.go` / `jaeger_test.go` / `order_pay_test.go` / `sourcing_test.go` 各 1）与 `timetravel` 1 处。
+
+## E2E 侧尝试数观察（2026-12-24，阶段 7 复审 R2）
+
+复核轮 `s7r2b0d78e35`（commit `0d78e35`，完整 `make e2e`）的 `pay_deposit_attempts` 共 8 条：`attempts=1` 6 条、`attempts=2` 2 条，无 ≥3。`attempts=2` 是一次 FAILED 后同单同 token 重试成功（200 + `FAILED`，随后 200 + `SUCCESS`），不覆盖「第 2 次仍为 FAILED」的原缺陷分支（需 ≥3 次尝试）。结论不变：E2E 不构成本缺陷的回归证据，回归依据仍是 `TestIntegration_ConfirmFailedRetryIsIdempotent`；状态维持 `已回归`。
