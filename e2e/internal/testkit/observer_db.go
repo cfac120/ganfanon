@@ -123,6 +123,46 @@ func IsReadOnlyGrantForDB(g, dbName string) bool {
 		strings.Contains(upper, ".*")
 }
 
+// TimeGrantKind 是时间 fixture 写账号一条 SHOW GRANTS 的归类（04 授权清单口径）。
+type TimeGrantKind int
+
+const (
+	TimeGrantOther      TimeGrantKind = iota // 清单外：GRANT OPTION、角色、全局/库级/列级授权、其它库表或任何其它权限
+	TimeGrantUsage                           // *.* USAGE 基线
+	TimeGrantTableWrite                      // dbName.table 表级的 SELECT、UPDATE
+)
+
+// ClassifyTimeWriterGrant 判定时间写账号的一条 SHOW GRANTS：清单内只认 *.* USAGE 与
+// dbName.table 的表级 SELECT、UPDATE（两者顺序无关），其余一律归 TimeGrantOther。
+// 调用方另须断言条数恰为 2（USAGE 与表级授权各一）。
+func ClassifyTimeWriterGrant(g, dbName, table string) TimeGrantKind {
+	u := strings.ToUpper(strings.TrimSpace(g))
+	if strings.Contains(u, "WITH GRANT OPTION") {
+		return TimeGrantOther
+	}
+	if strings.HasPrefix(u, "GRANT USAGE ON *.* TO ") {
+		return TimeGrantUsage
+	}
+	rest, ok := strings.CutPrefix(u, "GRANT ")
+	if !ok {
+		return TimeGrantOther
+	}
+	privList, rest, onOK := strings.Cut(rest, " ON ")
+	target, _, toOK := strings.Cut(rest, " TO ")
+	if !onOK || !toOK {
+		return TimeGrantOther
+	}
+	privs := strings.ReplaceAll(privList, " ", "")
+	if privs != "SELECT,UPDATE" && privs != "UPDATE,SELECT" {
+		return TimeGrantOther
+	}
+	dbPart, tablePart, dotOK := strings.Cut(target, ".")
+	if !dotOK || strings.Trim(dbPart, "`") != strings.ToUpper(dbName) || strings.Trim(tablePart, "`") != strings.ToUpper(table) {
+		return TimeGrantOther
+	}
+	return TimeGrantTableWrite
+}
+
 func (o *Observers) showGrants(ctx context.Context, db *sql.DB) ([]string, error) {
 	rows, err := db.QueryContext(ctx, "SHOW GRANTS")
 	if err != nil {

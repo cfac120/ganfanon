@@ -3,6 +3,7 @@ package journey
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
@@ -17,15 +18,48 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	s := setupOrder(t)
 	ctx, kit, fx, obs := s.ctx, s.kit, s.fx, s.obs
 	cust := fx.CustomerA
+	// 订单取双材质（bone-china + porcelain），才能把匹配判据 ① 材质全量覆盖 与 ③ 质量等级分开验证
+	// （单材质订单区分不了「集合全覆盖」与「有交集」，E 的未受邀也无法只归因于质量）：
+	//   - G：仅 bone-china quality1——质量达标、只覆盖订单两种材质之一 → 不得受邀（①）；
+	//   - E：补 porcelain quality0 后覆盖订单全部材质，但质量 0 < 1 → 不得受邀（③）；
+	//   - A/B/C/D/F：5 材质 quality1 → 受邀。
+	tagsG := []testkit.Tag{{Category: "bone-china", QualityStandard: 1}}
+	supG, err := testkit.SetupSupplier(ctx, kit, s.admin, s.f, "srcg", testkit.IdentitySpec{}, tagsG)
+	if err != nil {
+		t.Fatalf("注册单材质供应商 G: %v", err)
+	}
+	fx.SupplierTags[supG.UserID] = tagsG
+	tagsE := append(append([]testkit.Tag(nil), fx.SupplierTags[fx.SupplierE.UserID]...),
+		testkit.Tag{Category: "porcelain", QualityStandard: 0})
+	eTagBody, _ := json.Marshal(map[string]any{"category": "porcelain", "quality_standard": 0})
+	eTagResp, err := s.admin.Do(ctx, testkit.RequestSpec{
+		Method: http.MethodPut, Path: "/api/v1/admin/suppliers/" + fx.SupplierE.UserID + "/tags", Body: eTagBody,
+		Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: fx.SupplierE.UserID,
+	})
+	if err != nil {
+		t.Fatalf("供应商 E 补 porcelain 标签: %v", err)
+	}
+	testkit.ExpectStatus(t, eTagResp, http.StatusOK)
+	fx.SupplierTags[fx.SupplierE.UserID] = tagsE
 	// §5.3：等供应商副本与标签同步到 sourcing 后再触发订单确认，避免把 Kafka 延迟误判为不匹配。
-	for _, sup := range []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC, fx.SupplierD, fx.SupplierE, fx.SupplierF} {
+	for _, sup := range []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC, fx.SupplierD, fx.SupplierE, fx.SupplierF, supG} {
 		if err := testkit.WaitSupplierReplicaSync(ctx, kit, obs, sup.UserID, fx.SupplierTags[sup.UserID], testkit.AsyncConvergeBudget); err != nil {
 			t.Fatalf("供应商 %s 副本/标签同步: %v", sup.UserID, err)
 		}
 	}
-	// bone-china 单材质、质量 SGS(1) 订单。
+	// 双材质、质量 SGS(1) 订单：bone-china 与 porcelain 各一行。
 	pf := s.newProduct(t, "100.00", 1)
-	items := s.itemsFor(t, pf, cust.RegionID, 1, 1)
+	pfPorcelain, err := testkit.CreateProductFlow(ctx, kit, s.admin, s.f, testkit.ProductSpec{
+		Category: "porcelain", Pattern: "src-" + s.f.ClientMsgID(),
+		Skus: []testkit.SkuSpec{{ShapeCode: "cups-mugs", SizeLabel: "8oz", BasePrice: "60.00", Moq: 1}},
+	})
+	if err != nil {
+		t.Fatalf("创建 porcelain 产品: %v", err)
+	}
+	if err := testkit.SetProductStatus(ctx, kit, s.admin, pfPorcelain.ProductID, "on_sale"); err != nil {
+		t.Fatalf("上架 porcelain 产品: %v", err)
+	}
+	items := append(s.itemsFor(t, pf, cust.RegionID, 1, 1), s.itemsFor(t, pfPorcelain, cust.RegionID, 1, 1)...)
 	of, err := testkit.NewOrderFlow(ctx, kit, cust, items, nil, nil, "e2e delivery "+kit.RunID, s.f.IdempotencyKey())
 	if err != nil {
 		t.Fatalf("下单: %v", err)
@@ -62,8 +96,10 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	if sr.Status != "OPEN" {
 		t.Fatalf("寻源单应 OPEN, got %s", sr.Status)
 	}
-	// 材质覆盖 / 最低质量等级 / 明细快照。
-	if len(sr.Categories) != 1 || sr.Categories[0] != "bone-china" || sr.QualityStandard != 1 {
+	// 材质覆盖 / 最低质量等级 / 明细快照：材质集合 = 订单行材质去重（比较时不依赖顺序，纪律 3）。
+	gotCats := append([]string(nil), sr.Categories...)
+	slices.Sort(gotCats)
+	if !slices.Equal(gotCats, []string{"bone-china", "porcelain"}) || sr.QualityStandard != 1 {
 		t.Fatalf("寻源材质/质量不符: categories=%v quality=%d", sr.Categories, sr.QualityStandard)
 	}
 	orderItems, err := obs.OrderItemsByOrderID(ctx, of.OrderID)
@@ -96,7 +132,10 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 		}
 	}
 	if invitedSet[fx.SupplierE.UserID] {
-		t.Fatalf("供应商 E（quality0<SGS）不应受邀")
+		t.Fatalf("供应商 E（覆盖订单全部材质但 quality0<SGS，判据③）不应受邀")
+	}
+	if invitedSet[supG.UserID] {
+		t.Fatalf("供应商 G（质量达标但只覆盖订单两种材质之一，判据①）不应受邀：材质未全量覆盖不得降为单 category 匹配")
 	}
 
 	// 三供应商不同价格/交期报价（A/B/C），D 受邀不报价。

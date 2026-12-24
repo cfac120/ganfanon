@@ -321,30 +321,6 @@ func TestJourney_OrderStateMachine(t *testing.T) {
 		t.Fatalf("读 SOURCING 订单行: %v found=%v", oerrBefore, foundBefore)
 	}
 
-	// 非法迁移①：SOURCING 更新进度（需 IN_PRODUCTION）→ 409。
-	// （已签章订单再签章是 CR5 幂等重放返回 200，不作非法迁移例。）
-	progBody, _ := json.Marshal(map[string]any{"stage_name": "e2e", "percent": 10})
-	progResp, err := fx.Inspector.Do(ctx, testkit.RequestSpec{
-		Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/progress", Body: progBody,
-		Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: of.OrderID,
-	})
-	if err != nil {
-		t.Fatalf("非法进度: %v", err)
-	}
-	testkit.ExpectError(t, progResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
-	// 非法迁移②：SOURCING 开始生产（需 SUPPLIER_SELECTED）→ 409。
-	prodResp, err := fx.Inspector.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/production", BusinessID: of.OrderID})
-	if err != nil {
-		t.Fatalf("非法生产: %v", err)
-	}
-	testkit.ExpectError(t, prodResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
-	// 非法迁移③：SOURCING 验收（需 SHIPPED）→ 409。
-	accResp, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/acceptance", BusinessID: of.OrderID})
-	if err != nil {
-		t.Fatalf("非法验收: %v", err)
-	}
-	testkit.ExpectError(t, accResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
-
 	// 写端点变更后快照：assignment（SOURCING 在指派窗口内）→ 200 详情快照。
 	assignBody, _ := json.Marshal(map[string]string{"inspector_id": fx.Inspector.UserID})
 	assignResp, err := s.admin.Do(ctx, testkit.RequestSpec{
@@ -367,6 +343,41 @@ func TestJourney_OrderStateMachine(t *testing.T) {
 	}
 	if rowAfter.InspectorID == nil || *rowAfter.InspectorID != fx.Inspector.UserID {
 		t.Fatalf("指派后 inspector_id 应落库")
+	}
+
+	// 三类非法迁移 → 409。须在指派之后发起：StartProduction / AddProgress 先经 inspectorOrder
+	// （order-svc fulfillment/service.go：未指派 inspector 即 409，早于状态检查），指派前调用得到的 409
+	// 只能归因于「未指派」，证明不了状态机。指派后 inspector 身份校验通过，409 只能来自状态守卫。
+	// （已签章订单再签章是 CR5 幂等重放返回 200，不作非法迁移例。）
+	// ① SOURCING 追加进度（需 IN_PRODUCTION）→ 409。
+	progBody, _ := json.Marshal(map[string]any{"stage_name": "e2e", "percent": 10})
+	progResp, err := fx.Inspector.Do(ctx, testkit.RequestSpec{
+		Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/progress", Body: progBody,
+		Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: of.OrderID,
+	})
+	if err != nil {
+		t.Fatalf("非法进度: %v", err)
+	}
+	testkit.ExpectError(t, progResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+	// ② SOURCING 开始生产（需 SUPPLIER_SELECTED）→ 409。
+	prodResp, err := fx.Inspector.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/production", BusinessID: of.OrderID})
+	if err != nil {
+		t.Fatalf("非法生产: %v", err)
+	}
+	testkit.ExpectError(t, prodResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+	// ③ SOURCING 客户验收（需 SHIPPED）→ 409。
+	accResp, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/acceptance", BusinessID: of.OrderID})
+	if err != nil {
+		t.Fatalf("非法验收: %v", err)
+	}
+	testkit.ExpectError(t, accResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+	// 非法迁移无副作用：状态仍 SOURCING、version 与指派后相同（动作前后差值）。
+	rowRejected, foundRejected, oerrRejected := obs.OrderByID(ctx, of.OrderID)
+	if oerrRejected != nil || !foundRejected {
+		t.Fatalf("读非法迁移后订单行: %v found=%v", oerrRejected, foundRejected)
+	}
+	if rowRejected.Status != "SOURCING" || rowRejected.Version != rowAfter.Version {
+		t.Fatalf("非法迁移不得改变订单: status=%s version=%d, want SOURCING/%d", rowRejected.Status, rowRejected.Version, rowAfter.Version)
 	}
 
 	// 三 GET no-store：先断言 200，再验头——错误响应也可能带 no-store，只验头不能证明是目标端点的响应。

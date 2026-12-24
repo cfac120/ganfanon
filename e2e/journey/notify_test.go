@@ -376,6 +376,31 @@ func TestJourney_N42RebindConversation(t *testing.T) {
 	if testkit.FindConversation(convsA2, convID) != nil {
 		t.Fatalf("换绑后销售甲不应再可见会话")
 	}
+	// participant 更新的双侧外部可见面：N39 行字段 peer_user_id 取自 participants（notify-svc
+	// service/conversation.go peerOf），客户视角对方须已是销售乙、销售乙视角对方是客户。sales_id 列本身
+	// 不对外暴露（notify 为 Mongo，尚无只读观察账号），以 participant 的外部可见面为准。
+	custView, _, err := testkit.ListConversations(ctx, cust, "", 100)
+	if err != nil {
+		t.Fatalf("换绑后客户会话列表: %v", err)
+	}
+	if c := testkit.FindConversation(custView, convID); c == nil || c.PeerUserID != salesB.UserID || c.PeerRole != "sales" {
+		peer := "<会话不可见>"
+		if c != nil {
+			peer = fmt.Sprintf("peer_user_id=%q peer_role=%q", c.PeerUserID, c.PeerRole)
+		}
+		t.Fatalf("换绑后客户视角会话对方应为销售乙 %q（role=sales）: %s", salesB.UserID, peer)
+	}
+	salesBView, _, err := testkit.ListConversations(ctx, salesB, "", 100)
+	if err != nil {
+		t.Fatalf("换绑后销售乙会话列表: %v", err)
+	}
+	if c := testkit.FindConversation(salesBView, convID); c == nil || c.PeerUserID != cust.UserID || c.PeerRole != "customer" {
+		peer := "<会话不可见>"
+		if c != nil {
+			peer = fmt.Sprintf("peer_user_id=%q peer_role=%q", c.PeerUserID, c.PeerRole)
+		}
+		t.Fatalf("换绑后销售乙视角会话对方应为客户 %q（role=customer）: %s", cust.UserID, peer)
+	}
 	// 历史与 last_seq 保留（客户仍可读 2 条，seq 到 lastSeq）。
 	msgs, _, err := testkit.ConversationMessages(ctx, cust, convID, "", 100)
 	if err != nil {

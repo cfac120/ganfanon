@@ -50,6 +50,49 @@ func TestIsReadOnlyGrantForDB(t *testing.T) {
 	}
 }
 
+func TestClassifyTimeWriterGrant(t *testing.T) {
+	const db, table = "sourcing_db", "sourcing_requests"
+	tests := []struct {
+		grant string
+		want  TimeGrantKind
+	}{
+		{"GRANT USAGE ON *.* TO `e2e_time_sourcing`@`%`", TimeGrantUsage},
+		{"GRANT SELECT, UPDATE ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantTableWrite},
+		{"GRANT UPDATE, SELECT ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantTableWrite},
+		{"GRANT SELECT, UPDATE ON sourcing_db.sourcing_requests TO `e2e_time_sourcing`@`%`", TimeGrantTableWrite},
+		// 权限超出：旧实现只排除 INSERT/DELETE/ALL，ALTER/DROP 这类会漏过。
+		{"GRANT SELECT, UPDATE, DELETE ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, UPDATE, ALTER ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, UPDATE, DROP ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, INSERT, UPDATE ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, UPDATE ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%` WITH GRANT OPTION", TimeGrantOther},
+		// 范围超出：库级、全局、列级、其它库表。
+		{"GRANT SELECT, UPDATE ON `sourcing_db`.* TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, UPDATE ON *.* TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT (deadline), UPDATE (deadline) ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, UPDATE ON `order_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT, UPDATE ON `sourcing_db`.`quotes` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT SELECT ON `sourcing_db`.`sourcing_requests` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		// 其它形态：角色、动态权限、PROXY、USAGE 带 GRANT OPTION。
+		{"GRANT `e2e_writer_role`@`%` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT BACKUP_ADMIN ON *.* TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT PROXY ON `app`@`%` TO `e2e_time_sourcing`@`%`", TimeGrantOther},
+		{"GRANT USAGE ON *.* TO `e2e_time_sourcing`@`%` WITH GRANT OPTION", TimeGrantOther},
+		{"", TimeGrantOther},
+	}
+	for _, tt := range tests {
+		name := tt.grant
+		if name == "" {
+			name = "空串"
+		}
+		t.Run(name, func(t *testing.T) {
+			if got := ClassifyTimeWriterGrant(tt.grant, db, table); got != tt.want {
+				t.Errorf("ClassifyTimeWriterGrant(%q) = %v, want %v", tt.grant, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestTagSetEqual(t *testing.T) {
 	tests := []struct {
 		name string

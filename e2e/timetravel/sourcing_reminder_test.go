@@ -16,10 +16,17 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 )
 
+// openDeadlineTimeWriter 打开时间 fixture 写连接并执行启动保护（总述 §5.4：不满足即失败，不 Skip）：
+// E2E_ALLOW_TIME_FIXTURES 显式打开、数据环境显式确认可丢弃、写 DSN 指向 loopback 的 sourcing_db、
+// 账号为 e2e_time_ 前缀，且 SHOW GRANTS 恰为两条白名单授权（*.* USAGE 与 sourcing_requests 的
+// SELECT、UPDATE）。
 func openDeadlineTimeWriter(t *testing.T) *sql.DB {
 	t.Helper()
 	if os.Getenv("E2E_ALLOW_TIME_FIXTURES") != "true" {
 		t.Fatalf("时间回拨需要 E2E_ALLOW_TIME_FIXTURES=true（不 Skip）")
+	}
+	if os.Getenv("E2E_ENV_DISPOSABLE") != "true" {
+		t.Fatalf("时间回拨直接改本轮行时间戳，只允许在可丢弃环境运行：须显式 E2E_ENV_DISPOSABLE=true（不 Skip）")
 	}
 	dsn := os.Getenv("E2E_TIME_DSN_SOURCING")
 	if dsn == "" {
@@ -40,6 +47,9 @@ func openDeadlineTimeWriter(t *testing.T) *sql.DB {
 	if !strings.HasPrefix(cfg.User, "e2e_time_") {
 		t.Fatalf("时间写账号必须以 e2e_time_ 为前缀")
 	}
+	if cfg.DBName != "sourcing_db" {
+		t.Fatalf("时间写 DSN 的默认库须为 sourcing_db（回拨语句使用不带库名的 sourcing_requests）")
+	}
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		t.Fatalf("打开时间写连接失败: %v", err)
@@ -57,30 +67,35 @@ func openDeadlineTimeWriter(t *testing.T) *sql.DB {
 		t.Fatalf("SHOW GRANTS 失败")
 	}
 	defer func() { _ = rows.Close() }()
-	grants := 0
+	var grants []string
 	for rows.Next() {
 		var g string
 		if err := rows.Scan(&g); err != nil {
 			_ = db.Close()
 			t.Fatalf("读取授权失败")
 		}
-		grants++
-		u := strings.ToUpper(g)
-		if strings.Contains(u, "WITH GRANT OPTION") {
-			_ = db.Close()
-			t.Fatalf("时间写账号不得含 GRANT OPTION")
-		}
-		if strings.HasPrefix(u, "GRANT USAGE ON *.*") {
-			continue
-		}
-		if strings.Contains(u, "INSERT") || strings.Contains(u, "DELETE") || strings.Contains(u, "ALL PRIVILEGES") || !strings.Contains(u, "SELECT") || !strings.Contains(u, "UPDATE") || !strings.Contains(u, "SOURCING_REQUESTS") {
-			_ = db.Close()
-			t.Fatalf("时间写账号权限超出 sourcing_requests 的 SELECT+UPDATE")
-		}
+		grants = append(grants, g)
 	}
-	if err := rows.Err(); err != nil || grants == 0 {
+	if err := rows.Err(); err != nil || len(grants) == 0 {
 		_ = db.Close()
 		t.Fatalf("SHOW GRANTS 为空或读取失败")
+	}
+	usage, table := 0, 0
+	for i, g := range grants {
+		switch testkit.ClassifyTimeWriterGrant(g, "sourcing_db", "sourcing_requests") {
+		case testkit.TimeGrantUsage:
+			usage++
+		case testkit.TimeGrantTableWrite:
+			table++
+		default:
+			_ = db.Close()
+			// 不回显授权原文；白名单外的任何授权（含 GRANT OPTION、角色、库级/列级/其它表）一律拒绝。
+			t.Fatalf("时间写账号第 %d/%d 条授权在白名单外：仅允许 *.* USAGE 与 sourcing_db.sourcing_requests 的 SELECT、UPDATE", i+1, len(grants))
+		}
+	}
+	if usage != 1 || table != 1 {
+		_ = db.Close()
+		t.Fatalf("时间写账号授权条数 = %d, want 2（USAGE + sourcing_requests 的 SELECT、UPDATE）", len(grants))
 	}
 	return db
 }
@@ -96,8 +111,36 @@ func nullableTimeLiteral(t *time.Time) string {
 	return formatSQLTime(*t)
 }
 
+// utcTimePtr 把可空时间归一到 UTC（纪律 4：证据里的时间一律 UTC）。
+func utcTimePtr(ts *time.Time) *time.Time {
+	if ts == nil {
+		return nil
+	}
+	u := ts.UTC()
+	return &u
+}
+
+// readDeadline 经时间写连接读回寻源行 deadline / quote_deadline_notified_at 的当前值。
+func readDeadline(t *testing.T, db *sql.DB, sourcingID, orderID string) (time.Time, *time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var deadline time.Time
+	var notifiedAt *time.Time
+	err := db.QueryRowContext(ctx,
+		`SELECT deadline, quote_deadline_notified_at FROM sourcing_requests WHERE id = ? AND order_id = ?`,
+		sourcingID, orderID).Scan(&deadline, &notifiedAt)
+	if err != nil {
+		t.Fatalf("读取回拨前原值失败: %v", err)
+	}
+	return deadline.UTC(), utcTimePtr(notifiedAt)
+}
+
+// writeDeadline 回拨寻源行的截止与已提醒标记。纪律 1：UPDATE 前先读当前值，证据同时落
+// 表名·主键·原值·新值·SQL·RunID·执行时间；恢复同样经本函数，两次变更各留一条证据。
 func writeDeadline(t *testing.T, kit *testkit.Kit, db *sql.DB, sourcingID, orderID string, deadline time.Time, notifiedAt *time.Time) {
 	t.Helper()
+	oldDeadline, oldNotifiedAt := readDeadline(t, db, sourcingID, orderID)
 	sqlText := fmt.Sprintf("UPDATE sourcing_requests SET deadline=%s, quote_deadline_notified_at=%s WHERE id='%s' AND order_id='%s'",
 		formatSQLTime(deadline), nullableTimeLiteral(notifiedAt), sourcingID, orderID)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -113,6 +156,8 @@ func writeDeadline(t *testing.T, kit *testkit.Kit, db *sql.DB, sourcingID, order
 	}
 	if err := kit.SaveState(testkit.StateCurrent, "time_fixture_rollback", sourcingID, map[string]any{
 		"table": "sourcing_requests", "primary_key": sourcingID, "order_id": orderID,
+		"old_deadline": oldDeadline, "old_quote_deadline_notified_at": oldNotifiedAt,
+		"new_deadline": deadline.UTC(), "new_quote_deadline_notified_at": utcTimePtr(notifiedAt),
 		"run_id": kit.RunID, "sql": sqlText, "executed_at": time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("写时间回拨证据失败: %v", err)
@@ -207,11 +252,8 @@ func TestTimetravel_SourcingReminder8(t *testing.T) {
 		t.Fatalf("供应商 D WS: %v", err)
 	}
 
-	origDeadline := sr.Deadline
-	var origNotifiedAt *time.Time
-	if err := writer.QueryRowContext(ctx, `SELECT quote_deadline_notified_at FROM sourcing_requests WHERE id = ? AND order_id = ?`, sr.ID, of.OrderID).Scan(&origNotifiedAt); err != nil {
-		t.Fatalf("读取原提醒标记失败: %v", err)
-	}
+	// 回拨前经时间写连接读回原值供恢复；writeDeadline 每次都会在 UPDATE 前再读一次并落原值/新值证据。
+	origDeadline, origNotifiedAt := readDeadline(t, writer, sr.ID, of.OrderID)
 	reminderDeadline := time.Now().UTC().Add(time.Hour).Truncate(time.Millisecond)
 	writeDeadline(t, kit, writer, sr.ID, of.OrderID, reminderDeadline, origNotifiedAt)
 	defer func() {
