@@ -780,9 +780,22 @@ func TestJourney_IDN006(t *testing.T) {
 		t.Fatalf("吊销后再调 r1: %v", err)
 	}
 	testkit.ExpectError(t, respR1Again, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
-	time.Sleep(20 * time.Second) // 覆盖一个采集周期，确认指标不再增
-	stable, err := kit.PromCounterValue(ctx, "refresh_token_reuse_total")
-	if err != nil {
+	// 覆盖一个采集周期（15s）确认指标不再增：以有界轮询在 20s 稳定窗口内持续核对，
+	// 一旦观测到增长立即结束等待，由下面的不等值断言失败（不用固定 sleep）。
+	stableStart := time.Now()
+	var stable float64
+	if err := kit.Eventually(ctx, "已吊销 token 再调不重复计数", cust.UserID, 25*time.Second, func() (bool, string, error) {
+		v, err := kit.PromCounterValue(ctx, "refresh_token_reuse_total")
+		if err != nil {
+			return false, "", err
+		}
+		stable = v
+		snap := fmt.Sprintf("after=%v now=%v", after, v)
+		if v != after {
+			return true, snap, nil // 已增长：立即结束等待，交给下面的断言失败
+		}
+		return time.Since(stableStart) >= 20*time.Second, snap, nil
+	}); err != nil {
 		t.Fatalf("读复用指标稳定值: %v", err)
 	}
 	if stable != after {

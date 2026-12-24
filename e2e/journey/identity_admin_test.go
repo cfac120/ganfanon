@@ -210,7 +210,12 @@ func TestJourney_IDN007(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, roleResp, http.StatusOK)
 		if roleEmp, err := testkit.GetEmployee(ctx, sa, emp.UserID); err != nil || roleEmp.Role != "inspector" {
-			t.Fatalf("改角色后员工 role 未生效: role=%v err=%v", roleEmp, err)
+			// 只打印被断言的字段：EmployeeView 含原始邮箱，失败输出不得带出（总述 §7 脱敏负向）。
+			gotRole := ""
+			if roleEmp != nil {
+				gotRole = roleEmp.Role
+			}
+			t.Fatalf("改角色后员工 role 未生效: role=%q err=%v", gotRole, err)
 		}
 		meResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodGet, Path: "/api/v1/users/me",
@@ -251,7 +256,12 @@ func TestJourney_IDN007(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, regionResp, http.StatusOK)
 		if regionEmp, err := testkit.GetEmployee(ctx, sa, emp.UserID); err != nil || regionEmp.RegionID != newRegion {
-			t.Fatalf("改 region 后员工 region_id 未生效: %v err=%v", regionEmp, err)
+			// 同上：只打印 region_id，不整结构体输出（含原始邮箱）。
+			gotRegion := 0
+			if regionEmp != nil {
+				gotRegion = regionEmp.RegionID
+			}
+			t.Fatalf("改 region 后员工 region_id 未生效: region_id=%d want=%d err=%v", gotRegion, newRegion, err)
 		}
 		meRegResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodGet, Path: "/api/v1/users/me",
@@ -577,12 +587,14 @@ func TestJourney_IDN007(t *testing.T) {
 			t.Fatalf("创建待禁用销售: %v", err)
 		}
 		disBody, _ := json.Marshal(map[string]string{"status": "disabled"})
-		if _, err := sa.Do(ctx, testkit.RequestSpec{
+		disResp, err := sa.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodPost, Path: "/api/v1/admin/employees/" + disSales.UserID + "/status", Body: disBody,
 			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: disSales.UserID,
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatalf("禁用销售: %v", err)
 		}
+		testkit.ExpectStatus(t, disResp, http.StatusOK)
 		resp, err = admin.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodPut, Path: "/api/v1/admin/customers/" + cust.UserID + "/sales",
 			Body:   []byte(`{"sales_id":"` + disSales.UserID + `"}`),
@@ -671,7 +683,12 @@ func TestJourney_IDN007(t *testing.T) {
 		}
 		assignedSales, err := testkit.GetEmployee(ctx, sa, *exactSales.SalesID)
 		if err != nil || assignedSales.Language != "zh" {
-			t.Fatalf("精确匹配应分配给 zh 销售: %+v err=%v", assignedSales, err)
+			// 同上：只打印 language，不整结构体输出（含原始邮箱）。
+			gotLang := ""
+			if assignedSales != nil {
+				gotLang = assignedSales.Language
+			}
+			t.Fatalf("精确匹配应分配给 zh 销售: language=%q err=%v", gotLang, err)
 		}
 		// 英语回退：建 en 销售，注册一个无 active 销售语言匹配的客户 → 回退 en 销售。
 		enSales, err := testkit.CreateEmployee(ctx, kit, sa, f, "sales", "idn7ensales", testkit.IdentitySpec{Language: "en"})
@@ -720,12 +737,14 @@ func TestJourney_IDN007(t *testing.T) {
 		}
 		// 用例结束禁用 en 销售（避免影响后续自动分配）。
 		disBody, _ := json.Marshal(map[string]string{"status": "disabled"})
-		if _, err := sa.Do(ctx, testkit.RequestSpec{
+		disResp, err := sa.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodPost, Path: "/api/v1/admin/employees/" + enSales.UserID + "/status", Body: disBody,
 			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: enSales.UserID,
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatalf("禁用 en 销售: %v", err)
 		}
+		testkit.ExpectStatus(t, disResp, http.StatusOK)
 		// 未分配：客户 D（fixture 已构造无绑定）。
 		meD, err := fx.CustomerD.Me(ctx)
 		if err != nil {
