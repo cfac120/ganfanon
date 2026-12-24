@@ -127,12 +127,14 @@ e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只�
 e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
-# 普通完整套件（总述 §5.2）：显式列包（不用 ./...）、-p=1 串行、-timeout=30m；
+# 普通完整套件（总述 §5.2）：显式列包（不用 ./...）、-p=1 串行、-timeout=40m；
 # 不含 ./timetravel、./disruptive、./longrun（它们在能力开关关闭时按设计失败、不 Skip）。
+# -timeout 按包计（2026-12-24 由 30m 上调）：journey 包 make e2e 实测 1521.5–1711.1s，30m 下余量最紧仅 89s；
+# 其中固定等待下界 >510s（长等待批 360s、IDN-006 >60s、WS 时钟 90s），其余为 fixture 与业务流。
 # 依赖 e2e-verify-assets（§5.2「make e2e 依赖它」）。
 # 当前已建成的包为 internal / smoke / journey；contract / resilience / observability 由各自阶段建成后追加。
 e2e: e2e-verify-assets ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
-	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=30m ./internal/... ./smoke ./journey
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=40m ./internal/... ./smoke ./journey
 
 # 时间推进 profile（总述 §5.2）：仅数据回拨并等真实 leader/cron，须 E2E_ALLOW_TIME_FIXTURES=true、
 # E2E_TIME_DSN_SOURCING（仅 sourcing_requests SELECT+UPDATE 的时间账号）与可丢弃环境。
