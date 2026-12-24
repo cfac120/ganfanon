@@ -1,7 +1,7 @@
 # Makefile — 本地开发工作流入口：proto 生成、lint、测试、基础设施启停、数据库迁移、镜像构建
 # 核心目标：proto / swag / lint / test / build / dev-up / dev-down / migrate-up / docker-build / docker-push
 
-.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait e2e-verify-assets e2e-smoke e2e
+.PHONY: help proto proto-breaking proto-docs swag lint test build clean setup dev-up dev-down migrate-up migrate-down mongo-init docker-build docker-push helm-sync-migrations ensure-golangci-lint ensure-swag compose-up-wait e2e-verify-assets e2e-smoke e2e e2e-timetravel
 
 # 镜像 tag（R520-2 / CI4）：CI 产出 `:<sha>` + `:latest`；staging/prod 的 `:staging` / `:stable` 为
 # 手动 promotion：`make docker-build TAG=stable && make docker-push TAG=stable`（缺省 latest = dev）
@@ -133,6 +133,11 @@ e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 # 当前已建成的包为 internal / smoke / journey；contract / resilience / observability 由各自阶段建成后追加。
 e2e: e2e-verify-assets ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
 	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=30m ./internal/... ./smoke ./journey
+
+# 时间推进 profile（总述 §5.2）：仅数据回拨并等真实 leader/cron，须 E2E_ALLOW_TIME_FIXTURES=true、
+# E2E_TIME_DSN_SOURCING（仅 sourcing_requests SELECT+UPDATE 的时间账号）与可丢弃环境。
+e2e-timetravel:
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=60m ./timetravel
 
 setup: ## 初始化本地开发环境（cp .env.example → .env，不覆盖已有文件）
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env"; else echo ".env already exists, skipping"; fi

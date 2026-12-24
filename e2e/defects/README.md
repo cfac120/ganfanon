@@ -18,6 +18,7 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 | E2E-DEF-001 | OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败 | S2（待需求负责人确认） | 已回归 | 7、9、10、12 |
 | E2E-DEF-002 | must_change_password 强制改密拦截仅 user-svc 生效，跨服务口径差（[详情](E2E-DEF-002-must-change-password-guard-scope-s7-20261221.md)，批次 s7／2026-12-21） | S3（已裁决例外） | 已裁决 | 7 |
 | E2E-DEF-003 | 支付同单重试连续两次失败时误返 409（FAILED→FAILED 的 affected rows 语义，[详情](E2E-DEF-003-payment-retry-failed-cas-409-s7-20261222.md)，批次 s7／2026-12-22） | S3 候选（待需求负责人确认） | 已回归 | 7 |
+| E2E-DEF-004 | 供应商审核事务与 Outbox 写入出现 1213 死锁并返回 503（[详情](E2E-DEF-004-supplier-review-outbox-deadlock-s7-20261223.md)，批次 s7／2026-12-23） | S3 候选（待需求负责人确认） | 已回归 | 7 |
 
 ## E2E-DEF-001　OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败
 
@@ -72,4 +73,6 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 |---|---|---|---|
 | E2E-DEF-001 | 核查修复现状（无需再改） | 8 处 compose 端点均带 `http://`；helm `values.yaml:116` 已带 scheme；8 个业务容器导出错误 `no Host in request URL` 计数 **全 0**；`TestJourney_JaegerCoverage` PASS（27.0s）；Jaeger `/api/services` 返回全部 8 个业务服务（`ca-svc` / `gateway` / `notify-svc` / `order-svc` / `payment-svc` / `product-svc` / `sourcing-svc` / `user-svc`） | `已回归` |
 | E2E-DEF-002 | 按**方案 C** 改 U6 措辞（`requirements/4.1-user-svc.md`：强制范围澄清为 user-svc 域内 + 风险接受段，登记为已知残留风险、后期迭代再改进）；本条改判 **S3 已裁决例外** | `doclint` exit 0；`TestJourney_IDN003` PASS（0.5s，维持 user-svc 端点断言，不改产品代码） | `已裁决` |
-| E2E-DEF-003 | 需求侧核实（`requirements.md:1081` 明确 200 + `{payment_no, status: FAILED}` 且 FAILED 可同单重试 → **确认为产品缺陷**，原「若需求确为 409 则改判文档澄清」分支不成立）；`payment-svc` 全仓 4 条 `UPDATE` 逐条核查，**无其他「列值未变化」风险**；分级保持 **S3** 不动 | `cd services/payment-svc && GOFLAGS=-mod=readonly go build ./... && go test -race -count=1 ./...` 全绿；`TestJourney_NotifyInboxOnlyNoFrame` 三轮均 PASS（43.6s / 48.4s / 49.5s）；**连续 3 轮整轮全绿**（`s7fc1fe74`、`s7f8170d4`、`s7f6ff795`），已达回归口径 | `已回归` |
+| E2E-DEF-003 | 需求侧核实（`requirements.md:1081` 明确 200 + `{payment_no, status: FAILED}` 且 FAILED 可同单重试 → **确认为产品缺陷**，原「若需求确为 409 则改判文档澄清」分支不成立）；`payment-svc` 全仓 4 条 `UPDATE` 逐条核查，**无其他「列值未变化」风险**；分级保持 **S3** 不动 | 三轮 E2E 未覆盖原分支的复审发现后，已用真实 MySQL 隔离库完成 `TestIntegration_ConfirmFailedRetryIsIdempotent`（决策序列 FAILED→FAILED→SUCCESS、两次 `result=failed` 审计、无 `rejected`、第三次 SUCCESS 且一次成功事件），退出码 0 | `已回归` |
+
+> **2026-12-23 复审与回归记录**：三轮 E2E 的 `pay_deposit_attempts` 均无 `attempts≥3`，不能证明覆盖原分支，故当时曾回退为待回归；随后新增真实 DB 用例 `services/payment-svc/internal/integration/confirm_retry_integration_test.go` 并执行通过。回执：`tmp/e2e/payment-retry-integration.log`，RunID `payment-retry-20261223T090428Z`，commit `11c2c59cde5ec3dc5809e2cb42a3b47c4cff760e`（工作区 dirty，证据头部已记录），`pipeline_exit=0`。

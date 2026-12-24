@@ -247,27 +247,27 @@ func (o *Observers) ProductCoefficients(ctx context.Context) (region map[int]str
 // OrderRow 只读读取本轮订单一行的状态/版本/时间戳/金额（状态机与横向断言用，O1/OR11）。
 // 行不存在返回 found=false。仅 SELECT，不推进状态。
 type OrderRow struct {
-	Status         string
-	Version        int
-	QualityStandard int
-	TotalAmount    string
-	CouponAmount   string
-	CouponID       *string
-	SalesID        *string
-	SupplierID     *string
-	InspectorID    *string
-	CreatedAt      time.Time
-	ConfirmedAt    *time.Time
-	SourcingAt     *time.Time
-	SourcingReviewAt *time.Time
+	Status             string
+	Version            int
+	QualityStandard    int
+	TotalAmount        string
+	CouponAmount       string
+	CouponID           *string
+	SalesID            *string
+	SupplierID         *string
+	InspectorID        *string
+	CreatedAt          time.Time
+	ConfirmedAt        *time.Time
+	SourcingAt         *time.Time
+	SourcingReviewAt   *time.Time
 	SupplierSelectedAt *time.Time
-	ProductionAt   *time.Time
-	QcPassedAt     *time.Time
-	ShippedAt      *time.Time
-	CompletedAt    *time.Time
-	CancelledAt    *time.Time
-	ContractSignedAt *time.Time
-	PreparedAt     *time.Time
+	ProductionAt       *time.Time
+	QcPassedAt         *time.Time
+	ShippedAt          *time.Time
+	CompletedAt        *time.Time
+	CancelledAt        *time.Time
+	ContractSignedAt   *time.Time
+	PreparedAt         *time.Time
 }
 
 // OrderByID 按 order_id 只读查订单行（journey 状态机断言的权威落库值）。
@@ -293,11 +293,11 @@ func (o *Observers) OrderByID(ctx context.Context, orderID string) (*OrderRow, b
 
 // CouponInstanceRow 只读读取券实例状态/有效期快照（PR16/PR19 断言用）。
 type CouponInstanceRow struct {
-	Status      string
+	Status       string
 	DiscountRate string
-	ValidFrom   time.Time
-	ExpiresAt   time.Time
-	UsedAt      *time.Time
+	ValidFrom    time.Time
+	ExpiresAt    time.Time
+	UsedAt       *time.Time
 }
 
 // CouponInstanceByID 按实例 ID 只读查券行（product_db）。
@@ -317,6 +317,12 @@ func (o *Observers) CouponInstanceByID(ctx context.Context, couponID string) (*C
 }
 
 // SourcingRequestRow 只读读取寻源单状态/截止/受邀集合（S1/S2/S4 断言用）。
+type SourcingItem struct {
+	ProductName string `json:"product_name"`
+	Spec        string `json:"spec"`
+	Qty         int    `json:"qty"`
+}
+
 type SourcingRequestRow struct {
 	ID              string
 	Status          string
@@ -324,6 +330,7 @@ type SourcingRequestRow struct {
 	Deadline        time.Time
 	QualityStandard int
 	Categories      []string
+	Items           []SourcingItem
 	SupplierID      *string
 	QuoteCount      int
 }
@@ -331,11 +338,11 @@ type SourcingRequestRow struct {
 // SourcingByOrderID 按 order_id 只读查寻源单（订单与寻源 1:1，S2）。行不存在返回 found=false。
 func (o *Observers) SourcingByOrderID(ctx context.Context, orderID string) (*SourcingRequestRow, bool, error) {
 	db := o.dbs["sourcing"]
-	row := db.QueryRowContext(ctx, `SELECT id, status, order_id, deadline, quality_standard, categories,
+	row := db.QueryRowContext(ctx, `SELECT id, status, order_id, deadline, quality_standard, categories, items,
 		supplier_id, quote_count FROM sourcing_requests WHERE order_id = ?`, orderID)
 	var r SourcingRequestRow
-	var catsJSON string
-	err := row.Scan(&r.ID, &r.Status, &r.OrderID, &r.Deadline, &r.QualityStandard, &catsJSON, &r.SupplierID, &r.QuoteCount)
+	var catsJSON, itemsJSON string
+	err := row.Scan(&r.ID, &r.Status, &r.OrderID, &r.Deadline, &r.QualityStandard, &catsJSON, &itemsJSON, &r.SupplierID, &r.QuoteCount)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -344,6 +351,9 @@ func (o *Observers) SourcingByOrderID(ctx context.Context, orderID string) (*Sou
 	}
 	if err := json.Unmarshal([]byte(catsJSON), &r.Categories); err != nil {
 		return nil, false, fmt.Errorf("解码寻源 categories: %w", err)
+	}
+	if err := json.Unmarshal([]byte(itemsJSON), &r.Items); err != nil {
+		return nil, false, fmt.Errorf("解码寻源 items: %w", err)
 	}
 	return &r, true, nil
 }
@@ -399,6 +409,192 @@ func (o *Observers) SourcingInvitedSuppliers(ctx context.Context, sourcingID str
 			return nil, err
 		}
 		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (o *Observers) CertExistsByEmail(ctx context.Context, email string) (bool, error) {
+	var n int
+	err := o.dbs["ca"].QueryRowContext(ctx, "SELECT COUNT(*) FROM certificates WHERE email = ?", email).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("查证书副作用: %w", err)
+	}
+	return n > 0, nil
+}
+
+func (o *Observers) UserEmailByID(ctx context.Context, userID string) (string, error) {
+	var email string
+	err := o.dbs["user"].QueryRowContext(ctx, "SELECT email FROM users WHERE id = ?", userID).Scan(&email)
+	if err != nil {
+		return "", fmt.Errorf("查用户邮箱: %w", err)
+	}
+	return email, nil
+}
+
+type OrderSideEffects struct {
+	Orders              int
+	PaymentLedgers      int
+	PaymentTransactions int
+}
+
+func (o *Observers) PaymentStatusesByNo(ctx context.Context, orderID, paymentNo string) (string, string, error) {
+	var upstream, ledger string
+	if err := o.dbs["payment"].QueryRowContext(ctx, "SELECT status FROM transactions WHERE payment_no = ?", paymentNo).Scan(&upstream); err != nil {
+		return "", "", fmt.Errorf("查上游支付状态: %w", err)
+	}
+	if err := o.dbs["order"].QueryRowContext(ctx, "SELECT status FROM order_payments WHERE order_id = ? AND payment_no = ?", orderID, paymentNo).Scan(&ledger); err != nil {
+		return "", "", fmt.Errorf("查订单支付台账状态: %w", err)
+	}
+	return upstream, ledger, nil
+}
+
+func (o *Observers) OrderSideEffectsByIdempotencyKey(ctx context.Context, key string) (OrderSideEffects, error) {
+	var out OrderSideEffects
+	if err := o.dbs["order"].QueryRowContext(ctx, "SELECT COUNT(*) FROM orders WHERE idempotency_key = ?", key).Scan(&out.Orders); err != nil {
+		return out, fmt.Errorf("查订单副作用: %w", err)
+	}
+	if err := o.dbs["order"].QueryRowContext(ctx, `SELECT COUNT(*) FROM order_payments op
+		JOIN orders o ON o.id = op.order_id WHERE o.idempotency_key = ?`, key).Scan(&out.PaymentLedgers); err != nil {
+		return out, fmt.Errorf("查支付台账副作用: %w", err)
+	}
+	rows, err := o.dbs["order"].QueryContext(ctx, "SELECT id FROM orders WHERE idempotency_key = ?", key)
+	if err != nil {
+		return out, fmt.Errorf("查副作用订单 ID: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return out, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	for _, id := range ids {
+		var n int
+		if err := o.dbs["payment"].QueryRowContext(ctx, "SELECT COUNT(*) FROM transactions WHERE order_id = ?", id).Scan(&n); err != nil {
+			return out, fmt.Errorf("查上游支付副作用: %w", err)
+		}
+		out.PaymentTransactions += n
+	}
+	return out, nil
+}
+
+type OrderItemSnapshot struct {
+	ProductName string
+	Spec        string
+	Qty         int
+}
+
+func (o *Observers) OrderItemsByOrderID(ctx context.Context, orderID string) ([]OrderItemSnapshot, error) {
+	rows, err := o.dbs["order"].QueryContext(ctx, "SELECT product_name, spec, qty FROM order_items WHERE order_id = ? ORDER BY sku_id", orderID)
+	if err != nil {
+		return nil, fmt.Errorf("查订单明细快照: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OrderItemSnapshot
+	for rows.Next() {
+		var it OrderItemSnapshot
+		if err := rows.Scan(&it.ProductName, &it.Spec, &it.Qty); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+type OutboxEvent struct {
+	ID          string
+	EventType   string
+	Payload     map[string]any
+	PublishedAt *time.Time
+}
+
+func (o *Observers) OutboxEventsByType(ctx context.Context, aggregateID, eventType string) ([]OutboxEvent, error) {
+	rows, err := o.dbs["order"].QueryContext(ctx, `SELECT id, event_type, payload, published_at FROM outbox
+		WHERE aggregate_id = ? AND event_type = ? ORDER BY created_at, id`, aggregateID, eventType)
+	if err != nil {
+		return nil, fmt.Errorf("查 Outbox 事件: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OutboxEvent
+	for rows.Next() {
+		var ev OutboxEvent
+		var raw []byte
+		if err := rows.Scan(&ev.ID, &ev.EventType, &raw, &ev.PublishedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &ev.Payload); err != nil {
+			return nil, fmt.Errorf("解码 Outbox payload: %w", err)
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+type MediaRow struct {
+	ObjectKey          string
+	Bucket             string
+	Kind               string
+	Usable             bool
+	JudgedAt           *time.Time
+	ThumbnailObjectKey *string
+	DetailObjectKey    *string
+}
+
+func (o *Observers) ProductCreatedAt(ctx context.Context, productID string) (time.Time, error) {
+	var ts time.Time
+	err := o.dbs["product"].QueryRowContext(ctx, "SELECT created_at FROM products WHERE id = ?", productID).Scan(&ts)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("查产品创建时刻: %w", err)
+	}
+	return ts, nil
+}
+
+func (o *Observers) MediaByObjectKey(ctx context.Context, objectKey string) (MediaRow, bool, error) {
+	rows, err := o.dbs["product"].QueryContext(ctx, `SELECT object_key, bucket, kind, usable, judged_at,
+		thumbnail_object_key, detail_object_key FROM media WHERE object_key = ?`, objectKey)
+	if err != nil {
+		return MediaRow{}, false, fmt.Errorf("查媒体登记行: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		var r MediaRow
+		if err := rows.Scan(&r.ObjectKey, &r.Bucket, &r.Kind, &r.Usable, &r.JudgedAt, &r.ThumbnailObjectKey, &r.DetailObjectKey); err != nil {
+			return MediaRow{}, false, err
+		}
+		return r, true, rows.Err()
+	}
+	return MediaRow{}, false, rows.Err()
+}
+
+func (o *Observers) MediaByObjectKeys(ctx context.Context, objectKeys []string) (map[string]MediaRow, error) {
+	out := map[string]MediaRow{}
+	if len(objectKeys) == 0 {
+		return out, nil
+	}
+	marks := make([]string, len(objectKeys))
+	args := make([]any, len(objectKeys))
+	for i, k := range objectKeys {
+		marks[i] = "?"
+		args[i] = k
+	}
+	query := `SELECT object_key, bucket, kind, usable, judged_at, thumbnail_object_key, detail_object_key FROM media
+		WHERE object_key IN (` + strings.Join(marks, ",") + `)`
+	rows, err := o.dbs["product"].QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("批量查媒体判定行: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var r MediaRow
+		if err := rows.Scan(&r.ObjectKey, &r.Bucket, &r.Kind, &r.Usable, &r.JudgedAt, &r.ThumbnailObjectKey, &r.DetailObjectKey); err != nil {
+			return nil, err
+		}
+		out[r.ObjectKey] = r
 	}
 	return out, rows.Err()
 }

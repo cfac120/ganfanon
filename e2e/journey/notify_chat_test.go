@@ -116,8 +116,9 @@ func TestJourney_NotifyChatFrames(t *testing.T) {
 	if err := custWS.ReadType(ctx, testkit.FrameError, &errFrame); err != nil {
 		t.Fatalf("超限文本应回 error 帧: %v", err)
 	}
-	if errFrame.Code == 0 {
-		t.Fatalf("error 帧缺 code")
+	expectWSCode(t, errFrame.Code, 40001)
+	if errFrame.Message == "" || errFrame.TraceID == "" {
+		t.Fatalf("超限文本 error 帧缺 message/trace_id")
 	}
 	// #1 不进 inbox（负向）：用**不过滤类型**的 inbox 列表核对。原写法带 type=#1 过滤——过滤条件本身
 	// 失效（或 type 取值口径不同）时同样得到空列表，负向恒真。正向标记：先发一张券（#26 进 inbox），

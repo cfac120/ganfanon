@@ -235,9 +235,11 @@ func TestWorker_ProcessBatch_ExhaustedRetriesDLQOnly(t *testing.T) {
 	sqlDB, mock := newMockDB(t)
 	w := newTestWorker(t, sqlDB)
 
-	mock.ExpectExec(`(?s)UPDATE outbox AS target LEFT JOIN outbox AS predecessor .*`).
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target LEFT JOIN outbox AS predecessor FORCE INDEX \(idx_aggregate_pending\).*`).
 		WithArgs(sqlmock.AnyArg(), "evt-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO outbox_dead_letter").
 		WithArgs(

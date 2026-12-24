@@ -88,14 +88,16 @@ func InitMySQL(t *testing.T) {
 	require.NoError(t, mysqlErr, "start MySQL container")
 }
 
-// migrationFiles 三对迁移文件（组件①固定三对；与 production DDL 严格一致，D14）。
+// migrationFiles 四对迁移文件（组件①固定四对；与 production DDL 严格一致，D14）。
 var migrationFiles = []string{
 	"../../migrations/000001_create_sourcing_tables.up.sql",
 	"../../migrations/000002_create_outbox.up.sql",
 	"../../migrations/000003_create_consumer_tables.up.sql",
+	"../../migrations/000004_add_outbox_aggregate_pending_index.up.sql",
 }
 
 var downFiles = []string{
+	"../../migrations/000004_add_outbox_aggregate_pending_index.down.sql",
 	"../../migrations/000003_create_consumer_tables.down.sql",
 	"../../migrations/000002_create_outbox.down.sql",
 	"../../migrations/000001_create_sourcing_tables.down.sql",

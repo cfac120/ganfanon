@@ -27,13 +27,17 @@ func TestWorker_Claim_MultiInstanceSingleWinner(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	mock.MatchExpectationsInOrder(false)
 
-	// 无序匹配：并发下两条 UPDATE 的到达顺序不影响断言
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	// 无序匹配：并发下两条认领事务的到达顺序不影响断言
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(sqlmock.AnyArg(), "evt-1").
 		WillReturnResult(sqlmock.NewResult(0, 1)) // 副本 A 认领成功
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(sqlmock.AnyArg(), "evt-1").
 		WillReturnResult(sqlmock.NewResult(0, 0)) // 副本 B 未命中
+	mock.ExpectCommit()
 
 	// 两个 Worker 共享同一 DB，模拟多副本（user-svc helm replicaCount: 2）
 	workers := []*Worker{newTestWorker(t, sqlDB), newTestWorker(t, sqlDB)}
@@ -68,9 +72,11 @@ func TestWorker_Claim_AlreadyClaimedRowIsSkipped(t *testing.T) {
 	sqlDB, mock := newMockDB(t)
 	w := newTestWorker(t, sqlDB)
 
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(sqlmock.AnyArg(), "evt-1").
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
 
 	claimed, err := w.claim(context.Background(), "evt-1")
 	require.NoError(t, err)
@@ -82,9 +88,11 @@ func TestWorker_Claim_SQLGuardsAggregatePredecessor(t *testing.T) {
 	sqlDB, mock := newMockDB(t)
 	w := newTestWorker(t, sqlDB)
 
-	mock.ExpectExec(`(?s)UPDATE outbox AS target LEFT JOIN outbox AS predecessor .*predecessor\.published_at IS NULL.*predecessor\.created_at < target\.created_at.*predecessor\.id < target\.id.*target\.published_at IS NULL.*predecessor\.id IS NULL`).
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target LEFT JOIN outbox AS predecessor FORCE INDEX \(idx_aggregate_pending\).*predecessor\.published_at IS NULL.*predecessor\.created_at < target\.created_at.*predecessor\.id < target\.id.*target\.published_at IS NULL.*predecessor\.id IS NULL`).
 		WithArgs(sqlmock.AnyArg(), "evt-2").
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
 
 	claimed, err := w.claim(context.Background(), "evt-2")
 	require.NoError(t, err)
@@ -354,10 +362,14 @@ func TestWorker_Shutdown_DrainsBatchAfterCancel(t *testing.T) {
 	mock.ExpectQuery(`(?s)SELECT .+ FROM outbox .+`).WillReturnRows(rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM outbox`).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(int64(300), "evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(int64(300), "evt-2").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	mock.ExpectExec(`UPDATE outbox SET published_at`).
 		WithArgs("evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE outbox SET published_at`).
@@ -419,7 +431,9 @@ func TestWorker_Shutdown_ClosesProducerOnlyAfterLoopExits(t *testing.T) {
 	mock.ExpectQuery(`(?s)SELECT .+ FROM outbox .+`).WillReturnRows(rows)
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM outbox`).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	// 后续的重试状态 UPDATE / 清理 DELETE 命中与否均可：只锁定关闭顺序
 
 	p := newStubProducer()
@@ -522,10 +536,14 @@ func TestWorker_BatchAbortsAfterConsecutiveSendFailures(t *testing.T) {
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM outbox`).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(3))
 	// 仅 evt-1 / evt-2 被认领（熔断后 evt-3 不认领）
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(int64(300), "evt-1").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)UPDATE outbox AS target .*SET target.next_retry_at`).
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE outbox AS target .*FORCE INDEX \(idx_aggregate_pending\).*SET target.next_retry_at`).
 		WithArgs(int64(300), "evt-2").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	// 两次失败各持久化一次重试状态
 	mock.ExpectExec(`UPDATE outbox SET delivery_attempts`).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))

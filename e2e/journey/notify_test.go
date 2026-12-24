@@ -23,38 +23,62 @@ func TestJourney_NotifyInboxReadUnread(t *testing.T) {
 	s := setupOrder(t)
 	ctx, kit, fx := s.ctx, s.kit, s.fx
 	cust := fx.CustomerA
-	// 触发一条 #26（发券）使 inbox 有未读。
 	couponID := issueCouponTo(t, s, cust, "0.5", []string{"bone-china"})
 	if _, err := testkit.WaitInbox(ctx, kit, cust, "#26", couponID, 1, testkit.AsyncConvergeBudget); err != nil {
 		t.Fatalf("#26 未到 inbox: %v", err)
 	}
-	// 两个 unread-count 200。
-	if _, err := testkit.NotificationUnreadCount(ctx, cust); err != nil {
-		t.Fatalf("inbox unread-count: %v", err)
+	beforeUnread, err := testkit.NotificationUnreadCount(ctx, cust)
+	if err != nil || beforeUnread < 1 {
+		t.Fatalf("动作前 inbox 未读应 ≥1: %d err=%v", beforeUnread, err)
 	}
 	if _, err := testkit.ConversationUnreadCount(ctx, cust); err != nil {
 		t.Fatalf("会话 unread-count: %v", err)
 	}
-	// 单条已读 204。
 	items, _, err := testkit.ListNotifications(ctx, cust, "#26", "", 100)
-	if err != nil || len(items) == 0 {
+	if err != nil {
 		t.Fatalf("inbox 列表: %v", err)
 	}
-	if err := testkit.MarkNotificationRead(ctx, cust, items[0].ID); err != nil {
+	var target *testkit.InboxItem
+	for i := range items {
+		if items[i].RefID != nil && *items[i].RefID == couponID {
+			target = &items[i]
+		}
+	}
+	if target == nil || target.Read {
+		t.Fatalf("本轮 #26 inbox 行不存在或已读")
+	}
+	if err := testkit.MarkNotificationRead(ctx, cust, target.ID); err != nil {
 		t.Fatalf("单条已读: %v", err)
 	}
-	// 全部已读 204。
+	if err := kit.Eventually(ctx, "本轮通知已读", target.ID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		list, _, err := testkit.ListNotifications(ctx, cust, "#26", "", 100)
+		if err != nil {
+			return false, "", err
+		}
+		for _, it := range list {
+			if it.ID == target.ID {
+				return it.Read, "read=" + fmt.Sprint(it.Read), nil
+			}
+		}
+		return false, "not found", nil
+	}); err != nil {
+		t.Fatalf("单条已读未生效: %v", err)
+	}
 	if err := testkit.MarkAllNotificationsRead(ctx, cust); err != nil {
 		t.Fatalf("全部已读: %v", err)
 	}
-	// 游标 limit>100 → 400。
+	if err := kit.Eventually(ctx, "全部已读后 inbox 未读清零", cust.UserID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		n, err := testkit.NotificationUnreadCount(ctx, cust)
+		return err == nil && n == 0, fmt.Sprint(n), err
+	}); err != nil {
+		t.Fatalf("全部已读未清零: %v", err)
+	}
 	resp, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/notifications?limit=101"})
 	if err != nil {
 		t.Fatalf("limit 超限: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
-	// 先建会话：客户经 WS 发一条消息（send_ack 回带 conversation_id），保证下面两条断言作用在真实会话上。
-	// 原写法「有会话才断言」——无会话时整段静默通过，等于没测。
+
 	custWS, err := cust.DialWS(t, ctx, kit.Cfg.WSURL, true)
 	if err != nil {
 		t.Fatalf("客户 WS: %v", err)
@@ -72,25 +96,92 @@ func TestJourney_NotifyInboxReadUnread(t *testing.T) {
 		t.Fatalf("send_ack 缺 conversation_id")
 	}
 	convs, _, err := testkit.ListConversations(ctx, cust, "", 100)
-	if err != nil {
-		t.Fatalf("会话列表: %v", err)
+	if err != nil || testkit.FindConversation(convs, convID) == nil {
+		t.Fatalf("会话列表应含刚建的会话: %v", err)
 	}
-	if testkit.FindConversation(convs, convID) == nil {
-		t.Fatalf("会话列表应含刚建的会话 %s", convID)
-	}
-	// 会话历史 limit>100 → 400。
 	hr, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/conversations/" + convID + "/messages?limit=101", BusinessID: convID})
 	if err != nil {
 		t.Fatalf("会话历史超限: %v", err)
 	}
 	testkit.ExpectError(t, hr, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
-	// 会话已读 → 204 无体（helper 内校验状态码与空体）。
-	if err := testkit.ConversationRead(ctx, cust, convID, ack.Seq); err != nil {
+
+	salesWS, err := fx.SalesA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	if err != nil {
+		t.Fatalf("销售 WS: %v", err)
+	}
+	defer func() { _ = salesWS.Close() }()
+	if err := salesWS.Send(ctx, testkit.FrameSendMessage, testkit.SendMessageFrame{ConversationID: convID, ClientMsgID: kit.RunID + "-readfromsales", Kind: "text", Payload: "unread for customer"}); err != nil {
+		t.Fatalf("销售发未读消息: %v", err)
+	}
+	var salesAck testkit.SendAckFrame
+	if err := salesWS.ReadType(ctx, testkit.FrameSendAck, &salesAck); err != nil {
+		t.Fatalf("销售消息 ack: %v", err)
+	}
+	if err := kit.Eventually(ctx, "客户收到会话未读", convID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		n, err := testkit.ConversationUnreadCount(ctx, cust)
+		return err == nil && n >= 1, fmt.Sprint(n), err
+	}); err != nil {
+		t.Fatalf("会话未读未增加: %v", err)
+	}
+	if err := testkit.ConversationRead(ctx, cust, convID, salesAck.Seq); err != nil {
 		t.Fatalf("会话已读: %v", err)
+	}
+	if err := kit.Eventually(ctx, "会话已读后未读清零", convID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		n, err := testkit.ConversationUnreadCount(ctx, cust)
+		return err == nil && n == 0, fmt.Sprint(n), err
+	}); err != nil {
+		t.Fatalf("会话已读未使未读清零: %v", err)
 	}
 }
 
 // TestJourney_NotifySourcingCancelled33 #33 OPEN 段取消：已报价供应商收 inbox + notification 帧（S17）。
+func readNotificationAndUnread(ctx context.Context, ws *testkit.WSClient, typeID, refID string, budget time.Duration) (map[string]any, testkit.UnreadCountFrame, error) {
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	var payload map[string]any
+	var unread testkit.UnreadCountFrame
+	gotNotif, gotUnread := false, false
+	for !gotNotif || !gotUnread {
+		frame, err := ws.ReadFrame(ctx)
+		if err != nil {
+			return nil, unread, err
+		}
+		switch frame.Type {
+		case testkit.FrameNotification:
+			var nf testkit.NotificationFrame
+			if err := frame.DecodeAs(testkit.FrameNotification, &nf); err != nil {
+				return nil, unread, err
+			}
+			if nf.Type == typeID && nf.RefID != nil && *nf.RefID == refID {
+				m := map[string]any{}
+				if err := json.Unmarshal(frame.Payload, &m); err != nil {
+					return nil, unread, err
+				}
+				payload = m
+				gotNotif = true
+			}
+		case testkit.FrameUnreadCount:
+			if err := frame.DecodeAs(testkit.FrameUnreadCount, &unread); err != nil {
+				return nil, unread, err
+			}
+			um := map[string]any{}
+			if err := json.Unmarshal(frame.Payload, &um); err != nil {
+				return nil, unread, err
+			}
+			if _, ok := um["seq"]; ok {
+				return nil, unread, fmt.Errorf("unread_count payload 不应含 seq")
+			}
+			gotUnread = true
+		case testkit.FrameCatchupMessages:
+			return nil, unread, fmt.Errorf("notification/unread_count 触发 catchup_messages")
+		}
+	}
+	if _, ok := payload["seq"]; ok {
+		return nil, unread, fmt.Errorf("notification payload 不应含 seq")
+	}
+	return payload, unread, nil
+}
+
 func TestJourney_NotifySourcingCancelled33(t *testing.T) {
 	s := setupOrder(t)
 	ctx, kit, fx, obs := s.ctx, s.kit, s.fx, s.obs
@@ -143,47 +234,66 @@ func TestJourney_NotifySourcingCancelled33(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, r, http.StatusOK)
 	}
-	supWS, err := fx.SupplierA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	supAWS, err := fx.SupplierA.DialWS(t, ctx, kit.Cfg.WSURL, true)
 	if err != nil {
-		t.Fatalf("供应商 WS: %v", err)
+		t.Fatalf("供应商 A WS: %v", err)
 	}
-	// 取消订单 → sourcing CANCELLED → #33。
+	supBWS, err := fx.SupplierB.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	if err != nil {
+		t.Fatalf("供应商 B WS: %v", err)
+	}
+	supDWS, err := fx.SupplierD.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	if err != nil {
+		t.Fatalf("供应商 D WS: %v", err)
+	}
+	dCol := newFrameCollector(supDWS, ctx)
 	cancelResp, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/cancel", BusinessID: of.OrderID})
 	if err != nil {
 		t.Fatalf("取消: %v", err)
 	}
 	testkit.ExpectStatus(t, cancelResp, http.StatusOK)
-	// #33 inbox（ref_id=sourcing_id）+ notification 帧。
-	if _, err := testkit.WaitInbox(ctx, kit, fx.SupplierA, "#33", sr.ID, 1, testkit.AsyncConvergeBudget); err != nil {
-		t.Fatalf("#33 未到供应商 inbox: %v", err)
+	for _, actor := range []*testkit.Actor{fx.SupplierA, fx.SupplierB} {
+		if _, err := testkit.WaitInbox(ctx, kit, actor, "#33", sr.ID, 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("#33 未到已报价供应商 inbox: %v", err)
+		}
 	}
-	// 读 #33 notification 帧并断言原始 payload 不带 seq（N44：notification 不参与 seq 连续性）。
-	var nf testkit.NotificationFrame
-	var notifRaw map[string]any
-	if err := kit.Eventually(ctx, "#33 notification 帧", sr.ID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
-		f, err := supWS.ReadFrame(ctx)
+	for _, item := range []struct {
+		actor *testkit.Actor
+		ws    *testkit.WSClient
+	}{{fx.SupplierA, supAWS}, {fx.SupplierB, supBWS}} {
+		payload, unread, err := readNotificationAndUnread(ctx, item.ws, "#33", sr.ID, testkit.AsyncConvergeBudget)
 		if err != nil {
-			return false, "", err
+			t.Fatalf("读取 #33 notification/unread_count: %v", err)
 		}
-		if f.Type != testkit.FrameNotification {
-			return false, "other frame " + f.Type, nil
+		if payload["type"] != "#33" || payload["ref_type"] != "sourcing" || payload["ref_id"] != sr.ID {
+			t.Fatalf("#33 notification payload 回链不符: type=%v ref_type=%v ref_id=%v", payload["type"], payload["ref_type"], payload["ref_id"])
 		}
-		if err := f.DecodeAs(testkit.FrameNotification, &nf); err != nil {
-			return false, "", err
+		restUnread, err := testkit.NotificationUnreadCount(ctx, item.actor)
+		if err != nil || restUnread != unread.UnreadCount {
+			t.Fatalf("#33 unread_count 与 REST 不一致: frame=%d rest=%d err=%v", unread.UnreadCount, restUnread, err)
 		}
-		if uerr := json.Unmarshal(f.Payload, &notifRaw); uerr != nil {
-			// 解码失败不得静默放行：否则 notifRaw 为 nil，「不应带 seq」的负向断言会恒真。
-			return false, "", fmt.Errorf("解 notification payload 为 map: %w", uerr)
+	}
+	dStart := time.Now()
+	if err := kit.Eventually(ctx, "D 无 #33 帧的受控窗口", sr.ID, 2*time.Second, func() (bool, string, error) {
+		_, dNotif, dErr := dCol.snapshot()
+		if dErr != nil {
+			return false, "", dErr
 		}
-		return true, "notification " + nf.Type, nil
+		if countString(dNotif, "#33") != 0 {
+			return false, "", fmt.Errorf("D 收到非预期 #33 帧")
+		}
+		return time.Since(dStart) >= 2*time.Second, "window", nil
 	}); err != nil {
-		t.Fatalf("#33 notification 帧: %v", err)
+		t.Fatalf("受邀但未报价供应商 D 不应收 #33 帧: %v", err)
 	}
-	if nf.Type != "#33" {
-		t.Fatalf("notification 帧 type 应 #33, got %s", nf.Type)
-	}
-	if _, hasSeq := notifRaw["seq"]; hasSeq {
-		t.Fatalf("notification 帧 payload 不应带 seq")
+	if items, _, err := testkit.ListNotifications(ctx, fx.SupplierD, "#33", "", 100); err != nil {
+		t.Fatalf("查 D 的 #33 inbox: %v", err)
+	} else {
+		for _, it := range items {
+			if it.RefID != nil && *it.RefID == sr.ID {
+				t.Fatalf("未报价供应商 D 不应收 #33 inbox")
+			}
+		}
 	}
 }
 
@@ -282,7 +392,6 @@ func TestJourney_NotifyEmail(t *testing.T) {
 	ctx, kit, fx := s.ctx, s.kit, s.fx
 	cust := fx.CustomerA
 	mailpit := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
-	// #26 新券发放邮件。
 	couponID := issueCouponTo(t, s, cust, "0.5", []string{"bone-china"})
 	if _, err := testkit.WaitInbox(ctx, kit, cust, "#26", couponID, 1, testkit.AsyncConvergeBudget); err != nil {
 		t.Fatalf("#26 inbox: %v", err)
@@ -291,25 +400,48 @@ func TestJourney_NotifyEmail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("#26 邮件: %v", err)
 	}
-	if !containsRecipient(msg26.Recipients(), cust.Email) {
-		t.Fatalf("#26 邮件收件人应含客户")
+	items26, _, err := testkit.ListNotifications(ctx, cust, "#26", "", 100)
+	if err != nil {
+		t.Fatalf("#26 inbox 列表: %v", err)
 	}
-	// #30 订单取消邮件。
+	item26 := testkit.FindNotificationByRef(items26, "#26", couponID)
+	if item26 == nil || !containsRecipient(msg26.Recipients(), cust.Email) || strings.TrimSpace(msg26.Text) != strings.TrimSpace(item26.Body) || item26.RefType != "coupon_instance" {
+		t.Fatalf("#26 邮件收件人/正文或 inbox 回链不符")
+	}
+
 	pf := s.newProduct(t, "100.00", 1)
 	items := s.itemsFor(t, pf, cust.RegionID, 1, 1)
 	of, err := testkit.NewOrderFlow(ctx, kit, cust, items, nil, nil, "e2e delivery "+kit.RunID, s.f.IdempotencyKey())
 	if err != nil {
 		t.Fatalf("下单: %v", err)
 	}
-	if _, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/cancel", BusinessID: of.OrderID}); err != nil {
+	cancelResp, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/cancel", BusinessID: of.OrderID})
+	if err != nil {
 		t.Fatalf("取消: %v", err)
 	}
-	msg30, err := mailpit.WaitForMessage(ctx, kit.RunID, cust.Email, "Order cancelled", testkit.AsyncConvergeBudget)
-	if err != nil {
-		t.Fatalf("#30 邮件: %v", err)
+	testkit.ExpectStatus(t, cancelResp, http.StatusOK)
+	if _, err := testkit.WaitInbox(ctx, kit, cust, "#30", of.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
+		t.Fatalf("客户 #30 inbox: %v", err)
 	}
-	if !containsRecipient(msg30.Recipients(), cust.Email) {
-		t.Fatalf("#30 邮件收件人应含客户")
+	if _, err := testkit.WaitInbox(ctx, kit, fx.SalesA, "#30", of.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
+		t.Fatalf("销售 #30 inbox: %v", err)
+	}
+	for _, item := range []struct {
+		actor *testkit.Actor
+		want  string
+	}{{cust, cust.Email}, {fx.SalesA, fx.SalesA.Email}} {
+		list, _, err := testkit.ListNotifications(ctx, item.actor, "#30", "", 100)
+		if err != nil {
+			t.Fatalf("读取 #30 inbox: %v", err)
+		}
+		inboxItem := testkit.FindNotificationByRef(list, "#30", of.OrderID)
+		msg, err := mailpit.WaitForMessage(ctx, kit.RunID, item.want, "Order cancelled", testkit.AsyncConvergeBudget)
+		if err != nil {
+			t.Fatalf("读取 #30 邮件: %v", err)
+		}
+		if inboxItem == nil || inboxItem.RefType != "order" || !containsRecipient(msg.Recipients(), item.want) || strings.TrimSpace(msg.Text) != strings.TrimSpace(inboxItem.Body) {
+			t.Fatalf("#30 邮件收件人/正文或 inbox 回链不符: user=%s", item.actor.UserID)
+		}
 	}
 }
 
@@ -393,6 +525,14 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		}
 	}
 	cust := fx.CustomerA
+
+	// 供应商 A 提前建连：#7 到达和随后 #33 正向帧都在此连接上观察。
+	sup7WS, err := fx.SupplierA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	if err != nil {
+		t.Fatalf("供应商 #7 观察 WS: %v", err)
+	}
+	t.Cleanup(func() { _ = sup7WS.Close() })
+	sup7 := newFrameCollector(sup7WS, ctx)
 
 	// ── #4 定金 / #6 签章 → 绑定销售的活连接 ──
 	salesWS, err := fx.SalesA.DialWS(t, ctx, kit.Cfg.WSURL, true)
@@ -528,6 +668,9 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, r, http.StatusOK)
 	}
+	if _, err := testkit.WaitInbox(ctx, kit, fx.SupplierA, "#7", sr.ID, 1, testkit.AsyncConvergeBudget); err != nil {
+		t.Fatalf("#7 inbox 未到: %v", err)
+	}
 	// 报价完成 → 活标记 3（缩短销售连接在寻源等待期间的静默窗口）。
 	sendChat("live3")
 	waitCollected(sales, "销售连接活标记（第 3 条 chat_message）", of.OrderID, testkit.FrameChatMessage, 3)
@@ -542,6 +685,8 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		t.Fatalf("#33 未到供应商 inbox: %v", err)
 	}
 	waitCollected(supA, "#33 notification 帧（帧通道正向标记）", sr.ID, "#33", 1)
+	waitCollected(sup7, "供应商 A 的 #33 正向帧", sr.ID, "#33", 1)
+	assertNoNotifFrame(sup7, sr.ID, "#7")
 
 	// ── #30 订单取消（inbox + 邮件；收件人 = 客户 + 绑定销售）→ 两者的活连接 ──
 	if _, err := testkit.WaitInbox(ctx, kit, cust, "#30", of.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
@@ -563,19 +708,30 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 	}
 	assertNoNotifFrame(sales, of.OrderID, "#4", "#6", "#30")
 
-	// ── #31 供应商注册待审核 → 全部 active admin/SA（引导管理员的活连接；只读，不改动引导账号） ──
+	// ── #31 供应商注册待审核 → active admin/SA（引导管理员与本轮员工）仅 inbox ──
 	bootstrap := mustBootstrap(t, kit)
-	adminWS, err := bootstrap.DialWS(t, ctx, kit.Cfg.WSURL, true)
-	if err != nil {
-		t.Fatalf("引导管理员 WS: %v", err)
+	adminWatchers := make([]struct {
+		actor *testkit.Actor
+		col   *frameCollector
+	}, 0, 3)
+	for _, a := range []*testkit.Actor{bootstrap, fx.Admin, fx.SeniorAdmin} {
+		ws, err := a.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("admin/SA WS: %v", err)
+		}
+		t.Cleanup(func() { _ = ws.Close() })
+		adminWatchers = append(adminWatchers, struct {
+			actor *testkit.Actor
+			col   *frameCollector
+		}{a, newFrameCollector(ws, ctx)})
 	}
-	t.Cleanup(func() { _ = adminWS.Close() })
-	adminCol := newFrameCollector(adminWS, ctx)
 	_, _, sup31 := registerPendingSupplier(t, ctx, kit, s.f, "ntf31sup")
-	if _, err := testkit.WaitInbox(ctx, kit, bootstrap, "#31", sup31, 1, testkit.AsyncConvergeBudget); err != nil {
-		t.Fatalf("#31 未到引导管理员 inbox: %v", err)
+	for _, w := range adminWatchers {
+		if _, err := testkit.WaitInbox(ctx, kit, w.actor, "#31", sup31, 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("#31 未到 admin/SA inbox: %v", err)
+		}
+		assertNoNotifFrame(w.col, sup31, "#31")
 	}
-	assertNoNotifFrame(adminCol, sup31, "#31")
 
 	// ── #32 供应商审核结果 → 供应商本人的活连接 ──
 	// #32 只在 approve / reject / 启用时产生，而供应商在 pending_review 与 disabled 状态下都不能登录；
@@ -587,6 +743,7 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		t.Fatalf("供应商 approve: %v", err)
 	}
 	testkit.ExpectStatus(t, approveResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, approveResp)
 	supAccess, _, _, st := loginRaw(t, ctx, kit, supEmail, supPwd)
 	if st != http.StatusOK {
 		t.Fatalf("供应商 approve 后登录: %d", st)
@@ -611,6 +768,7 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 			t.Fatalf("供应商 /status %s: %v", want, err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
+		testkit.ExpectNoBody(t, resp)
 	}
 	// 禁用已吊销旧会话：重登后读 inbox。approve 与启用各发一条 #32（收件人=供应商本人）。
 	supAccess2, _, _, st2 := loginRaw(t, ctx, kit, supEmail, supPwd)
@@ -624,6 +782,30 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		t.Fatalf("#32（approve+启用）未到供应商 inbox: %v", err)
 	}
 	assertNoNotifFrame(supCol, sup32, "#32")
+
+	// ── #26 inbox+邮件（不产生 notification 帧）──
+	cust26WS, err := cust.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	if err != nil {
+		t.Fatalf("客户 #26 观察 WS: %v", err)
+	}
+	t.Cleanup(func() { _ = cust26WS.Close() })
+	cust26Col := newFrameCollector(cust26WS, ctx)
+	coupon26 := issueCouponTo(t, s, cust, "0.5", []string{"bone-china"})
+	if _, err := testkit.WaitInbox(ctx, kit, cust, "#26", coupon26, 1, testkit.AsyncConvergeBudget); err != nil {
+		t.Fatalf("#26 inbox 未到: %v", err)
+	}
+	live26 := kit.RunID + "-live26"
+	sendChat("live26")
+	waitEcho(live26)
+	waitCollected(cust26Col, "客户第二连接收到 live26 回显", cust.UserID, testkit.FrameChatMessage, 1)
+	assertNoNotifFrame(cust26Col, coupon26, "#26")
+}
+
+func expectWSCode(t *testing.T, got, want int) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("WS error code=%d, want %d", got, want)
+	}
 }
 
 // TestJourney_NotifyFrameNegatives 非参与者发送/非法卡片 → error 帧；notification 帧不带 seq、
@@ -656,7 +838,7 @@ func TestJourney_NotifyFrameNegatives(t *testing.T) {
 		t.Fatalf("销售接收: %v", err)
 	}
 
-	// 非参与者（客户 C 归销售乙）向客户 A 会话发送 → error 帧。
+	// 非参与者（客户 C 归销售乙）向客户 A 会话发送 → 40300 error 帧。
 	custCWS, err := custC.DialWS(t, ctx, kit.Cfg.WSURL, true)
 	if err != nil {
 		t.Fatalf("客户 C WS: %v", err)
@@ -668,8 +850,9 @@ func TestJourney_NotifyFrameNegatives(t *testing.T) {
 	if err := custCWS.ReadType(ctx, testkit.FrameError, &errFrame); err != nil {
 		t.Fatalf("非参与者应回 error 帧: %v", err)
 	}
-	if errFrame.Code == 0 {
-		t.Fatalf("error 帧缺 code")
+	expectWSCode(t, errFrame.Code, 40300)
+	if errFrame.Message == "" || errFrame.TraceID == "" {
+		t.Fatalf("非参与者 error 帧缺 message/trace_id")
 	}
 
 	// 非法 product_list 卡片（currency_code 非 USD）→ error 帧。
@@ -687,9 +870,13 @@ func TestJourney_NotifyFrameNegatives(t *testing.T) {
 	if err := custWS.ReadType(ctx, testkit.FrameError, &cardErr); err != nil {
 		t.Fatalf("非法卡片应回 error 帧: %v", err)
 	}
+	expectWSCode(t, cardErr.Code, 40001)
+	if cardErr.Message == "" || cardErr.TraceID == "" {
+		t.Fatalf("非法卡片 error 帧缺 message/trace_id")
+	}
 
 	// 被拒发送（非参与者/非法卡片）不占用会话序号：再发一条，seq 应为 seq1+1。
-	// （notification 帧无 seq 的负向在 NotifySourcingCancelled33 以 #33 帧断言——#26 属 inbox+邮件无 WS 帧。）
+	// notification/unread_count 不携 seq 与不触发 catchup 的负向在 NotifySourcingCancelled33 验证。
 	mid2 := kit.RunID + "-neg2"
 	if err := custWS.Send(ctx, testkit.FrameSendMessage, testkit.SendMessageFrame{ClientMsgID: mid2, Kind: "text", Payload: "neg msg2"}); err != nil {
 		t.Fatalf("发送2: %v", err)

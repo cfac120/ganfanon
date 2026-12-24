@@ -94,13 +94,44 @@ func TestJourney_PAY002(t *testing.T) {
 	if snap.Status != "CANCELLED" || snap.CancelledAt == nil {
 		t.Fatalf("取消快照应 CANCELLED 且 cancelled_at 非空: %+v", snap)
 	}
-	// 支付单关闭。
+	// 订单终态落库核对。
 	row, foundRow, oerr := obs.OrderByID(ctx, of.OrderID)
 	if oerr != nil || !foundRow {
 		t.Fatalf("读取消后订单行: %v found=%v", oerr, foundRow)
 	}
 	if row.Status != "CANCELLED" {
 		t.Fatalf("落库应 CANCELLED")
+	}
+	// 支付单关闭：直查上游支付状态与订单支付台账；同时取消声明后收银台凭据端点必须拒绝下发 pay_token（OR14）。
+	upstreamStatus, ledgerStatus, err := obs.PaymentStatusesByNo(ctx, of.OrderID, of.PaymentNo)
+	if err != nil {
+		t.Fatalf("取消后查支付状态: %v", err)
+	}
+	if upstreamStatus != "CLOSED" || ledgerStatus != "CLOSED" {
+		t.Fatalf("取消后支付单应 CLOSED: upstream=%s ledger=%s", upstreamStatus, ledgerStatus)
+	}
+	afterCancel, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/payments/" + of.PaymentNo, BusinessID: of.OrderID})
+	if err != nil {
+		t.Fatalf("取消后收银台凭据读取: %v", err)
+	}
+	testkit.ExpectError(t, afterCancel, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+	latestAfterCancel, err := cust.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/orders/" + of.OrderID + "/payments/latest", BusinessID: of.OrderID})
+	if err != nil {
+		t.Fatalf("取消后 payments/latest: %v", err)
+	}
+	testkit.ExpectStatus(t, latestAfterCancel, http.StatusOK)
+	testkit.ExpectNoStore(t, latestAfterCancel)
+	var latestView struct {
+		Status string `json:"status"`
+	}
+	testkit.DecodeJSON(t, latestAfterCancel, &latestView)
+	if latestView.Status != "CLOSED" {
+		t.Fatalf("payments/latest 状态应 CLOSED: %s", latestView.Status)
+	}
+	var latestMap map[string]any
+	testkit.DecodeJSON(t, latestAfterCancel, &latestMap)
+	if _, leaked := latestMap["pay_token"]; leaked {
+		t.Fatalf("payments/latest 不得下发 pay_token")
 	}
 	// 合同作废。
 	cv, err := of.GetContract(ctx)
@@ -109,6 +140,10 @@ func TestJourney_PAY002(t *testing.T) {
 	}
 	if cv.Status != "voided" {
 		t.Fatalf("取消后合同应 voided, got %s", cv.Status)
+	}
+	outboxEvents, err := obs.OutboxEventsByType(ctx, of.OrderID, "OrderCancelledNotified")
+	if err != nil || len(outboxEvents) != 1 {
+		t.Fatalf("取消通知事件应恰 1 条 OrderCancelledNotified: got=%d err=%v", len(outboxEvents), err)
 	}
 	// #30 单一投递：客户 + 绑定销售各恰 1 条（ref_id=order_id），不产生重复 inbox。
 	if _, err := testkit.WaitInbox(ctx, kit, cust, "#30", of.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
@@ -157,7 +192,10 @@ func TestJourney_SignatureNegatives(t *testing.T) {
 
 	// 他人证书 → 403 + 审计 cert_owner_mismatch。审计按 L20 资源串 order:<order_id> 精确归因到本轮订单
 	//（只靠 service/action/result 会被历史轮次的行满足，纪律 3）。
-	otherSig, _ := testkit.ContractSign(cust.RSAKey, cv.DocumentHash)
+	otherSig, err := testkit.ContractSign(cust.RSAKey, cv.DocumentHash)
+	if err != nil {
+		t.Fatalf("构造归属测试签名: %v", err)
+	}
 	resp, err := of.SignContractWithSig(ctx, fx.CustomerB.CertID, cv.DocumentHash, otherSig)
 	if err != nil {
 		t.Fatalf("他人证书签章: %v", err)
@@ -172,7 +210,10 @@ func TestJourney_SignatureNegatives(t *testing.T) {
 
 	// hash 不符 → 400 + 审计 sign_contract hash_mismatch。
 	wrongHash := "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-	wrongSig, _ := testkit.ContractSign(cust.RSAKey, wrongHash)
+	wrongSig, err := testkit.ContractSign(cust.RSAKey, wrongHash)
+	if err != nil {
+		t.Fatalf("构造 hash 测试签名: %v", err)
+	}
 	resp, err = of.SignContractWithSig(ctx, cust.CertID, wrongHash, wrongSig)
 	if err != nil {
 		t.Fatalf("hash 不符签章: %v", err)
@@ -187,8 +228,14 @@ func TestJourney_SignatureNegatives(t *testing.T) {
 
 	// verified=false：本人证书 + 正确 hash + 错误密钥签名 → 200 verified=false + reason_code，
 	// 不写 contract_signed_at、不发 #6。
-	otherKey, _ := rsa.GenerateKey(rand.Reader, 2048)
-	badKeySig, _ := testkit.ContractSign(otherKey, cv.DocumentHash)
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("生成错误签名密钥: %v", err)
+	}
+	badKeySig, err := testkit.ContractSign(otherKey, cv.DocumentHash)
+	if err != nil {
+		t.Fatalf("构造 verified=false 签名: %v", err)
+	}
 	resp, err = of.SignContractWithSig(ctx, cust.CertID, cv.DocumentHash, badKeySig)
 	if err != nil {
 		t.Fatalf("verified=false 签章: %v", err)
@@ -209,6 +256,9 @@ func TestJourney_SignatureNegatives(t *testing.T) {
 	if row.ContractSignedAt != nil {
 		t.Fatalf("verified=false 不应写 contract_signed_at")
 	}
+	if events, err := obs.OutboxEventsByType(ctx, of.OrderID, "ContractSigned"); err != nil || len(events) != 0 {
+		t.Fatalf("verified=false 不应写 #6 Outbox: count=%d err=%v", len(events), err)
+	}
 
 	// 正确签章 → verified:true，#6 发绑定销售。
 	resp, err = of.SignContract(ctx, cust.CertID, cv.DocumentHash)
@@ -216,15 +266,26 @@ func TestJourney_SignatureNegatives(t *testing.T) {
 		t.Fatalf("正确签章: %v", err)
 	}
 	testkit.ExpectStatus(t, resp, http.StatusOK)
+	var signedOK struct {
+		Verified bool `json:"verified"`
+	}
+	testkit.DecodeJSON(t, resp, &signedOK)
+	if !signedOK.Verified {
+		t.Fatalf("正确签章 verified 应为 true, trace=%s", resp.RequestTraceID)
+	}
 	if _, err := testkit.WaitInbox(ctx, kit, fx.SalesA, "#6", of.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
 		t.Fatalf("#6 未到绑定销售: %v", err)
 	}
-	// 重复签章幂等 → 不重复发 #6（计数仍 1）。
+	// 重复签章幂等 → Outbox 不新增且 inbox 不重复。
 	resp, err = of.SignContract(ctx, cust.CertID, cv.DocumentHash)
 	if err != nil {
 		t.Fatalf("重复签章: %v", err)
 	}
 	testkit.ExpectStatus(t, resp, http.StatusOK)
+	events, err := obs.OutboxEventsByType(ctx, of.OrderID, "ContractSigned")
+	if err != nil || len(events) != 1 {
+		t.Fatalf("重复签章后 #6 Outbox 仍应恰 1 条: count=%d err=%v", len(events), err)
+	}
 	assertInboxCount(t, ctx, fx.SalesA, "#6", of.OrderID, 1)
 }
 
@@ -294,14 +355,9 @@ func TestJourney_OrderStateMachine(t *testing.T) {
 		t.Fatalf("指派: %v", err)
 	}
 	testkit.ExpectStatus(t, assignResp, http.StatusOK)
-	var assignSnap struct {
-		OrderID string `json:"order_id"`
-		Status  string `json:"status"`
-	}
+	var assignSnap map[string]any
 	testkit.DecodeJSON(t, assignResp, &assignSnap)
-	if assignSnap.OrderID != of.OrderID || assignSnap.Status != "SOURCING" {
-		t.Fatalf("指派快照不符: %+v", assignSnap)
-	}
+	assertOrderSnapshotKeys(t, assignSnap, of.OrderID, "SOURCING")
 	rowAfter, foundAfter, oerrAfter := obs.OrderByID(ctx, of.OrderID)
 	if oerrAfter != nil || !foundAfter {
 		t.Fatalf("读指派后订单行: %v found=%v", oerrAfter, foundAfter)
@@ -343,11 +399,7 @@ func TestJourney_OrderStateMachine(t *testing.T) {
 		t.Fatalf("取消2: %v", err)
 	}
 	testkit.ExpectStatus(t, cancelResp, http.StatusOK)
-	var cancelSnap struct {
-		Status string `json:"status"`
-	}
+	var cancelSnap map[string]any
 	testkit.DecodeJSON(t, cancelResp, &cancelSnap)
-	if cancelSnap.Status != "CANCELLED" {
-		t.Fatalf("取消快照应 CANCELLED")
-	}
+	assertOrderSnapshotKeys(t, cancelSnap, of2.OrderID, "CANCELLED")
 }

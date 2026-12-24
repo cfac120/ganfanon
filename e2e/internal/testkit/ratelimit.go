@@ -451,6 +451,22 @@ func (b *Budget) AcquireOTP(email, runID string, purpose OTPPurpose) error {
 	return b.save()
 }
 
+// RecordOTPSendCompleted 在 OTP 204 响应返回后校正最后一次发送时间。
+// AcquireOTP 发生在请求前，限速排队可能让真实服务端发送晚于预算登记时刻；以响应完成时刻
+// 覆盖最后一条事件时间（服务端在响应前已写入冷却键），不新增计数、不改变日配额与注册标记。
+func (b *Budget) RecordOTPSendCompleted(email string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := emailGateKey(email)
+	events := b.state.OTP[key]
+	if len(events) == 0 {
+		return nil
+	}
+	events[len(events)-1] = b.now().UnixNano()
+	b.state.OTP[key] = events
+	return b.save()
+}
+
 // CheckLoginFail 校验邮箱登录失败闸门：上海自然日 5 次。
 func (b *Budget) CheckLoginFail(email string) error {
 	b.mu.Lock()

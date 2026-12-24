@@ -1,7 +1,8 @@
 package outbox
 
-// OutboxTableDDL 是发布端 outbox 表 DDL（与 helm 迁移逐字一致，
-// services/*/migrations 的 .up.sql 以其为对照源）。
+// OutboxTableDDL 是发布端 outbox 表 DDL 的终态结构：各服务 create 迁移
+// 与该服务的 000004_add_outbox_aggregate_pending_index 增量迁移组合后与
+// 本常量（及 helm 迁移终态）一致；services/*/migrations 的 .up.sql 为对照源。
 const OutboxTableDDL = `CREATE TABLE outbox (
 	id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT 'UUID，应用层生成',
 	aggregate_id VARCHAR(36) NOT NULL COMMENT '聚合根 ID（业务实体主键）',
@@ -14,7 +15,8 @@ const OutboxTableDDL = `CREATE TABLE outbox (
 	next_retry_at DATETIME(3) DEFAULT NULL COMMENT '下次重试时间',
 	INDEX idx_poll_pending (published_at, created_at),
 	INDEX idx_poll_retry (published_at, next_retry_at),
-	INDEX idx_aggregate_id (aggregate_id)
+	INDEX idx_aggregate_id (aggregate_id),
+	INDEX idx_aggregate_pending (aggregate_id, published_at, created_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;`
 
 // DeadLetterTableDDL 是发布端死信表 DDL（重试耗尽移入，original_id 唯一）。

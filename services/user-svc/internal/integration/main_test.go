@@ -182,7 +182,7 @@ func integrationDB(t *testing.T) *sql.DB {
 	})
 
 	// 迁移专用连接：000003_create_outbox 单文件含 outbox + outbox_dead_letter + supplier_snapshot_runs 三条 DDL，
-	// 需 multiStatements；应用连接不开该参数，避免多语句干扰业务查询。
+	// 000004 为 outbox 认领前序检查覆盖索引；需 multiStatements，避免多语句干扰业务查询。
 	dsn := db.MySQLDSN("root", "test", mysqlHost, mysqlPort, dbName)
 	migrateDB, err := sql.Open("mysql", dsn+"&multiStatements=true")
 	require.NoError(t, err, "connect for migrations")
@@ -221,6 +221,7 @@ func runMigrations(t *testing.T, database *sql.DB) {
 		"../../migrations/000001_create_users.up.sql",
 		"../../migrations/000002_create_supplier_tags.up.sql",
 		"../../migrations/000003_create_outbox.up.sql",
+		"../../migrations/000004_add_outbox_aggregate_pending_index.up.sql",
 	}
 	for _, path := range migrations {
 		sqlBytes, err := os.ReadFile(path)

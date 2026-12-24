@@ -4,7 +4,7 @@
 - **编号**：E2E-DEF-003
 - **发现来源**：阶段 7 整轮 `e2e/journey` 运行中 `TestJourney_NotifyInboxOnlyNoFrame` 失败（`notify_test.go:485` 的 `of.PayDepositUntilSuccess(ctx, 20)`）。非本轮 E2E 改动引入：payment-svc 代码与 HEAD `50328ed` 无漂移。
 - **被测构建**：本地 Compose，8 业务容器镜像 revision `0e483b7`；HEAD `50328ed`，`git status --porcelain -- services pkg proto` 为空（产品代码无未提交改动）。
-- **状态**：`已回归`（2026-12-23：按方案 A 修复并按 CI 口径重建 `ganfanon-payment-svc` 镜像后，阶段 7 整轮**连续 3 轮全绿**，已达回归口径）
+- **状态**：`已回归`（2026-12-23 经复审补测确认：真实 MySQL 隔离库 `TestIntegration_ConfirmFailedRetryIsIdempotent` 执行通过，回执 `tmp/e2e/payment-retry-integration.log`，`pipeline_exit=0`）
 - **分级**：S3 候选（有规避方式的局部问题：不产生数据损坏 / 重复支付 / 退款 / 越权，资金未动，后续重试仍可成功）。若需求负责人认定「支付重试的响应语义」属核心功能错误，可上调 S2。分级待需求负责人确认。
 
 ## 现象
@@ -120,3 +120,13 @@
 - ~~`services/payment-svc` 是否还有其他依赖 `RowsAffected() == 0` 判 CAS 落败、且存在「列值未变化」可能的 UPDATE~~ —— **已核查（2026-12-23）**：4 条 UPDATE 逐条判定，仅本条命中，**无其他需修项**。
 - CI 侧未观测（阶段 14）。
 - 分级（S3 候选）待需求负责人确认。
+
+## 复审后回归补测（2026-12-23）
+
+复审发现 §“已得回归结果”的三轮虽都是 39 PASS，但 `pay_deposit_attempts` 记录均无 `attempts≥3`，因此没有覆盖“第 2 次仍为 FAILED”的原缺陷触发条件。本条状态由 `已回归` 回退为 `待回归`。
+
+已新增真实 MySQL 集成用例 `TestIntegration_ConfirmFailedRetryIsIdempotent`（`services/payment-svc/internal/integration/confirm_retry_integration_test.go`），固定决策序列 `FAILED → FAILED → SUCCESS`，断言第二次仍返回 `FAILED`、两次失败审计均为 `result=failed` 且无 `rejected`、第三次 `SUCCESS` 且仅一次成功事件。待真实环境执行通过并附同 commit 输出后再恢复 `已回归`。
+
+复核命令：`cd services/payment-svc && go test -tags=integration -count=1 -run '^TestIntegration_ConfirmFailedRetryIsIdempotent$' ./internal/integration`。
+
+**实测结果（2026-12-23）**：同一命令以 `go test -tags=integration -count=1 -v` 执行通过（两次完整运行均 PASS；用于留档的第二次 RunID `payment-retry-20261223T090428Z`），用例耗时 11.74s，包耗时 11.774s，`pipeline_exit=0`。证据文件前三行记录 commit `11c2c59cde5ec3dc5809e2cb42a3b47c4cff760e` 与 `workspace_dirty=true`，文件为 `tmp/e2e/payment-retry-integration.log`。该测试使用 testcontainers 独立 MySQL/Redis 容器和临时数据库并在结束后清理，未清空共享业务库。据此状态恢复为 `已回归`。

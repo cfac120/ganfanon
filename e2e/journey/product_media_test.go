@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -38,13 +40,17 @@ func setupProduct(t *testing.T) *productSetup {
 	if err != nil {
 		t.Fatalf("创建本轮 admin: %v", err)
 	}
-	custR1, _, err := testkit.RegisterCustomer(ctx, kit, f, "prdcust1", testkit.IdentitySpec{RegionID: 1}, "")
+	sales, err := testkit.CreateEmployee(ctx, kit, bootstrap, f, "sales", "prdsales", testkit.IdentitySpec{Language: "zh"})
 	if err != nil {
-		t.Fatalf("注册 region1 客户: %v", err)
+		t.Fatalf("创建本轮专属销售: %v", err)
 	}
-	custR6, _, err := testkit.RegisterCustomer(ctx, kit, f, "prdcust6", testkit.IdentitySpec{RegionID: 6}, "")
-	if err != nil {
-		t.Fatalf("注册 region6 客户: %v", err)
+	custR1, res1, err := testkit.RegisterCustomer(ctx, kit, f, "prdcust1", testkit.IdentitySpec{RegionID: 1}, sales.EmployeeNo)
+	if err != nil || res1.SalesID != sales.UserID {
+		t.Fatalf("注册 region1 客户未显式绑定销售: %v", err)
+	}
+	custR6, res6, err := testkit.RegisterCustomer(ctx, kit, f, "prdcust6", testkit.IdentitySpec{RegionID: 6}, sales.EmployeeNo)
+	if err != nil || res6.SalesID != sales.UserID {
+		t.Fatalf("注册 region6 客户未显式绑定销售: %v", err)
 	}
 	region, quality := coefficientMaps(t, ctx, obs)
 	return &productSetup{kit: kit, ctx: ctx, obs: obs, admin: admin, custR1: custR1, custR6: custR6, f: f, region: region, quality: quality}
@@ -143,37 +149,64 @@ func TestJourney_ProductCRUD(t *testing.T) {
 		t.Fatalf("编辑后 SKU 数 = %d, want 2: %v", len(after.Skus), err)
 	}
 
-	// 搜索（名称）+ 分类筛选：本轮产品可被检索到（按本轮 ID 定位，不做全局计数）。
-	listResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?keyword=" + url.QueryEscape(pf.Name) + "&category=bone-china&page_size=50"})
-	if err != nil {
-		t.Fatalf("搜索: %v", err)
+	// 再建两个同关键词产品，验证跨页稳定、无重复、页参数与重复请求顺序一致。
+	pf2 := s.createOnSaleProduct(t, pf.Pattern, []testkit.SkuSpec{{ShapeCode: "bowls", SizeLabel: "6in", BasePrice: "80.00", Moq: 1}}, false)
+	pf3 := s.createOnSaleProduct(t, pf.Pattern, []testkit.SkuSpec{{ShapeCode: "cups-mugs", SizeLabel: "8oz", BasePrice: "60.00", Moq: 1}}, false)
+	basePath := "/api/v1/products?keyword=" + url.QueryEscape(pf.Name) + "&category=bone-china"
+	getPage := func(path string) (ids []string, page, size int, total int64) {
+		r, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: path})
+		if err != nil {
+			t.Fatalf("列表请求: %v", err)
+		}
+		testkit.ExpectStatus(t, r, http.StatusOK)
+		var list struct {
+			Items []struct {
+				ProductID string `json:"product_id"`
+			} `json:"items"`
+			Total    int64 `json:"total"`
+			Page     int   `json:"page"`
+			PageSize int   `json:"page_size"`
+		}
+		testkit.DecodeJSON(t, r, &list)
+		for _, it := range list.Items {
+			ids = append(ids, it.ProductID)
+		}
+		return ids, list.Page, list.PageSize, list.Total
 	}
-	testkit.ExpectStatus(t, listResp, http.StatusOK)
-	var list struct {
-		Items []struct {
-			ProductID string `json:"product_id"`
-		} `json:"items"`
-		Total    int64 `json:"total"`
-		Page     int   `json:"page"`
-		PageSize int   `json:"page_size"`
+	page1, p, sz, total := getPage(basePath + "&page=1&page_size=1")
+	if p != 1 || sz != 1 || total < 3 {
+		t.Fatalf("分页元数据不符: page=%d size=%d total=%d", p, sz, total)
 	}
-	testkit.DecodeJSON(t, listResp, &list)
-	found := false
-	for _, it := range list.Items {
-		if it.ProductID == pf.ProductID {
-			found = true
+	again, _, _, _ := getPage(basePath + "&page=1&page_size=1")
+	if len(page1) != 1 || len(again) != 1 || page1[0] != again[0] {
+		t.Fatalf("相同分页请求顺序不稳定: %v vs %v", page1, again)
+	}
+	page2, p2, _, _ := getPage(basePath + "&page=2&page_size=1")
+	if p2 != 2 || len(page2) != 1 || page2[0] == page1[0] {
+		t.Fatalf("第二页应与第一页无重复: %v vs %v", page1, page2)
+	}
+	page3, p3, _, _ := getPage(basePath + "&page=3&page_size=1")
+	if p3 != 3 || len(page3) != 1 || page3[0] == page1[0] || page3[0] == page2[0] {
+		t.Fatalf("第三页应与前两页无重复: %v / %v / %v", page1, page2, page3)
+	}
+	found := map[string]bool{pf.ProductID: false, pf2.ProductID: false, pf3.ProductID: false}
+	for _, id := range []string{page1[0], page2[0], page3[0]} {
+		if _, expected := found[id]; expected {
+			found[id] = true
 		}
 	}
-	if !found {
-		t.Fatalf("搜索/筛选未命中本轮产品")
+	for id, seen := range found {
+		if !seen {
+			t.Fatalf("前三页未找到预期本轮产品 %s", id)
+		}
 	}
 
 	// 下架：公开列表不含、公开详情 404，管理端仍可读。列表须先断言 200——请求失败（如 429/5xx）解码出
-	// 空列表同样「不含」本轮产品；正向对照是上面同一查询在上架时命中过本轮产品。
+	// 空列表同样「不含」本轮产品；正向对照是相同筛选条件在上架时命中过本轮产品。
 	if err := testkit.SetProductStatus(s.ctx, s.kit, admin, pf.ProductID, "off_shelf"); err != nil {
 		t.Fatalf("下架: %v", err)
 	}
-	offListResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?keyword=" + url.QueryEscape(pf.Name) + "&page_size=50"})
+	offListResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?keyword=" + url.QueryEscape(pf.Name) + "&category=bone-china&page_size=50"})
 	if err != nil {
 		t.Fatalf("下架后列表: %v", err)
 	}
@@ -208,7 +241,6 @@ func TestJourney_ProductDisplayPrice(t *testing.T) {
 		{ShapeCode: "plates", SizeLabel: "10.5in", BasePrice: "100.00", Moq: 1},
 		{ShapeCode: "bowls", SizeLabel: "6in", BasePrice: "50.00", Moq: 1},
 	}, false)
-	// 按 base_price 选定 SKU（管理端详情可能重排 SKU 顺序，不能按创建下标取）。
 	var sku0 string
 	for _, sk := range pf.Skus {
 		if sk.BasePrice == "100.00" {
@@ -218,36 +250,77 @@ func TestJourney_ProductDisplayPrice(t *testing.T) {
 	if sku0 == "" {
 		t.Fatalf("未找到 base_price=100.00 的 SKU")
 	}
+	roundPrice := func(base, region, quality string) string {
+		t.Helper()
+		v, err := testkit.RoundPrice2(base, region, quality)
+		if err != nil {
+			t.Fatalf("独立计算价格: %v", err)
+		}
+		return v
+	}
 
-	// 匿名：region1(1.00) × SGS(1.00)。
 	anon := publicDetail(t, ctx, kit, nil, pf.ProductID, nil)
-	want0, _ := testkit.RoundPrice2("100.00", s.region[1], s.quality[1])
+	want0 := roundPrice("100.00", s.region[1], s.quality[1])
 	testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, anon, sku0), want0)
-
-	// 登录客户 region6(1.20)。
 	c6 := publicDetail(t, ctx, kit, s.custR6, pf.ProductID, nil)
-	want6, _ := testkit.RoundPrice2("100.00", s.region[6], s.quality[1])
-	testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, c6, sku0), want6)
-	// region1 客户。
+	testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, c6, sku0), roundPrice("100.00", s.region[6], s.quality[1]))
 	c1 := publicDetail(t, ctx, kit, s.custR1, pf.ProductID, nil)
 	testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, c1, sku0), want0)
 
-	// quality_standard=5（1.20）对 region6 客户。
-	q5 := 5
-	c6q5 := publicDetail(t, ctx, kit, s.custR6, pf.ProductID, &q5)
-	want6q5, _ := testkit.RoundPrice2("100.00", s.region[6], s.quality[5])
-	testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, c6q5, sku0), want6q5)
+	// 六档质量（0–5）均走真实公开价与下单价格复核。
+	for q := 0; q <= 5; q++ {
+		q := q
+		detail := publicDetail(t, ctx, kit, s.custR6, pf.ProductID, &q)
+		want := roundPrice("100.00", s.region[6], s.quality[q])
+		testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, detail, sku0), want)
+		resp, err := testkit.CreateOrderRaw(ctx, s.custR6, []testkit.OrderItemInput{{SkuID: sku0, Qty: 1, SnapshotPrice: want}}, nil, &q, "e2e price "+kit.RunID, s.f.IdempotencyKey())
+		if err != nil {
+			t.Fatalf("质量 %d 下单: %v", q, err)
+		}
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		created, err := testkit.DecodeCreateOrder(resp)
+		if err != nil {
+			t.Fatalf("质量 %d 下单解码: %v", q, err)
+		}
+		if created.Order.QualityStandard != q {
+			t.Fatalf("订单 quality_standard=%d, want %d", created.Order.QualityStandard, q)
+		}
+		testkit.ExpectDecimalEqual(t, created.Order.TotalAmount, want)
+	}
 
-	// 管理端固定 region1+SGS（不取管理员 JWT region）。
+	// 管理端详情与列表均固定 region 1 + SGS（不取管理员 JWT region）。
 	adResp, err := s.admin.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/products/" + pf.ProductID, BusinessID: pf.ProductID})
 	if err != nil {
 		t.Fatalf("管理端详情 raw: %v", err)
 	}
+	testkit.ExpectStatus(t, adResp, http.StatusOK)
 	var ad map[string]any
 	testkit.DecodeJSON(t, adResp, &ad)
 	testkit.ExpectDecimalEqual(t, skuPriceFromDetail(t, ad, sku0), want0)
 
-	// price_from = 全 SKU 展示价最小值（匿名 region1：50.00）。列表未命中本轮产品时不得静默跳过（found 标志）。
+	adminListResp, err := s.admin.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/products?keyword=" + url.QueryEscape(pf.Name) + "&page_size=50"})
+	if err != nil {
+		t.Fatalf("管理端列表: %v", err)
+	}
+	testkit.ExpectStatus(t, adminListResp, http.StatusOK)
+	var adminList struct {
+		Items []struct {
+			ProductID string `json:"product_id"`
+			PriceFrom string `json:"price_from"`
+		} `json:"items"`
+	}
+	testkit.DecodeJSON(t, adminListResp, &adminList)
+	foundAdmin := false
+	for _, item := range adminList.Items {
+		if item.ProductID == pf.ProductID {
+			foundAdmin = true
+			testkit.ExpectDecimalEqual(t, item.PriceFrom, roundPrice("50.00", s.region[1], s.quality[1]))
+		}
+	}
+	if !foundAdmin {
+		t.Fatalf("管理端列表未命中本轮产品")
+	}
+
 	listResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?keyword=" + url.QueryEscape(pf.Name) + "&page_size=50"})
 	if err != nil {
 		t.Fatalf("列表: %v", err)
@@ -265,8 +338,7 @@ func TestJourney_ProductDisplayPrice(t *testing.T) {
 			continue
 		}
 		found = true
-		wantMin, _ := testkit.RoundPrice2("50.00", s.region[1], s.quality[1])
-		testkit.ExpectDecimalEqual(t, it.PriceFrom, wantMin)
+		testkit.ExpectDecimalEqual(t, it.PriceFrom, roundPrice("50.00", s.region[1], s.quality[1]))
 	}
 	if !found {
 		t.Fatalf("列表未命中本轮产品 %s，price_from 断言未执行", pf.ProductID)
@@ -377,8 +449,12 @@ func TestJourney_ProductMediaNegatives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读资产: %v", err)
 	}
-	if _, err := testkit.PutPresigned(ctx, pr2.UploadURL, "image/jpeg", badRatio); err != nil {
+	put2Status, err := testkit.PutPresigned(ctx, pr2.UploadURL, "image/jpeg", badRatio)
+	if err != nil {
 		t.Fatalf("直传 detail: %v", err)
+	}
+	if put2Status != http.StatusOK {
+		t.Fatalf("直传 detail status=%d want 200", put2Status)
 	}
 	subResp2, err := testkit.SubmitMedia(ctx, kit, admin, "product-media", pf.ProductID, "detail", pr2.ObjectKey)
 	if err != nil {
@@ -397,6 +473,18 @@ func TestJourney_ProductMediaNegatives(t *testing.T) {
 	if detail["detail_image_url"] != nil && detail["detail_image_url"] != "" {
 		t.Fatalf("比例失败后不应有 detail 展示")
 	}
+	for _, tc := range []struct {
+		key  string
+		kind string
+	}{{pr.ObjectKey, "gallery"}, {pr2.ObjectKey, "detail"}} {
+		row, found, err := s.obs.MediaByObjectKey(ctx, tc.key)
+		if err != nil || !found {
+			t.Fatalf("失败判定行不存在: key=%s found=%v err=%v", tc.key, found, err)
+		}
+		if row.Usable || row.JudgedAt == nil || row.Kind != tc.kind {
+			t.Fatalf("失败判定行状态不符: %+v", row)
+		}
+	}
 }
 
 // TestJourney_ProductPromotion 宣传图 + 首页推荐（PR22）：promotion-media 回流 → GET /promotions 非空形态；
@@ -405,7 +493,6 @@ func TestJourney_ProductPromotion(t *testing.T) {
 	s := setupProduct(t)
 	ctx, kit, admin := s.ctx, s.kit, s.admin
 
-	// 宣传图回流。
 	promo, err := testkit.UploadMediaOK(ctx, kit, admin, "promotion-media", "", "gallery", "promo-ok-1.jpg", "image/jpeg")
 	if err != nil {
 		t.Fatalf("宣传图上传: %v", err)
@@ -413,8 +500,6 @@ func TestJourney_ProductPromotion(t *testing.T) {
 	if !promo.Usable {
 		t.Fatalf("宣传图应 usable")
 	}
-	// GET /promotions 非空形态：items[]{object_key,public_url} ≤5，public_url 指向 card 派生图。
-	// 精确键集合断言针对原始响应的每一项（自建 map 自比恒真，证明不了响应键集合）。
 	promoResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/promotions"})
 	if err != nil {
 		t.Fatalf("promotions: %v", err)
@@ -427,25 +512,84 @@ func TestJourney_ProductPromotion(t *testing.T) {
 	if len(promoList.Items) == 0 || len(promoList.Items) > 5 {
 		t.Fatalf("promotions 条数 = %d, want 1..5", len(promoList.Items))
 	}
-	foundPromo := false
+	keys := make([]string, 0, len(promoList.Items))
 	for _, it := range promoList.Items {
 		testkit.ExpectExactKeys(t, it, "object_key", "public_url")
-		if it["object_key"] == promo.ObjectKey {
+		key, ok := it["object_key"].(string)
+		if !ok {
+			t.Fatalf("promotions object_key 非字符串")
+		}
+		keys = append(keys, key)
+	}
+	mediaRows, err := s.obs.MediaByObjectKeys(ctx, keys)
+	if err != nil {
+		t.Fatalf("读宣传图判定行: %v", err)
+	}
+	foundPromo := false
+	var prevTime time.Time
+	for i, it := range promoList.Items {
+		key := keys[i]
+		row, ok := mediaRows[key]
+		if !ok || row.JudgedAt == nil || row.Usable != true {
+			t.Fatalf("宣传图判定行无效: %s", key)
+		}
+		if i > 0 && row.JudgedAt.After(prevTime) {
+			t.Fatalf("宣传图未按 judged_at 倒序")
+		}
+		prevTime = *row.JudgedAt
+		if row.ThumbnailObjectKey == nil || *row.ThumbnailObjectKey == "" {
+			t.Fatalf("宣传图缺 card 派生键: %s", key)
+		}
+		u, err := url.Parse(it["public_url"].(string))
+		if err != nil || !strings.HasSuffix(u.Path, "/"+*row.ThumbnailObjectKey) || !strings.HasSuffix(u.Path, ".card.webp") {
+			t.Fatalf("public_url 未指向 card 派生图: %v", err)
+		}
+		if key == promo.ObjectKey {
 			foundPromo = true
 		}
 	}
 	if !foundPromo {
 		t.Fatalf("promotions 未含本轮宣传图")
 	}
+	ownRow := mediaRows[promo.ObjectKey]
+	ownURL := ""
+	for _, it := range promoList.Items {
+		if it["object_key"] == promo.ObjectKey {
+			ownURL, _ = it["public_url"].(string)
+		}
+	}
+	if ownURL == "" || ownRow.ThumbnailObjectKey == nil {
+		t.Fatalf("本轮宣传图公开 URL 缺失")
+	}
+	st, body, err := testkit.GetPresigned(ctx, ownURL)
+	if err != nil || st != http.StatusOK || len(body) == 0 {
+		t.Fatalf("card 派生图公开读取失败: status=%d err=%v", st, err)
+	}
 
-	// 建两个产品（一个 featured），验证 sort=newest + featured 置顶的相对次序。
-	pfNormal := s.createOnSaleProduct(t, "promo-normal-"+s.f.ClientMsgID(), []testkit.SkuSpec{
+	pfNormal1 := s.createOnSaleProduct(t, "promo-normal1-"+s.f.ClientMsgID(), []testkit.SkuSpec{
 		{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "10.00", Moq: 1},
 	}, false)
+	firstCreated, err := s.obs.ProductCreatedAt(ctx, pfNormal1.ProductID)
+	if err != nil {
+		t.Fatalf("读首个普通产品创建时刻: %v", err)
+	}
+	// 等过创建时间刻度，确保两个普通产品的 created_at 有严格先后。
+	if err := kit.Eventually(ctx, "跨过分割时间刻度", pfNormal1.ProductID, 2*time.Second, func() (bool, string, error) {
+		return time.Now().UTC().Sub(firstCreated) >= 10*time.Millisecond, "", nil
+	}); err != nil {
+		t.Fatalf("等创建时间刻度失败: %v", err)
+	}
+	pfNormal2 := s.createOnSaleProduct(t, "promo-normal2-"+s.f.ClientMsgID(), []testkit.SkuSpec{
+		{ShapeCode: "bowls", SizeLabel: "6in", BasePrice: "10.00", Moq: 1},
+	}, false)
+	secondCreated, err := s.obs.ProductCreatedAt(ctx, pfNormal2.ProductID)
+	if err != nil || !secondCreated.After(firstCreated) {
+		t.Fatalf("两个普通产品创建时刻未递增: %v err=%v", secondCreated, err)
+	}
 	pfFeatured := s.createOnSaleProduct(t, "promo-feat-"+s.f.ClientMsgID(), []testkit.SkuSpec{
 		{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "10.00", Moq: 1},
 	}, true)
-	// sort=newest&limit=20：featured 优先，其后按创建时间倒序。仅断言本轮两产品相对次序。
+
 	sortResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?sort=newest&limit=20"})
 	if err != nil {
 		t.Fatalf("sort=newest: %v", err)
@@ -457,20 +601,32 @@ func TestJourney_ProductPromotion(t *testing.T) {
 		} `json:"items"`
 	}
 	testkit.DecodeJSON(t, sortResp, &sortList)
-	idxNormal, idxFeatured := -1, -1
+	if len(sortList.Items) == 0 || len(sortList.Items) > 20 {
+		t.Fatalf("limit=20 响应条数异常: %d", len(sortList.Items))
+	}
+	idx := map[string]int{}
 	for i, it := range sortList.Items {
-		if it.ProductID == pfNormal.ProductID {
-			idxNormal = i
-		}
-		if it.ProductID == pfFeatured.ProductID {
-			idxFeatured = i
-		}
+		idx[it.ProductID] = i
 	}
-	if idxNormal < 0 || idxFeatured < 0 {
-		t.Fatalf("sort=newest 未含本轮两产品")
+	iF, i2, i1 := idx[pfFeatured.ProductID], idx[pfNormal2.ProductID], idx[pfNormal1.ProductID]
+	if iF < 0 || i2 < 0 || i1 < 0 {
+		t.Fatalf("sort=newest 未含全部本轮产品: %v", idx)
 	}
-	if idxFeatured > idxNormal {
-		t.Fatalf("featured 应置顶（在 normal 之前）: featured=%d normal=%d", idxFeatured, idxNormal)
+	if iF >= i2 || i2 >= i1 {
+		t.Fatalf("推荐顺序应为 featured → 新普通产品 → 旧普通产品: %d, %d, %d", iF, i2, i1)
+	}
+
+	oneResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?sort=newest&limit=1"})
+	if err != nil {
+		t.Fatalf("limit=1: %v", err)
+	}
+	testkit.ExpectStatus(t, oneResp, http.StatusOK)
+	var oneList struct {
+		Items []any `json:"items"`
+	}
+	testkit.DecodeJSON(t, oneResp, &oneList)
+	if len(oneList.Items) != 1 {
+		t.Fatalf("limit=1 应返回 1 条, got %d", len(oneList.Items))
 	}
 }
 

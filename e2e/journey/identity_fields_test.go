@@ -14,6 +14,31 @@ import (
 // 再次拆分；文件名排在 identity_admin_test.go 之后、identity_test.go 之前，保持用例执行顺序不变。
 // 作用对象均为本轮身份，引导管理员只作管理端入口。
 
+func assertMapUTCTimes(t *testing.T, m map[string]any, required, optional []string) {
+	t.Helper()
+	for _, k := range required {
+		s, ok := m[k].(string)
+		if !ok {
+			t.Fatalf("时间字段 %s 缺失或非字符串", k)
+		}
+		testkit.ExpectISO8601UTC(t, s)
+	}
+	for _, k := range optional {
+		v, exists := m[k]
+		if !exists {
+			t.Fatalf("可空时间字段 %s 缺键", k)
+		}
+		if v == nil {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			t.Fatalf("可空时间字段 %s 非字符串或 null", k)
+		}
+		testkit.ExpectISO8601UTC(t, s)
+	}
+}
+
 // TestJourney_IDN008 字段集精确断言（封闭清单）与入参校验（region/language/country/弱口令）。
 func TestJourney_IDN008(t *testing.T) {
 	kit := testkit.New(t)
@@ -46,6 +71,7 @@ func TestJourney_IDN008(t *testing.T) {
 	testkit.ExpectExactKeys(t, meMap, "user_id", "email", "name", "role", "language", "country",
 		"region_id", "region_name", "status", "must_change_password", "sales_id", "cert_id",
 		"cert_status", "cert_issued_at", "created_at")
+	assertMapUTCTimes(t, meMap, []string{"created_at"}, []string{"cert_issued_at"})
 
 	// 登录/刷新响应字段集（U6）：登录 4 键、刷新 3 键（token 必需但不入证据）。
 	loginBody, _ := json.Marshal(map[string]string{"email": cust.Email, "password": cust.PasswordValue()})
@@ -88,6 +114,7 @@ func TestJourney_IDN008(t *testing.T) {
 	}
 	testkit.ExpectExactKeys(t, custList.Items[0], "user_id", "email", "name", "region_id", "country",
 		"language", "status", "sales_id", "sales_bound_at", "created_at")
+	assertMapUTCTimes(t, custList.Items[0], []string{"created_at"}, []string{"sales_bound_at"})
 	// 客户详情（U16）同 10 键。
 	custDetailResp, err := bootstrap.Do(ctx, testkit.RequestSpec{
 		Method: http.MethodGet, Path: "/api/v1/admin/customers/" + cust.UserID, BusinessID: cust.UserID,
@@ -100,6 +127,7 @@ func TestJourney_IDN008(t *testing.T) {
 	testkit.DecodeJSON(t, custDetailResp, &custDetail)
 	testkit.ExpectExactKeys(t, custDetail, "user_id", "email", "name", "region_id", "country",
 		"language", "status", "sales_id", "sales_bound_at", "created_at")
+	assertMapUTCTimes(t, custDetail, []string{"created_at"}, []string{"sales_bound_at"})
 
 	// 员工列表/详情 12 字段 + options 3 字段（U18）。
 	emp, err := testkit.CreateEmployee(ctx, kit, bootstrap, f, "inspector", "idn8emp", testkit.IdentitySpec{})
@@ -115,6 +143,7 @@ func TestJourney_IDN008(t *testing.T) {
 	testkit.DecodeJSON(t, empGetResp, &empMap)
 	testkit.ExpectExactKeys(t, empMap, "user_id", "email", "name", "role", "employee_no", "region_id",
 		"country", "language", "status", "must_change_password", "disabled_at", "created_at")
+	assertMapUTCTimes(t, empMap, []string{"created_at"}, []string{"disabled_at"})
 	// 员工列表项与详情同为 12 键结构（列表 SA 独占）。
 	empListResp, err := bootstrap.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/employees?page_size=5"})
 	if err != nil {
@@ -130,6 +159,7 @@ func TestJourney_IDN008(t *testing.T) {
 	}
 	testkit.ExpectExactKeys(t, empList.Items[0], "user_id", "email", "name", "role", "employee_no", "region_id",
 		"country", "language", "status", "must_change_password", "disabled_at", "created_at")
+	assertMapUTCTimes(t, empList.Items[0], []string{"created_at"}, []string{"disabled_at"})
 
 	// 销售绑定响应（U17 PUT /sales，200 回带变更后客户项）同 10 键。另建本轮销售作绑定目标；用例结束
 	//（含中途失败）经 /status 禁用，避免残留 active 销售影响后续用例的语言自检与自动分配。
@@ -164,8 +194,9 @@ func TestJourney_IDN008(t *testing.T) {
 	testkit.DecodeJSON(t, bindResp, &bindMap)
 	testkit.ExpectExactKeys(t, bindMap, "user_id", "email", "name", "region_id", "country",
 		"language", "status", "sales_id", "sales_bound_at", "created_at")
+	assertMapUTCTimes(t, bindMap, []string{"created_at"}, []string{"sales_bound_at"})
 	if bindMap["user_id"] != cust.UserID || bindMap["sales_id"] != salesEmp.UserID || bindMap["sales_bound_at"] == nil {
-		t.Fatalf("销售绑定响应应回带变更后快照: %v", bindMap)
+		t.Fatalf("销售绑定响应快照不符: user_id=%v sales_id=%v trace=%s", bindMap["user_id"], bindMap["sales_id"], bindResp.RequestTraceID)
 	}
 	optResp, err := bootstrap.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/employees/options?role=inspector"})
 	if err != nil {
@@ -191,6 +222,7 @@ func TestJourney_IDN008(t *testing.T) {
 		t.Fatalf("approve: %v", err)
 	}
 	testkit.ExpectStatus(t, approveResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, approveResp)
 	supDetailResp, err := bootstrap.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/suppliers/" + supID, BusinessID: supID})
 	if err != nil {
 		t.Fatalf("供应商详情: %v", err)
@@ -200,6 +232,7 @@ func TestJourney_IDN008(t *testing.T) {
 	testkit.DecodeJSON(t, supDetailResp, &supMap)
 	testkit.ExpectExactKeys(t, supMap, "user_id", "email", "name", "country", "region_id", "language",
 		"status", "created_at", "tags")
+	assertMapUTCTimes(t, supMap, []string{"created_at"}, nil)
 	tagBody, _ := json.Marshal(map[string]any{"category": "porcelain", "quality_standard": 1})
 	tagResp, err := bootstrap.Do(ctx, testkit.RequestSpec{
 		Method: http.MethodPut, Path: "/api/v1/admin/suppliers/" + supID + "/tags", Body: tagBody,
@@ -257,12 +290,40 @@ func TestJourney_IDN008(t *testing.T) {
 	for _, over := range []map[string]any{{"region_id": 10}, {"language": "xx"}, {"country": "ZZZ"}} {
 		testkit.ExpectError(t, registerWith(over), testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
 	}
-	// 正向对照：同邮箱同 OTP 的全合法体 → 201，且响应为注册 6 键。
+	// 员工创建的 region/language/country 非法值同样逐项 400。
+	for _, over := range []map[string]any{{"region_id": 10}, {"language": "xx"}, {"country": "ZZZ"}} {
+		fields := map[string]any{
+			"email": f.Email("idn8empbad"), "password": f.Password(), "name": "x", "employee_no": f.EmployeeNo(),
+			"role": "sales", "language": "zh", "region_id": 1, "country": "CN",
+		}
+		for k, v := range over {
+			fields[k] = v
+		}
+		body, _ := json.Marshal(fields)
+		r, err := bootstrap.Do(ctx, testkit.RequestSpec{
+			Method: http.MethodPost, Path: "/api/v1/admin/employees", Body: body,
+			Header: http.Header{"Content-Type": []string{"application/json"}},
+		})
+		if err != nil {
+			t.Fatalf("员工入参校验请求: %v", err)
+		}
+		testkit.ExpectError(t, r, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
+	}
+
+	weakMessages := []string{
+		"password too weak: 10-128 characters containing letters and digits",
+		"password must be 10-128 characters and contain letters and digits",
+	}
+	weakReg := registerWith(map[string]any{"password": "short"})
+	testkit.ExpectError(t, weakReg, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001, MessageAnyOf: weakMessages})
+
+	// 正向对照放在所有注册负向之后：同邮箱同 OTP 的全合法体仍须 201，证明前述 400 未消耗 OTP。
 	okResp := registerWith(nil)
 	testkit.ExpectStatus(t, okResp, http.StatusCreated)
 	var regMap map[string]any
 	testkit.DecodeJSON(t, okResp, &regMap)
 	testkit.ExpectExactKeys(t, regMap, "user_id", "role", "status", "cert_id", "sales_id", "sales_bind_fallback")
+
 	// 弱口令 → 400 E10⑱（员工创建入口同义文案）。
 	weakBody, _ := json.Marshal(map[string]any{
 		"email": f.Email("idn8weak"), "password": "short", "name": "x", "employee_no": f.EmployeeNo(),
@@ -275,11 +336,5 @@ func TestJourney_IDN008(t *testing.T) {
 	if err != nil {
 		t.Fatalf("弱口令员工创建: %v", err)
 	}
-	testkit.ExpectError(t, weakResp, testkit.ErrorWant{
-		HTTP: http.StatusBadRequest, Code: 40001,
-		MessageAnyOf: []string{
-			"password too weak: 10-128 characters containing letters and digits",
-			"password must be 10-128 characters and contain letters and digits",
-		},
-	})
+	testkit.ExpectError(t, weakResp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001, MessageAnyOf: weakMessages})
 }

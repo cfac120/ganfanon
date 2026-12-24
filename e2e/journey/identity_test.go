@@ -60,6 +60,10 @@ func rawRegisterPoP(t *testing.T, ctx context.Context, kit *testkit.Kit, f *test
 		t.Fatalf("OTP 发送: %v", err)
 	}
 	testkit.ExpectStatus(t, otpResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, otpResp)
+	if err := kit.Budget.RecordOTPSendCompleted(email); err != nil {
+		t.Fatalf("校正 OTP 完成时刻: %v", err)
+	}
 	mailpit := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
 	msg, err := mailpit.WaitForMessage(ctx, kit.RunID, email, "Your verification code", testkit.AsyncConvergeBudget)
 	if err != nil {
@@ -135,6 +139,9 @@ func TestJourney_IDN001(t *testing.T) {
 	if exists, err := obs.UserExistsByEmail(ctx, emailBadSig); err != nil || exists {
 		t.Fatalf("PoP 签名不符不应落 users 行: exists=%v err=%v", exists, err)
 	}
+	if certExists, err := obs.CertExistsByEmail(ctx, emailBadSig); err != nil || certExists {
+		t.Fatalf("PoP 签名不符不应签发证书: exists=%v err=%v", certExists, err)
+	}
 
 	// PoP 负向②：公钥模长 <2048 → 400 + 审计 pop_invalid，不落 users 行、不签发证书。
 	key1024, err := rsa.GenerateKey(rand.Reader, 1024)
@@ -145,6 +152,9 @@ func TestJourney_IDN001(t *testing.T) {
 	testkit.ExpectError(t, respShort, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
 	if exists, err := obs.UserExistsByEmail(ctx, emailShort); err != nil || exists {
 		t.Fatalf("短密钥不应落 users 行: exists=%v err=%v", exists, err)
+	}
+	if certExists, err := obs.CertExistsByEmail(ctx, emailShort); err != nil || certExists {
+		t.Fatalf("短密钥不应签发证书: exists=%v err=%v", certExists, err)
 	}
 
 	// 两条 PoP 负向各落一条审计 action=register result=pop_invalid（L18/L19）。该动作的审计主体是
@@ -204,7 +214,8 @@ func TestJourney_IDN001(t *testing.T) {
 func TestJourney_IDN002(t *testing.T) {
 	kit := testkit.New(t)
 	ctx := context.Background()
-	bootstrap := mustBootstrap(t, kit)
+	fx := mustFullFixture(t, kit)
+	bootstrap := fx.Bootstrap
 	f := mustFactory(t, kit)
 
 	tags := []testkit.Tag{{Category: "bone-china", QualityStandard: 1}, {Category: "porcelain", QualityStandard: 2}}
@@ -227,13 +238,13 @@ func TestJourney_IDN002(t *testing.T) {
 		Tags []testkit.Tag `json:"tags"`
 	}
 	testkit.DecodeJSON(t, resp, &detail)
-	if len(detail.Tags) != len(tags) {
-		t.Fatalf("供应商标签数 = %d, want %d", len(detail.Tags), len(tags))
-	}
+	assertTagsEqual(t, detail.Tags, tags)
 
-	// #31：全部 active admin/SA 收（引导管理员为 active SA），ref_id=supplier_id，仅 inbox。
-	if _, err := testkit.WaitInbox(ctx, kit, bootstrap, "#31", sup.UserID, 1, testkit.AsyncConvergeBudget); err != nil {
-		t.Fatalf("#31 供应商注册待审核通知未到引导管理员 inbox: %v", err)
+	// #31：全部 active admin/SA 收（含本轮员工与引导管理员），ref_id=supplier_id，仅 inbox。
+	for _, recipient := range []*testkit.Actor{bootstrap, fx.Admin, fx.SeniorAdmin, fx.DestructiveSA} {
+		if _, err := testkit.WaitInbox(ctx, kit, recipient, "#31", sup.UserID, 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("#31 未到 active admin/SA %s inbox: %v", recipient.UserID, err)
+		}
 	}
 	// #32：供应商本人收审核结果，ref_id=supplier_id，仅 inbox。
 	if _, err := testkit.WaitInbox(ctx, kit, sup, "#32", sup.UserID, 1, testkit.AsyncConvergeBudget); err != nil {
@@ -282,7 +293,7 @@ func TestJourney_IDN003(t *testing.T) {
 		t.Fatalf("员工首登: %v", err)
 	}
 	testkit.ExpectStatus(t, loginResp, http.StatusOK)
-	access, _, err := testkit.DecodeTokens(loginResp)
+	access, refresh, err := testkit.DecodeTokens(loginResp)
 	if err != nil {
 		t.Fatalf("解码首登 token: %v", err)
 	}
@@ -313,6 +324,23 @@ func TestJourney_IDN003(t *testing.T) {
 	testkit.ExpectError(t, blockedResp, testkit.ErrorWant{
 		HTTP: http.StatusConflict, Code: 40900, Message: "please change your initial password first",
 	})
+
+	// 登出允许且 204 无体，随后旧 refresh 失效；再重登完成改密。
+	logoutResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/auth/logout", Header: authHeader})
+	if err != nil {
+		t.Fatalf("首登登出: %v", err)
+	}
+	testkit.ExpectStatus(t, logoutResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, logoutResp)
+	afterLogoutRefresh, err := testkit.RefreshRaw(ctx, kit, refresh)
+	if err != nil {
+		t.Fatalf("首登登出后 refresh: %v", err)
+	}
+	testkit.ExpectError(t, afterLogoutRefresh, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
+	access, _, _, st := loginRaw(t, ctx, kit, email, initialPwd)
+	if st != http.StatusOK {
+		t.Fatalf("登出后以初始口令重登失败: %d", st)
+	}
 
 	// 改密（204）→ 重登 → 恢复全量访问。
 	newPwd := f.Password()
@@ -400,6 +428,10 @@ func TestJourney_IDN004(t *testing.T) {
 		t.Fatalf("重置 OTP 发送: %v", err)
 	}
 	testkit.ExpectStatus(t, sendResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, sendResp)
+	if err := kit.Budget.RecordOTPSendCompleted(cust.Email); err != nil {
+		t.Fatalf("校正直通重置 OTP 完成时刻: %v", err)
+	}
 	mailpit := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
 	msg, err := mailpit.WaitForMessage(ctx, kit.RunID, cust.Email, "Your password reset code", testkit.AsyncConvergeBudget)
 	if err != nil {
@@ -624,6 +656,7 @@ func TestJourney_IDN005(t *testing.T) {
 		t.Fatalf("重复吊销: %v", err)
 	}
 	testkit.ExpectStatus(t, revokeAgain, http.StatusNoContent)
+	testkit.ExpectNoBody(t, revokeAgain)
 	me, err = cust.Me(ctx)
 	if err != nil || me.CertStatus == nil || *me.CertStatus != "revoked" {
 		t.Fatalf("吊销后 me cert_status 应 revoked: %v", err)

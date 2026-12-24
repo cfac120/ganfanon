@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/IBM/sarama"
 	"github.com/cfac120/ganfanon/pkg/jwtx"
 	"github.com/cfac120/ganfanon/pkg/outbox"
+	"github.com/cfac120/ganfanon/services/user-svc/internal/model"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/service"
 	"github.com/cfac120/ganfanon/services/user-svc/internal/store"
 	"github.com/moby/moby/api/types/container"
@@ -223,4 +225,117 @@ func TestIntegration_OutboxWorker_PublishesEvents(t *testing.T) {
 			"SELECT published_at FROM outbox WHERE id = ?", rows[0].ID).Scan(&publishedAt)
 		return err == nil && publishedAt != nil
 	}, 10*time.Second, 200*time.Millisecond, "outbox 行 published_at 必须回填")
+}
+
+// startMockKafka 用 sarama.MockBroker 承接 Worker 的元数据与投递请求，
+// 使并发回归用例不依赖真实 Kafka 容器。
+func startMockKafka(t *testing.T, topic string) []string {
+	t.Helper()
+	broker := sarama.NewMockBroker(t, 0)
+	broker.SetHandlerByMap(map[string]sarama.MockResponse{
+		"ApiVersionsRequest": sarama.NewMockApiVersionsResponse(t),
+		"MetadataRequest": sarama.NewMockMetadataResponse(t).
+			SetBroker(broker.Addr(), broker.BrokerID()).
+			SetLeader(topic, 0, broker.BrokerID()),
+		"InitProducerIDRequest": sarama.NewMockInitProducerIDResponse(t).
+			SetProducerID(1).SetProducerEpoch(0).SetError(sarama.ErrNoError),
+		"ProduceRequest": sarama.NewMockProduceResponse(t).
+			SetError(topic, 0, sarama.ErrNoError),
+	})
+	t.Cleanup(func() { broker.Close() })
+	return []string{broker.Addr()}
+}
+
+// TestIntegration_SupplierReview_ConcurrentWithOutboxClaim 锁定 E2E-DEF-004：
+// Worker 对跨聚合待发布行的认领扫描，与审核事务同事务连续插入两条 Outbox 事件
+// 并发执行时不得触发 MySQL 1213 死锁（本回归为真实 MySQL + 真实 Worker）。
+func TestIntegration_SupplierReview_ConcurrentWithOutboxClaim(t *testing.T) {
+	skipIfShort(t)
+	database := integrationDB(t)
+	st := store.NewMySQLStore(database)
+	txFunc := newTxFunc(database)
+	ctx := t.Context()
+
+	// 迁移必须建成认领前序检查覆盖索引
+	var idxCount int
+	require.NoError(t, database.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM information_schema.statistics
+		 WHERE table_schema = DATABASE() AND table_name = 'outbox' AND index_name = 'idx_aggregate_pending'`).Scan(&idxCount))
+	require.Positive(t, idxCount, "outbox 必须存在 idx_aggregate_pending 覆盖索引")
+
+	// 预置大量跨聚合待发布行，给 Worker claim 制造跨聚合扫描压力
+	for i := 0; i < 80; i++ {
+		_, err := database.ExecContext(ctx,
+			`INSERT INTO outbox (id, aggregate_id, event_type, payload, delivery_attempts, trace_context, created_at)
+			 VALUES (?, ?, 'BacklogEvent', JSON_OBJECT('event_id', ?), 0,
+			         JSON_OBJECT('traceparent', '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'), NOW(3))`,
+			mustUUID(t), mustUUID(t), mustUUID(t))
+		require.NoError(t, err)
+	}
+
+	// 预置待审核供应商，并发走 Review approve（同一事务插入 #32 + supplier.changed）
+	const supplierCount = 16
+	supplierIDs := make([]string, supplierCount)
+	for i := range supplierIDs {
+		u := baseUser(jwtx.RoleSupplier, fmt.Sprintf("review-race-%d@example.com", i))
+		u.Status = model.UserStatusPendingReview
+		supplierIDs[i] = seedUserWithPassword(t, database, st, u, "SupPass123")
+	}
+
+	brokers := startMockKafka(t, "user-events")
+	serializer := outbox.NewDefaultSerializer("user-events", service.EventTypeMap)
+	workerCfg, err := outbox.NewWorkerConfig(
+		outbox.WithKafkaBrokers(brokers...),
+		outbox.WithTableName("outbox"),
+		outbox.WithPollInterval(time.Millisecond),
+		outbox.WithBatchSize(40),
+	)
+	require.NoError(t, err)
+	worker, err := outbox.NewWorker(database, serializer, *workerCfg)
+	require.NoError(t, err)
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	shutdown := worker.Start(workerCtx)
+	t.Cleanup(func() {
+		cancelWorker()
+		shutdown(5 * time.Second)
+	})
+
+	// 确认 Worker 已实际开始认领/投递积压行，再并发发起审核事务以形成锁竞争窗口
+	require.Eventually(t, func() bool {
+		var published int
+		err := database.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM outbox WHERE event_type = 'BacklogEvent' AND published_at IS NOT NULL`).Scan(&published)
+		return err == nil && published > 0
+	}, 5*time.Second, 5*time.Millisecond, "Worker 应已开始处理积压待发布行")
+
+	supplierSvc := service.NewSupplierService(st, nil, txFunc)
+	errs := make(chan error, supplierCount)
+	var wg sync.WaitGroup
+	for _, id := range supplierIDs {
+		wg.Add(1)
+		go func(supplierID string) {
+			defer wg.Done()
+			errs <- supplierSvc.Review(ctx, supplierID, "approve", "", "admin-1")
+		}(id)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err, "Worker 认领与审核事务并发时不得返回锁竞争错误")
+	}
+
+	for _, id := range supplierIDs {
+		var n int
+		require.NoError(t, database.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM outbox
+			 WHERE aggregate_id = ? AND event_type IN ('UserSupplierReviewCompleted', 'UserSupplierChanged')`,
+			id).Scan(&n))
+		require.Equal(t, 2, n, "审核事务必须完整落库两条事件")
+	}
+	require.Eventually(t, func() bool {
+		var pending int
+		err := database.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM outbox WHERE published_at IS NULL`).Scan(&pending)
+		return err == nil && pending == 0
+	}, 5*time.Second, 5*time.Millisecond, "待发布行应由 Worker 处理完毕")
 }

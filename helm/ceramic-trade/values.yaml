@@ -326,10 +326,10 @@ migration:
   # CI 有漂移门禁）；6 个 MySQL 持库服务均已有迁移，新增迁移文件后必须同步上调本值。
   # 序号不要求连续（缺号封存不复用，golang-migrate 按文件名排序应用）。
   expectedVersions:
-    user-svc: 3      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox（未上线合并，历史序号 5-8 已回并 create）
+    user-svc: 4      # 000001_create_users / 000002_create_supplier_tags / 000003_create_outbox / 000004_add_outbox_aggregate_pending_index（未上线合并，历史序号 5-8 已回并 create）
     product-svc: 3   # 000001_create_product_tables（含 media 的 cleanup_claimed_at 与清理扫描索引）/ 000002_create_coupon_tables / 000003_create_consumer_tables
-    order-svc: 3     # 000001_create_order_tables / 000002_create_outbox / 000003_create_consumer_tables
-    sourcing-svc: 3   # 000001_create_sourcing_tables / 000002_create_outbox / 000003_create_consumer_tables
+    order-svc: 4     # 000001_create_order_tables / 000002_create_outbox / 000003_create_consumer_tables / 000004_add_outbox_aggregate_pending_index
+    sourcing-svc: 4  # 000001_create_sourcing_tables / 000002_create_outbox / 000003_create_consumer_tables / 000004_add_outbox_aggregate_pending_index
     payment-svc: 1   # 000001_create_payment_tables
     ca-svc: 5        # 000001_create_certificates + 000002_create_ca_root + 000004_create_contracts + 000005_create_signatures（序号 3 空缺：原 000003_alter_certificates_as_of 在未建库窗口内已删除、列变更并入 000001 / 000002）
   # batch 1: 无跨服务 schema 依赖；同权重 hook 仍按名称逐个创建并等待完成，实际串行迁移（DP3）
