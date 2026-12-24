@@ -34,3 +34,13 @@ user-svc 日志根因：
 - `pkg/outbox/ddl.go` 与 `services/{user-svc,order-svc,sourcing-svc}/migrations/000004_add_outbox_aggregate_pending_index.{up,down}.sql`：新增 outbox 认领前序检查覆盖索引 `(aggregate_id, published_at, created_at, id)`；Helm 迁移副本、`expectedVersions`（三服务 3→4）与 CI `check *_db 4` 同步更新。
 - 新增真实 MySQL 并发回归 `services/user-svc/internal/integration/outbox_test.go::TestIntegration_SupplierReview_ConcurrentWithOutboxClaim`：Worker 持续认领积压行期间并发执行 16 个供应商审核 approve 事务，全部成功且每个事务两条 Outbox 事件完整落库。
 - 已验证：`pkg/outbox` / `pkg` / user-svc / order-svc / sourcing-svc 单元测试、三服务迁移 up/down、user-svc 集成回归、sourcing-svc Outbox 聚合顺序回归均通过；重建并重启三服务后完整 `make e2e`（RunID `s7def005`）全绿，`e2e/internal/testkit`、`e2e/smoke`、`e2e/journey` 全部通过，`EXIT=0`（证据 `tmp/e2e/s7def005`、`tmp/e2e/s7def005.make-e2e.log`）。
+
+## 回归证据事实补记（2026-12-24，阶段 7 复审）
+
+复审发现上文「已回归」所引的回归证据缺少三项事实，补记如下；原失败证据与原成功证据均保留，不改写。
+
+- **修复后的首轮完整运行其实失败**：RunID `s7def004`（2026-12-23，commit `91a1765`，`workspace_dirty: true`，8 个业务镜像与 `s7def005` 的逐个相同）`make e2e` → `TestJourney_ProductPromotion` FAIL（`推荐顺序应为 featured → 新普通产品 → 旧普通产品: 0, 19, 0`），`journey` 1567.2s，`make` Error 1、`EXIT=2`。证据 `tmp/e2e/s7def004`、`tmp/e2e/s7def004.make-e2e.log`。**与本缺陷无关**：被测镜像即含本修复，失败根因在测试自身——该用例用不带筛选的 `sort=newest&limit=20` 断言本轮产品的相对次序，而历史轮次每轮留下一个在售 featured 产品，窗口被它们占满后本轮普通产品被挤出。该测试缺陷已在阶段 7 复审修复批修正（见 `02` 2026-12-24 追记）。
+- **两次运行之间清理过数据**：据计划所有者 2026-12-24 说明，`s7def004` 之后因 product 库累积了大量历史测试数据，已批准并实施了清理；`s7def005` 是在清理后的库上通过的。清理不是本登记的动作，具体范围以计划所有者的记录为准；2026-12-24 补数前的只读计数为在售产品 26、在售 featured 1。
+- **两轮均无 canary 脱敏扫描记录**：`s7def004`、`s7def005` 都没有对应的 `tmp/e2e/s7-redaction-<RunID>.json`，这两轮的证据只能视为**未扫描**，不得记为 0 命中。（同日较早、早于本修复的 `s7fb481f7` 有扫描记录。）
+- **结论**：本缺陷的回归判定维持 `已回归`——失败的那一轮不是本缺陷复现，两轮的被测镜像相同且均含本修复。补记只更正证据链的完整性：首轮失败的事实、运行间的数据清理、两轮证据未经脱敏扫描。
+- **2026-12-24 复核轮**：按 CI 口径重建带 revision 标签的 8 个业务镜像后，完整 `make e2e`（RunID `s7r2b0d78e35`，commit `0d78e35`，53 个证据头部均 `workspace_dirty: false`、`image_matches_workspace: true`）全绿，`journey` 1711.1s；被测镜像含本修复，本缺陷未复现。证据 `tmp/e2e/s7r2b0d78e35`、`tmp/e2e/s7r2b0d78e35.make-e2e.log`；脱敏扫描 161 个文件 8052 行 0 命中（canary 8 值）。

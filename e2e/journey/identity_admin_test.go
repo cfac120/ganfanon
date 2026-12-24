@@ -92,11 +92,13 @@ func registerPendingSupplier(t *testing.T, ctx context.Context, kit *testkit.Kit
 	return email, password, out.UserID
 }
 
-// loginRaw 以邮箱口令登录，返回 access/refresh 与 must_change_password。
+// loginRaw 以邮箱口令登录，返回 access/refresh 与 must_change_password；status 为最终结果：
+// 登录非 200 回登录状态码，登录 200 但 Me 探针 4 次均非 200 回最后一次探针的真实状态码。
 func loginRaw(t *testing.T, ctx context.Context, kit *testkit.Kit, email, password string) (access, refresh string, mustChange bool, status int) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"email": email, "password": password})
 	// 宿主时钟回拨（环境问题②）可能使 RevokeAll 后重登 token 出生即吊销，以 Me 探针 + 有界重试鲁棒处理。
+	var lastProbe int // 循环体必经 Me 探针，返回前必有赋值
 	for attempt := 0; attempt < 4; attempt++ {
 		resp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodPost, Path: "/api/v1/auth/login", Body: body,
@@ -132,9 +134,11 @@ func loginRaw(t *testing.T, ctx context.Context, kit *testkit.Kit, email, passwo
 		if meResp.Status == http.StatusOK {
 			return access, refresh, v.MustChangePassword, http.StatusOK
 		}
+		lastProbe = meResp.Status
 		testkit.WaitNextSecond() // 跨过当前秒后重登再探（有界等待至跨秒，不用固定 sleep；裁定 R7）
 	}
-	return "", "", false, http.StatusUnauthorized
+	// 登录 4 次均 200 而 Me 探针始终非 200：回最后一次探针的真实状态，供调用方归因（不写死 401）。
+	return "", "", false, lastProbe
 }
 
 // loginErrorRaw 以邮箱口令登录并返回原始响应（不重试、不解码 token），供登录负向断言使用：
@@ -389,6 +393,23 @@ func TestJourney_IDN007(t *testing.T) {
 	// ② 供应商 reject（reason 必填）/ 启用 / pending_review 误走 /status / 标签幂等。
 	t.Run("supplier_reject_enable_tags", func(t *testing.T) {
 		email, password, supID := registerPendingSupplier(t, ctx, kit, f, "idn7sup")
+		// 管理端详情读回 status：状态迁移须落到读取面，不能只凭写端点 204 与登录 403 间接推断。
+		supplierStatus := func() string {
+			t.Helper()
+			detailResp, err := admin.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/admin/suppliers/" + supID, BusinessID: supID})
+			if err != nil {
+				t.Fatalf("供应商详情: %v", err)
+			}
+			testkit.ExpectStatus(t, detailResp, http.StatusOK)
+			var detail struct {
+				Status string `json:"status"`
+			}
+			testkit.DecodeJSON(t, detailResp, &detail)
+			return detail.Status
+		}
+		if got := supplierStatus(); got != "pending_review" {
+			t.Fatalf("注册后供应商详情 status = %q, want pending_review", got)
+		}
 		// reject 缺 reason → 400。
 		noReason, _ := json.Marshal(map[string]string{})
 		resp, err := admin.Do(ctx, testkit.RequestSpec{
@@ -410,6 +431,9 @@ func TestJourney_IDN007(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
 		testkit.ExpectNoBody(t, resp)
+		if got := supplierStatus(); got != "disabled" {
+			t.Fatalf("reject 后供应商详情 status = %q, want disabled", got)
+		}
 		// reject 后供应商禁用不可登录（403 E10⑧，错误信封齐查）；#32（收件人=供应商本人）在启用后
 		// 连同启用 #32 一并断言。
 		testkit.ExpectError(t, loginErrorRaw(t, ctx, kit, email, password), testkit.ErrorWant{
@@ -425,6 +449,9 @@ func TestJourney_IDN007(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
 		testkit.ExpectNoBody(t, resp)
+		if got := supplierStatus(); got != "active" {
+			t.Fatalf("启用后供应商详情 status = %q, want active", got)
+		}
 		// 审计 supplier_enabled / recovered_from_rejected：resource=supplier:<id>（本轮定位键）+ 附加 operator_id。
 		supDocs, err := kit.WaitAuditLog(ctx, "recovered_from_rejected 审计", supID, map[string]string{
 			"service": "user-svc", "action": "supplier_enabled", "result": "recovered_from_rejected",

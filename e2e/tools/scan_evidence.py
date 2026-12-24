@@ -69,8 +69,10 @@ PATTERNS: dict[str, re.Pattern[str]] = {
         r"|[a-z0-9]+(?:" + _SUFFIX_SECRET + r")"
     ),
     "private_key_or_cert_pem": re.compile(r"-----BEGIN (?:RSA |EC |ENCRYPTED )?(?:PRIVATE KEY|CERTIFICATE)-----"),
+    # 证据行是 json.Marshal 后的文本：`?` 与 `=` 不转义，`&` 转义为字面量 \u0026（反斜杠 + u0026），
+    # 分隔符须同时认两种形态，否则第二个及之后的凭据参数整类漏检。值到反斜杠/引号/空白为止。
     "url_credential_param": re.compile(
-        r"(?i)[?&](?:token|access_token|refresh_token|pay_token|jwt|signature|x-amz-signature|x-amz-credential|"
+        r"(?i)(?:[?&]|\\u0026)(?:token|access_token|refresh_token|pay_token|jwt|signature|x-amz-signature|x-amz-credential|"
         r"x-amz-security-token|awsaccesskeyid)=" + _NOT_REDACTED + r"([^&\s<>\"'\\]+)"
     ),
     "url_userinfo": re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@\"\\]+:" + _NOT_REDACTED + r"([^@\s/\"\\]+)@"),
@@ -104,6 +106,10 @@ SELFTEST_DIRTY = [
     ("private_key_or_cert_pem", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"),
     ("url_credential_param", "WS 拨号 ws://127.0.0.1:8089/ws/chat?token=abc.def.ghi 失败"),
     ("url_credential_param", "https://localhost:9000/b/k?X-Amz-Signature=deadbeef"),
+    # 以下为证据行实际形态（Go json.Marshal 转义后）：凭据参数排在 \u0026 之后。
+    ("url_credential_param", r'{"msg":"WS 拨号 ws://127.0.0.1:8089/ws/chat?chat_id=c-1f3a\u0026token=abc.def.ghi: bad handshake"}'),
+    ("url_credential_param", r'{"body":"{\"upload_url\":\"https://localhost:9000/b/k?X-Amz-Algorithm=AWS4-HMAC-SHA256\u0026X-Amz-Signature=deadbeef\"}"}'),
+    ("url_credential_param", r'{"msg":"redirect to /cb?state=s1\u0026token=abc\u0026next=/x"}'),
     ("url_userinfo", "https://user:hunter2@example.invalid/x"),
     ("mysql_dsn_password", "e2e_ro_user:secretpw@tcp(127.0.0.1:3306)/user_db"),
     ("sensitive_header", r'{"headers":{"Set-Cookie":"sid=abc123"}}'),
@@ -120,6 +126,8 @@ SELFTEST_CLEAN = [
     r'{"body":"{\"email\":\"e***@example.invalid\",\"code\":40001,\"message\":\"x\",\"trace_id\":\"t\"}"}',
     r'{"value":{"email":"e***@example.invalid","self_healed":true}}',
     "WS 拨号 ws://127.0.0.1:8089/ws/chat?token=[REDACTED]: bad handshake",
+    r'{"msg":"WS 拨号 ws://127.0.0.1:8089/ws/chat?chat_id=c-1f3a\u0026token=[REDACTED]: bad handshake"}',
+    r'{"body":"{\"upload_url\":\"https://localhost:9000/b/k?X-Amz-Credential=[REDACTED]\u0026X-Amz-Signature=[REDACTED]\u0026X-Amz-Expires=300\"}"}',
     r'{"headers":{"Content-Type":"application/json","Set-Cookie":"[REDACTED]"}}',
     "e2e_ro_user:[REDACTED]@tcp(127.0.0.1:3306)/user_db",
     r'{"body":"{\"user_id\":\"u1\",\"name\":\"E2E custa fixA6539f1\",\"employee_no\":\"E2E-fixA6539f1-7\"}"}',

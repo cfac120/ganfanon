@@ -47,10 +47,10 @@ prep_rc=$?
 if [ "$prep_rc" -ne 0 ]; then exit "$prep_rc"; fi
 
 echo "RunID=$RUN_ID"
-(cd "$ROOT/e2e" && GOWORK=off go test -json -p=1 -count=1 -timeout=30m ./journey > "$ROOT/$JSON")
+(cd "$ROOT/e2e" && GOWORK=off go test -json -p=1 -count=1 -timeout=40m ./journey > "$ROOT/$JSON")
 go_rc=$?
 
-python3 "$ROOT/e2e/tools/check_go_test.py" --expect-package journey --require "$(cat "$REQUIRE")" < "$JSON"
+python3 "$ROOT/e2e/tools/check_go_test.py" --expect-package journey --min-pass journey=39 --require "$(cat "$REQUIRE")" < "$JSON"
 check_rc=$?
 
 python3 "$ROOT/e2e/tools/scan_evidence.py" --self-test

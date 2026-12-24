@@ -130,3 +130,14 @@
 复核命令：`cd services/payment-svc && go test -tags=integration -count=1 -run '^TestIntegration_ConfirmFailedRetryIsIdempotent$' ./internal/integration`。
 
 **实测结果（2026-12-23）**：同一命令以 `go test -tags=integration -count=1 -v` 执行通过（两次完整运行均 PASS；用于留档的第二次 RunID `payment-retry-20261223T090428Z`），用例耗时 11.74s，包耗时 11.774s，`pipeline_exit=0`。证据文件前三行记录 commit `11c2c59cde5ec3dc5809e2cb42a3b47c4cff760e` 与 `workspace_dirty=true`，文件为 `tmp/e2e/payment-retry-integration.log`。该测试使用 testcontainers 独立 MySQL/Redis 容器和临时数据库并在结束后清理，未清空共享业务库。据此状态恢复为 `已回归`。
+
+## 复核更正（2026-12-24，阶段 7 复审）
+
+只更正两处与现状不符的指引，结论与状态不变。
+
+- **回归入口路径**：§回归方式写的 `bash tmp/e2e/run-s7.sh` 是未入库的本地副本路径。入库入口是 `E2E_ENV_FILE=<本地环境脚本> bash e2e/tools/run_s7.sh`（journey 整轮 + `check_go_test.py` 守卫 + canary 脱敏扫描），完整套件为 `make e2e`。
+- **调用点数目**：§回归方式「全部 7 处 `PayDepositUntilSuccess` 调用点」是 2026-12-22 的计数。2026-12-24 复核为 `journey` 8 处（`order_payment_test.go` 2、`notify_test.go` 2，`coupon_test.go` / `jaeger_test.go` / `order_pay_test.go` / `sourcing_test.go` 各 1）与 `timetravel` 1 处。
+
+## E2E 侧尝试数观察（2026-12-24，阶段 7 复审 R2）
+
+复核轮 `s7r2b0d78e35`（commit `0d78e35`，完整 `make e2e`）的 `pay_deposit_attempts` 共 8 条：`attempts=1` 6 条、`attempts=2` 2 条，无 ≥3。`attempts=2` 是一次 FAILED 后同单同 token 重试成功（200 + `FAILED`，随后 200 + `SUCCESS`），不覆盖「第 2 次仍为 FAILED」的原缺陷分支（需 ≥3 次尝试）。结论不变：E2E 不构成本缺陷的回归证据，回归依据仍是 `TestIntegration_ConfirmFailedRetryIsIdempotent`；状态维持 `已回归`。

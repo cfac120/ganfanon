@@ -241,18 +241,28 @@ func TestJourney_ORD004(t *testing.T) {
 	// 旧价（quality1）但提交 quality2 → 服务端按 quality2 实时价复核不一致。
 	oldPriceItems := s.itemsFor(t, pf, cust.RegionID, 1, 1)
 	q2 := 2
+	// quality2 实时价按种子系数独立重算，用于核对差异行（期望值不取自响应）。
+	newPriceItems := s.itemsFor(t, pf, cust.RegionID, 2, 1)
 	resp, err := testkit.CreateOrderRaw(ctx, cust, oldPriceItems, nil, &q2, addr, idemKey)
 	if err != nil {
 		t.Fatalf("价格复核: %v", err)
 	}
 	m := testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40002})
+	// 差异行（E5：只含 sku_id / server_price / moq）：单 SKU 恰 1 行，服务端价等于独立重算的 quality2 价。
 	details, _ := m["details"].([]any)
-	if len(details) == 0 {
-		t.Fatalf("price mismatch 应回带差异行 details")
+	if len(details) != 1 {
+		t.Fatalf("price mismatch 应恰回 1 行差异（单 SKU）: %d", len(details))
+	}
+	diffRow, ok := details[0].(map[string]any)
+	if !ok {
+		t.Fatalf("差异行须为对象: %T", details[0])
+	}
+	testkit.ExpectExactKeys(t, diffRow, "sku_id", "server_price", "moq")
+	if diffRow["sku_id"] != pf.Skus[0].SKUID || diffRow["server_price"] != newPriceItems[0].SnapshotPrice || diffRow["moq"] != float64(pf.Skus[0].Moq) {
+		t.Fatalf("差异行与独立重算不符: %v（want sku=%s server_price=%s moq=%d）", diffRow, pf.Skus[0].SKUID, newPriceItems[0].SnapshotPrice, pf.Skus[0].Moq)
 	}
 	// 无订单与支付副作用；随后用同键正确价重提成功（证明键未消耗）。
 	expectNoOrderEffects(t, ctx, obs, idemKey)
-	newPriceItems := s.itemsFor(t, pf, cust.RegionID, 2, 1)
 	of, err := testkit.NewOrderFlow(ctx, kit, cust, newPriceItems, nil, &q2, addr, idemKey)
 	if err != nil {
 		t.Fatalf("同键新价应成功（键未消耗）: %v", err)
@@ -344,20 +354,33 @@ func TestJourney_ORD005(t *testing.T) {
 	if err := testkit.SetProductStatus(ctx, kit, s.admin, bigPf.ProductID, "on_sale"); err != nil {
 		t.Fatalf("上架大额: %v", err)
 	}
-	couponID := issueCouponTo(t, s, cust, "0.5", []string{"bone-china"})
-	bigItems := s.itemsFor(t, bigPf, cust.RegionID, 1, 1)
+	// 固定区域 1（种子系数 1.00）的客户：单价恰为 6000000000.00，两行券额与净额各 6000000000.00，
+	// 均在 DECIMAL(12,2) 上限内，仅 Σ 原价 12000000000.00 超限。客户区域随机（种子系数 1.05–1.25）时
+	// 单价随区域放大，实际金额与上面的数字不符、距上限的余量也随轮次变化。
+	bigCust, _, err := testkit.RegisterCustomer(ctx, kit, s.f, "ord5big", testkit.IdentitySpec{RegionID: 1}, fx.SalesA.EmployeeNo)
+	if err != nil {
+		t.Fatalf("注册区域 1 客户: %v", err)
+	}
+	couponID := issueCouponTo(t, s, bigCust, "0.5", []string{"bone-china"})
+	bigItems := s.itemsFor(t, bigPf, bigCust.RegionID, 1, 1)
 	bigKey := s.f.IdempotencyKey()
-	resp, err = testkit.CreateOrderRaw(ctx, cust, bigItems, &couponID, nil, addr, bigKey)
+	resp, err = testkit.CreateOrderRaw(ctx, bigCust, bigItems, &couponID, nil, addr, bigKey)
 	if err != nil {
 		t.Fatalf("Σ溢出下单: %v", err)
 	}
 	testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
 	expectNoOrderEffects(t, ctx, obs, bigKey)
 	overflowTrace := resp.RequestTraceID
-	// 键未消耗：同键换合法体（单行）重提成功。
-	singleItems := []testkit.OrderItemInput{bigItems[0]}
-	if _, err := testkit.NewOrderFlow(ctx, kit, cust, singleItems, &couponID, nil, addr, bigKey); err != nil {
+	// 键未消耗：同键换合法体（单行）重提成功；落库金额 6000000000.00 − 3000000000.00，印证单价未被区域系数放大。
+	bigFlow, err := testkit.NewOrderFlow(ctx, kit, bigCust, bigItems[:1], &couponID, nil, addr, bigKey)
+	if err != nil {
 		t.Fatalf("Σ溢出后同键合法体应成功（键未消耗）: %v", err)
+	}
+	if bigRow, found, rerr := obs.OrderByID(ctx, bigFlow.OrderID); rerr != nil || !found {
+		t.Fatalf("读单行大额订单: %v found=%v", rerr, found)
+	} else {
+		testkit.ExpectDecimalEqual(t, bigRow.CouponAmount, "3000000000.00")
+		testkit.ExpectDecimalEqual(t, bigRow.TotalAmount, "3000000000.00")
 	}
 
 	// 无效券（品类不符）→ 40004，文案锁 E10⑭；审计 coupon_invalid。

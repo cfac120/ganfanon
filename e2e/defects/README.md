@@ -76,3 +76,68 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 | E2E-DEF-003 | 需求侧核实（`requirements.md:1081` 明确 200 + `{payment_no, status: FAILED}` 且 FAILED 可同单重试 → **确认为产品缺陷**，原「若需求确为 409 则改判文档澄清」分支不成立）；`payment-svc` 全仓 4 条 `UPDATE` 逐条核查，**无其他「列值未变化」风险**；分级保持 **S3** 不动 | 三轮 E2E 未覆盖原分支的复审发现后，已用真实 MySQL 隔离库完成 `TestIntegration_ConfirmFailedRetryIsIdempotent`（决策序列 FAILED→FAILED→SUCCESS、两次 `result=failed` 审计、无 `rejected`、第三次 SUCCESS 且一次成功事件），退出码 0 | `已回归` |
 
 > **2026-12-23 复审与回归记录**：三轮 E2E 的 `pay_deposit_attempts` 均无 `attempts≥3`，不能证明覆盖原分支，故当时曾回退为待回归；随后新增真实 DB 用例 `services/payment-svc/internal/integration/confirm_retry_integration_test.go` 并执行通过。回执：`tmp/e2e/payment-retry-integration.log`，RunID `payment-retry-20261223T090428Z`，commit `11c2c59cde5ec3dc5809e2cb42a3b47c4cff760e`（工作区 dirty，证据头部已记录），`pipeline_exit=0`。
+
+## 回归登记（2026-12-24，阶段 7 复审 R2 复核轮）
+
+**被测构建**：按 CI 口径 `make proto`、`make swag` 后顺序重建 8 个业务镜像并打 `org.opencontainers.image.revision`，`make compose-up-wait` 重启。各轮写下的全部证据头部（完整轮各 53 个，中断轮 23 个）均为 `workspace_dirty: false`、`image_revision_known: true`、`image_matches_workspace: true`（`openapi.json` sha256 `7e53dab7…`、`proto/gen` 树 sha256 `4d883bfb…`）。
+
+**数据前置**：B1（推荐排序用例）的复核需要「历史 featured 占满首页窗口」的条件；清理后的 product 库在补数前只有 1 个在售 featured。经公开 API 补 25 个在售 featured 产品（计划所有者批准，RunID `s7seed97faae`，在售 featured 1 → 26）。
+
+| RunID | commit | 结果 | 说明 |
+|---|---|---|---|
+| `s7r20d78e35` | `0d78e35` | **无结论** | internal / smoke 通过后，journey 跑到第 7 个用例时随会话中断被一并终止（06:19Z）。证据保留；脱敏扫描 71 个文件 2254 行 0 命中 |
+| `s7r2b0d78e35` | `0d78e35` | **全绿**，`EXIT=0` | `internal/testkit` ok 20.5s、`smoke` ok 7.2s、`journey` ok 1711.1s（`-timeout=30m` 的 95.1%）。14 个 smoke 与 39 个 journey 用例全部执行，0 FAIL、0 SKIP；脱敏扫描 161 个文件 8052 行 0 命中（canary 8 值，自检 20 脏 / 15 干净） |
+| `s7r2c71c718d` | `71c718d` | **FAIL**，`EXIT=2` | journey 39 个用例中 20 个在 fixture 构建处 BLOCKED（见下 N2），其余 19 个通过；`journey` 887.6s。首发证据保留；脱敏扫描 165 个文件 5554 行 0 命中。与被测产品代码、与复审修复项均无关 |
+| `s7r2cc2e3490` | `c2e3490` | **FAIL**，`EXIT=2` | 解锁并上调 `-timeout=40m` 后在分支尖端重跑：journey 39 个用例中 38 个通过、1 个失败（`TestJourney_NotifyInboxOnlyNoFrame`，见下 N3）；`journey` 1668.4s（上限的 69%）。证据保留；脱敏扫描 164 个文件 7906 行 0 命中 |
+| `s7r2f3588a0` | `f3588a0` | **全绿**，`EXIT=0` | N3 裁定后清空数据卷、重建一次性可丢弃环境，在分支尖端重跑（环境与前置见下节）：`internal/testkit` ok 19.9s、`smoke` ok 7.5s、`journey` ok 1452.5s（`-timeout=40m` 的 60.5%）。14 个 smoke 与 39 个 journey 用例全部执行，0 FAIL、0 SKIP；53 个证据头部均 `workspace_dirty: false`、`image_matches_workspace: true`；证据内 0 个 5xx 响应；脱敏扫描 161 个文件 6792 行 0 命中（canary 8 值，自检 20 脏 / 15 干净） |
+
+| 编号 | 本次动作 | 回归证据 | 状态 |
+|---|---|---|---|
+| E2E-DEF-003 | 读复核轮 `s7r2b0d78e35` 的 `pay_deposit_attempts`：8 条为 {1 次: 6、2 次: 2}，无 ≥3——未命中「连续两次 FAILED」的原缺陷分支，E2E 仍不构成该缺陷的回归证据；回归依据仍为真实 MySQL 集成用例 | `tmp/e2e/s7r2b0d78e35/*.state.jsonl` | `已回归`（不变） |
+| E2E-DEF-004 | `s7r2b0d78e35` 整轮通过，被测镜像含本修复且 revision 标签与 commit 一致；本缺陷未复现 | `tmp/e2e/s7r2b0d78e35`、`tmp/e2e/s7r2b0d78e35.make-e2e.log` | `已回归` |
+
+**测试代码侧的新发现**（不属产品缺陷，按登记口径直接修，此处只留线索）：
+
+- **N1　区域缺省发券逐张回查**（`TestJourney_CouponIssueUseRedeem`，`91a1765` 引入）：区域缺省发放覆盖该区域全部在册客户（纪律 3 不删历史，2026-12-24 实测单次 321–332 张），用例此前对发放回执中的每个 `coupon_id` 各发一次 `GET /coupons/available` 直到命中目标客户，耗时随历史客户数线性增长：`s7f6ff795` 2 次 / 23.0s → `s7def005` 226 次 / 79.5s → `s7r2b0d78e35` 304 次 / 101.1s。已修（commit `71c718d`）：有界轮询读取一次目标客户的可用券、按 `template_id` 判定并核对该券在发放回执内。验证：定向 `s7fix71c718d` PASS 26.7s（`available` 3 次）；变异 `s7mut1c914e` 转红；整轮 `s7r2c71c718d` 中 25.9s。
+- **N2　空闲语言位被历史轮次占满**：fixture 构造无绑定客户 D 要求「存在未被 active 销售占用的非 en 语言」（自动分配按语言两级匹配）。`TestJourney_IDN005` 创建的 `idn5emp` 是在岗销售且语言随机，用例结束后不收尾；只读核查（2026-12-24）：12 种非 en 语言全部被占用，冷门语言的在岗销售**全部**来自 `idn5emp`（21 个，全部在岗）。`s7r2c71c718d` 中该用例抽到最后一种空闲语言 `bn`，其后 20 个依赖完整 fixture 的用例全部 BLOCKED。已修（commit `f8a1599`）：按 IDN008 对 `idn8sales` 的既有做法在 `t.Cleanup` 经 `/status` 禁用。验证：定向 `s7fixf8a1599` PASS 16.1s，只读核查该轮 `idn5emp` 结束后 `status=disabled`；整轮 `s7r2cc2e3490` 中 39 个用例的 fixture 均可构造。
+
+**N3　通知扇出随历史累积，notify-svc 饱和使异步收敛超出预算**（2026-12-24，`s7r2cc2e3490` 首发失败；**基础设施 / 计划口径问题，2026-12-24 已裁定**）：
+
+- **现象**：`TestJourney_NotifyInboxOnlyNoFrame` 等待供应商的 #32（approve + 启用各一条）45s 内未到（`matched=0 want>=2`）。两条 #32 均投递成功，只是迟到：approve 08:44:50.699Z → `notify_deliver success` 08:45:47.867Z（57.2s）；启用 08:44:50.863Z → 08:45:49.369Z（58.5s）；`AsyncConvergeBudget` 45s 于 08:45:36 到期。
+- **根因**：notify-svc 在同一窗口被扇出通知占满——08:44:30–08:45:40 约 70s 内写入 **#31 inbox 约 17,265 条**、#7 inbox / email 各 2,775 条。#31（供应商注册待审）发给全部在岗 admin/SA，只读核查该类账号已累积到 **1,964** 个（今日 +319，每个完整轮 +87）；该用例内注册 8 个供应商即触发约 1.57 万条。#32 事件排在同一消费队列之后。
+- **性质**：投递全部成功、无丢失，不是产品功能缺陷；与 2026-12-22 追记的 #7 扇出同族——纪律 3 不删历史，而 #31 / #7 / #26 都是按全库目标扇出的通知。区别是当时只影响断言通道，现在已把别的通知挤出收敛预算。测试从首次注册到 #32 等待结束共 89s，#32 在第 100s 送达；admin/SA 每轮 +87，每轮再慢约 6s——第一轮（少约 180 个）恰好挤进预算，之后在该环境上会稳定失败。
+- **未做**：未重跑，未改 `AsyncConvergeBudget`，未改用例结构。处置需要裁定：给扇出目标设上界（一次性清理累积的在岗 admin/SA、供应商、客户，并让 fixture 在用例结束时禁用本轮身份），或改用一次性可丢弃环境（总述 §4.2 profile 表对 journey 的原设定），或产品侧提高扇出吞吐（不在 `e2e/` 范围）。
+- **处置（2026-12-24）**：计划所有者裁定改用一次性可丢弃环境，并确认直接清空数据卷、不备份。重建后在分支尖端跑的完整轮 `s7r2f3588a0` 全绿，该用例 PASS 42.4s，#32 自 approve / 启用到入箱各 4.3s（见下节）。成因未变——扇出规模仍随历史累积，只是历史被清零后重新开始计数。
+
+> **环境现状（2026-12-24 第三轮后，待计划所有者裁定）**：N2 的解锁已按计划所有者裁定执行——经管理端 `/status` 禁用 21 个历史 `idn5emp`（RunID `s7unlock`，可逆），只读复核空闲的非 en 语言恢复为 10 种。当前的新阻塞是 N3：在岗 admin/SA 1,964、供应商 3,466、客户 3,487，通知扇出规模已使 `TestJourney_NotifyInboxOnlyNoFrame` 的 #32 等待稳定超出 45s 预算。在该共享环境上，分支尖端目前只有 38/39 的整轮结果；最近一次全绿的完整轮是 `s7r2b0d78e35`（commit `0d78e35`，不含 N1 / N2 修复）。**2026-12-24 第四轮后更新**：该共享环境的数据卷已按裁定清空，现状见文末「环境现状（2026-12-24 第四轮后）」。
+
+## 环境重建与第四轮（2026-12-24，一次性可丢弃环境）
+
+**裁定**：N3 的处置由计划所有者选定为「改用一次性可丢弃环境」，并确认**直接清空、不备份**。上一节「环境现状」描述的共享数据（在岗 admin/SA 1,964、供应商 3,466、客户 3,487）连同 RunID `s7unlock` 的 21 个 `idn5emp` 解锁一起随数据卷删除，该解锁不再有可逆的对象；此前各轮的证据目录仍在 `tmp/e2e/`，未受影响。
+
+**重建（按 CI 的全新环境顺序）**：
+
+- 清空前先把 8 个业务镜像按 CI 口径重打到分支尖端 `f3588a0` 并核对标签；随后 `docker compose -f docker-compose.yml down -v`（09:18Z）删除 11 个命名卷、23 个容器、1 个网络，`ceramic-mysql-dev` 未动。
+- `make dev-up` → `make migrate-up`（`MIGRATE_REQUIRE_DSN=1`；user 4 / product 3 / payment 1 / ca 5 / sourcing 4 / order 4）→ `make mongo-init` → `make compose-up-wait FILE=docker-compose.yml TIMEOUT=300`：8 个业务容器全部 healthy，revision 标签均为 `f3588a0`，清空之后代码未再改动。
+- `user-svc-seedadmin` 重建引导管理员，沿用原邮箱与口令；`e2e-bootstrap`（`E2E_ALLOW_DB_BOOTSTRAP=true`、`E2E_ENV_DISPOSABLE=true`，属本次裁定授权的范围）重建 6 个 `e2e_ro_*` 只读账号，口令重新随机生成，只更新本地忽略目录的状态文件与本地环境脚本，未回显。
+- 轮前只读普查（`tmp/e2e/census-fresh-before.txt`）：`users=1`（引导管理员）；产品、订单、寻源、支付的业务表全部 0 行。
+- 数据前置：B1 的复核条件（历史 featured 占满首页窗口）在新环境里不存在，按上一节同一做法经公开 API 补 25 个在售 featured 产品（RunID `s7seed692f5c`，在售 featured 0 → 25）。补数用临时测试文件，用后已删除；该次证据头部 `workspace_dirty: true` 由临时文件所致，只作补数留痕，不作复核证据。引导管理员首登 `must_change_password: true`、轮末配置口令登录 200。脱敏扫描 4 个文件 109 行 0 命中。
+- 本地预算台账（`tmp/e2e/budget.json`）跨轮累计、不随数据卷清空：轮前核对负向登录窗口为空、引导管理员邮箱当日无登录失败记录，未改动台账。
+
+**逐项核对**（证据 `tmp/e2e/s7r2f3588a0`、`tmp/e2e/s7r2f3588a0.make-e2e.log`）：
+
+- **B1**：`TestJourney_ProductPromotion` PASS 4.5s。在 25 个补数的在售 featured 产品存在的前提下，按本轮关键字过滤的列表恰为本轮 3 件，次序为 featured → 新普通产品 → 旧普通产品，`limit=1` 首件是 featured。
+- **N1**：`TestJourney_CouponIssueUseRedeem` 19.4s，`/coupons/available` 3 次。新环境下区域缺省发放只覆盖 1 个客户（`issued_count: 1`），**N1 的大 N 条件在新环境不存在**；N1 修复的验证依据仍是此前的定向运行、变异与共享环境上的 `s7r2c71c718d`。
+- **N2**：`TestJourney_IDN005` PASS 12.9s，收尾的 `/status` 禁用调用 200；轮后只读核查在岗销售只占 `fr`（27）与 `zh`（34）两种语言，即 fixture 固定使用的两种，其余 10 种非 en 语言空闲。
+- **N3**：`TestJourney_NotifyInboxOnlyNoFrame` PASS 42.4s。用例窗口（09:37:43–09:38:26Z）内 notify-svc 共 506 条投递审计（#31 inbox 344、#7 inbox 与 email 各 71、#32 inbox 8；共享环境上同一窗口约 2.3 万条）。被测供应商 approve 09:38:20.752Z → #32 入箱 09:38:25.094Z（4.3s），启用 09:38:20.835Z → 09:38:25.119Z（4.3s），在 45s 预算内（共享环境上为 57.2s / 58.5s）。
+- **E2E-DEF-003**：`pay_deposit_attempts` 8 条全部 `attempts=1`，本轮未抽到 FAILED，未命中原缺陷分支；payment-svc 的 2 条 `confirm_payment result=rejected` 来自 `TestJourney_PAY001` 的两个预期负向（错误 `pay_token` → 400、关单后 confirm → 409）。回归依据仍为真实 MySQL 集成用例，状态不变。
+- **E2E-DEF-004**：166 次供应商 approve 全部 204，证据内 0 个 5xx，8 个业务服务日志在轮次窗口内均无 1213 / Deadlock。未复现，状态不变。
+
+**一次完整轮的累积量**（轮后只读普查，`tmp/e2e/census-fresh-after-r4.txt`）：`users` 535（admin 33、senior_admin 55、customer 157、inspector 29、sales 92 其中在岗 61、supplier 169 其中在岗 167）；`products` 54（在售 featured 26 = 补数 25 + 本轮 1）；`orders` 22、`sourcing_requests` 8、`sourcing_invitations` 619、支付流水 22、证书 327。
+
+**遗留**：
+
+- 历史累积从零重新开始。N3 的时延随在岗 admin/SA 与在岗供应商的数量增长，本轮是重建后的第一轮；环境要保持可用，需要一个固定的重置节奏（每轮或每若干轮重建），由计划所有者确定。本轮没有在同一环境上跑第二轮，增长速度在新环境上未实测。
+- **产品侧观察（未定级，待裁定是否登记）**：`disableSupplier` 的审计 action 复用了 `supplier_master_changed`（`services/user-svc/internal/service/supplier.go:396`；`Edit` 也写这个 action），启用则有独立的 `supplier_enabled`。U19 未规定禁用的审计 action 名，user-svc 单测也未对禁用的审计 action 作断言。后果是审计流水里分不清「禁用供应商」与「编辑供应商主数据」。本轮核对 #32 时点时发现，不影响任何断言。
+
+> **环境现状（2026-12-24 第四轮后）**：本地是 2026-12-24 重建的一次性可丢弃环境，已跑过一个完整轮（`s7r2f3588a0`）；在岗 admin/SA 88 个、在岗供应商 167 个、在册客户 157 个。分支尖端在该环境上有 39/39 的整轮结果。

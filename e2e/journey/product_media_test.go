@@ -369,6 +369,14 @@ func TestJourney_ProductMedia(t *testing.T) {
 	if !det.Usable || det.DetailURL == "" {
 		t.Fatalf("detail 回流应 usable 且有 detail URL: %+v", det)
 	}
+	// 派生图真实生成且可公开读取（与宣传图同口径）：回流响应回带的公开 URL 取回须 200 且非空，
+	// 否则「生成」只有 usable 标记与一个未经验证的地址。
+	for _, img := range []struct{ what, url string }{{"gallery card", gal.ThumbnailURL}, {"detail", det.DetailURL}} {
+		st, body, err := testkit.GetPresigned(ctx, img.url)
+		if err != nil || st != http.StatusOK || len(body) == 0 {
+			t.Fatalf("%s 派生图公开读取失败: status=%d err=%v", img.what, st, err)
+		}
+	}
 	// 公开详情回带 gallery_images 与 detail_image_url。
 	detail := publicDetail(t, ctx, kit, nil, pf.ProductID, nil)
 	galImages, _ := detail["gallery_images"].([]any)
@@ -566,12 +574,26 @@ func TestJourney_ProductPromotion(t *testing.T) {
 		t.Fatalf("card 派生图公开读取失败: status=%d err=%v", st, err)
 	}
 
-	pfNormal1 := s.createOnSaleProduct(t, "promo-normal1-"+s.f.ClientMsgID(), []testkit.SkuSpec{
+	// 推荐排序只在本轮产品之间断言（纪律 3）：历史轮次每个都留下一个在售 featured 产品，不带筛选的
+	// `sort=newest&limit=20` 会被它们占满，本轮产品迟早被挤出窗口（2026-12-23 RunID s7def004 即此转红）。
+	// 三个产品共用一个本轮唯一关键字，列表按关键字过滤后恰为本轮三件。
+	//
+	// featured 最先创建（最旧）：只有「置顶优先」成立时它才排在两个更新的普通产品之前。若把 featured
+	// 放在最后创建，期望顺序与纯 created_at 倒序相同，置顶失效也测不出来。
+	grp := "promogrp-" + s.f.ClientMsgID()
+	pfFeatured := s.createOnSaleProduct(t, grp+"-feat", []testkit.SkuSpec{
+		{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "10.00", Moq: 1},
+	}, true)
+	featCreated, err := s.obs.ProductCreatedAt(ctx, pfFeatured.ProductID)
+	if err != nil {
+		t.Fatalf("读 featured 产品创建时刻: %v", err)
+	}
+	pfNormal1 := s.createOnSaleProduct(t, grp+"-n1", []testkit.SkuSpec{
 		{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "10.00", Moq: 1},
 	}, false)
 	firstCreated, err := s.obs.ProductCreatedAt(ctx, pfNormal1.ProductID)
-	if err != nil {
-		t.Fatalf("读首个普通产品创建时刻: %v", err)
+	if err != nil || !firstCreated.After(featCreated) {
+		t.Fatalf("featured 须早于普通产品创建: feat=%v n1=%v err=%v", featCreated, firstCreated, err)
 	}
 	// 等过创建时间刻度，确保两个普通产品的 created_at 有严格先后。
 	if err := kit.Eventually(ctx, "跨过分割时间刻度", pfNormal1.ProductID, 2*time.Second, func() (bool, string, error) {
@@ -579,54 +601,68 @@ func TestJourney_ProductPromotion(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("等创建时间刻度失败: %v", err)
 	}
-	pfNormal2 := s.createOnSaleProduct(t, "promo-normal2-"+s.f.ClientMsgID(), []testkit.SkuSpec{
+	pfNormal2 := s.createOnSaleProduct(t, grp+"-n2", []testkit.SkuSpec{
 		{ShapeCode: "bowls", SizeLabel: "6in", BasePrice: "10.00", Moq: 1},
 	}, false)
 	secondCreated, err := s.obs.ProductCreatedAt(ctx, pfNormal2.ProductID)
 	if err != nil || !secondCreated.After(firstCreated) {
 		t.Fatalf("两个普通产品创建时刻未递增: %v err=%v", secondCreated, err)
 	}
-	pfFeatured := s.createOnSaleProduct(t, "promo-feat-"+s.f.ClientMsgID(), []testkit.SkuSpec{
-		{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "10.00", Moq: 1},
-	}, true)
 
-	sortResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?sort=newest&limit=20"})
+	listPath := "/api/v1/products?keyword=" + url.QueryEscape(grp) + "&sort=newest"
+	type listProduct struct {
+		ProductID string `json:"product_id"`
+	}
+	sortResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: listPath + "&limit=20"})
 	if err != nil {
 		t.Fatalf("sort=newest: %v", err)
 	}
 	testkit.ExpectStatus(t, sortResp, http.StatusOK)
 	var sortList struct {
-		Items []struct {
-			ProductID string `json:"product_id"`
-		} `json:"items"`
+		Items []listProduct `json:"items"`
+		Total int64         `json:"total"`
 	}
 	testkit.DecodeJSON(t, sortResp, &sortList)
-	if len(sortList.Items) == 0 || len(sortList.Items) > 20 {
-		t.Fatalf("limit=20 响应条数异常: %d", len(sortList.Items))
+	// 关键字限定后恰为本轮三件（按本轮 ID 精确定位，不做全局计数）。
+	if len(sortList.Items) != 3 || sortList.Total != 3 {
+		t.Fatalf("关键字 %s 应恰命中本轮 3 件产品: items=%d total=%d", grp, len(sortList.Items), sortList.Total)
 	}
-	idx := map[string]int{}
+	pos := map[string]int{}
 	for i, it := range sortList.Items {
-		idx[it.ProductID] = i
+		if _, dup := pos[it.ProductID]; dup {
+			t.Fatalf("列表出现重复产品 %s", it.ProductID)
+		}
+		pos[it.ProductID] = i
 	}
-	iF, i2, i1 := idx[pfFeatured.ProductID], idx[pfNormal2.ProductID], idx[pfNormal1.ProductID]
-	if iF < 0 || i2 < 0 || i1 < 0 {
-		t.Fatalf("sort=newest 未含全部本轮产品: %v", idx)
+	// 存在性先判键：map 缺键取零值 0，直接读下标会把「不在列表里」当成「排第一」。
+	posOf := func(id string) int {
+		i, ok := pos[id]
+		if !ok {
+			t.Fatalf("sort=newest 未含本轮产品 %s（实得 %v）", id, sortList.Items)
+		}
+		return i
 	}
+	iF, i2, i1 := posOf(pfFeatured.ProductID), posOf(pfNormal2.ProductID), posOf(pfNormal1.ProductID)
 	if iF >= i2 || i2 >= i1 {
-		t.Fatalf("推荐顺序应为 featured → 新普通产品 → 旧普通产品: %d, %d, %d", iF, i2, i1)
+		t.Fatalf("推荐顺序应为 featured(置顶，最早创建) → 新普通产品 → 旧普通产品: %d, %d, %d", iF, i2, i1)
 	}
 
-	oneResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products?sort=newest&limit=1"})
+	// limit=1：首页首件是置顶的 featured——它创建最早，纯按 created_at 倒序首件应是 n2。
+	oneResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: listPath + "&limit=1"})
 	if err != nil {
 		t.Fatalf("limit=1: %v", err)
 	}
 	testkit.ExpectStatus(t, oneResp, http.StatusOK)
 	var oneList struct {
-		Items []any `json:"items"`
+		Items []listProduct `json:"items"`
 	}
 	testkit.DecodeJSON(t, oneResp, &oneList)
-	if len(oneList.Items) != 1 {
-		t.Fatalf("limit=1 应返回 1 条, got %d", len(oneList.Items))
+	if len(oneList.Items) != 1 || oneList.Items[0].ProductID != pfFeatured.ProductID {
+		ids := make([]string, 0, len(oneList.Items))
+		for _, it := range oneList.Items {
+			ids = append(ids, it.ProductID)
+		}
+		t.Fatalf("limit=1 应只返回置顶的 featured 产品，实得 %v", ids)
 	}
 }
 
@@ -641,16 +677,45 @@ func TestJourney_ProductDelete(t *testing.T) {
 	if _, err := testkit.UploadMediaOK(ctx, kit, admin, "product-media", pf.ProductID, "gallery", "gallery-ok-1.jpg", "image/jpeg"); err != nil {
 		t.Fatalf("gallery: %v", err)
 	}
+	// 公开列表（按本轮产品名精确过滤）是否含该产品：删除前先取正向对照，删除后再断言不含——
+	// 请求失败时解码出空列表同样「不含」，没有对照的负向恒真。
+	listPath := "/api/v1/products?keyword=" + url.QueryEscape(pf.Name) + "&page_size=50"
+	publicListHas := func() bool {
+		t.Helper()
+		resp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: listPath})
+		if err != nil {
+			t.Fatalf("公开列表: %v", err)
+		}
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		var list struct {
+			Items []struct {
+				ProductID string `json:"product_id"`
+			} `json:"items"`
+		}
+		testkit.DecodeJSON(t, resp, &list)
+		for _, it := range list.Items {
+			if it.ProductID == pf.ProductID {
+				return true
+			}
+		}
+		return false
+	}
+	if !publicListHas() {
+		t.Fatalf("删除前公开列表应含本轮产品 %s（正向对照）", pf.ProductID)
+	}
 	delResp, err := admin.Do(ctx, testkit.RequestSpec{Method: http.MethodDelete, Path: "/api/v1/admin/products/" + pf.ProductID, BusinessID: pf.ProductID})
 	if err != nil {
 		t.Fatalf("删除: %v", err)
 	}
 	testkit.ExpectStatus(t, delResp, http.StatusNoContent)
 	testkit.ExpectNoBody(t, delResp)
-	// 公开详情 404。
+	// 公开详情 404、公开列表不含。
 	detailResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products/" + pf.ProductID, BusinessID: pf.ProductID})
 	if err != nil {
 		t.Fatalf("删除后详情: %v", err)
 	}
 	testkit.ExpectError(t, detailResp, testkit.ErrorWant{HTTP: http.StatusNotFound, Code: 40400})
+	if publicListHas() {
+		t.Fatalf("删除后公开列表仍含本轮产品 %s", pf.ProductID)
+	}
 }
