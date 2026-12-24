@@ -570,6 +570,24 @@ func TestJourney_IDN005(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建员工: %v", err)
 	}
+	// 该员工是在岗销售且语言随机，用例结束（含中途失败）经 /status 禁用——同 IDN008 的 idn8sales。
+	// 留在岗会占用一种白名单语言：fixture 构造无绑定客户 D 要求「存在未被 active 销售占用的非 en 语言」，
+	// 12 种语言被历史轮次逐个占满后，所有依赖完整 fixture 的用例都会 BLOCKED（2026-12-24 RunID
+	// s7r2c71c718d 即此转红；只读核查，冷门语言的在岗销售全部来自 idn5emp）。
+	t.Cleanup(func() {
+		disBody, _ := json.Marshal(map[string]string{"status": "disabled"})
+		r, err := bootstrap.Do(context.Background(), testkit.RequestSpec{
+			Method: http.MethodPost, Path: "/api/v1/admin/employees/" + emp.UserID + "/status", Body: disBody,
+			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: emp.UserID,
+		})
+		status := 0
+		if r != nil {
+			status = r.Status
+		}
+		if err != nil || status != http.StatusOK {
+			t.Errorf("清理禁用员工 idn5emp 失败: err=%v status=%d", err, status)
+		}
+	})
 	empNonceID, empNonce := getChallenge(t, ctx, kit)
 	// 密钥/PoP 中间步骤的错误不得吞掉——否则任意 400（含 PoP 非法导致的）都能让「无证员工」断言通过。
 	empKey, err := rsa.GenerateKey(rand.Reader, 2048)
