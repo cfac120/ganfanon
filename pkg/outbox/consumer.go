@@ -11,6 +11,7 @@ import (
 	pkgdb "github.com/cfac120/ganfanon/pkg/db"
 	"github.com/cfac120/ganfanon/pkg/logger"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/codes"
 	"go.uber.org/zap"
 )
 
@@ -260,8 +261,10 @@ func DirectTxRunner(fn func(ctx context.Context) error) func(context.Context, *s
 // （「手动 commit」的框架实现：去重/死信行与 offset 提交的先后由框架保证）。
 // 返回 error 时业务尝试未落盘且未写死信，框架**不会**调用 Commit
 // （handler 非瞬态错误、标记/死信写入失败、ctx 取消等）。
+// 有有效父上下文时，去重、重试、终态与 Commit 共用一个 consumer span；无父不新建根 trace。
+// 重试耗尽后即使死信落库并返回 nil，consumer span 仍为 Error。
 // event_id / topic 缺失属入参错误，直接拒绝。
-func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) error {
+func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) (retErr error) {
 	if p.EventID == "" {
 		return fmt.Errorf("outbox: Process: EventID is empty")
 	}
@@ -281,6 +284,14 @@ func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) error {
 	if p.RunTx == nil {
 		return fmt.Errorf("outbox: Process: RunTx is nil")
 	}
+	ctx, span := StartConsumerSpan(ctx, p.Topic, p.ConsumerGroup, p.EventType)
+	defer func() {
+		if retErr != nil {
+			span.SetStatus(codes.Error, "consumer processing failed")
+		}
+		span.End()
+	}()
+
 	processed, err := pe.IsProcessed(ctx, p.EventID)
 	if err != nil {
 		return err
@@ -322,6 +333,7 @@ func (pe *ProcessedEvents) Process(ctx context.Context, p ProcessParams) error {
 		return fmt.Errorf("outbox: Process: unexpected partial retry (%d/%d attempts): %w",
 			attempts, pe.retryCfg.maxAttempts, ree)
 	}
+	span.SetStatus(codes.Error, "consumer retry exhausted")
 
 	logger.LFromContext(ctx).Warn("kafka consume retry exhausted, moving to dead letter",
 		zap.String("event_id", p.EventID),

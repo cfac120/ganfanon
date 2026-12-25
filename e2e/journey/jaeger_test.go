@@ -3,7 +3,7 @@ package journey
 import (
 	"bufio"
 	"encoding/json"
-	"net/http"
+	"fmt"
 	"os"
 	"testing"
 
@@ -12,11 +12,8 @@ import (
 
 // 阶段 7 完成判据 2：核心全链路 Jaeger 覆盖 gateway/user/order/payment/ca/product/sourcing/notify
 // 全部 8 服务的 span——按链路各入站请求的 trace ID 并集检索（注册/登录与下单/付款是不同入站请求）。
-// 口径：断言的是「8 个服务各在本轮至少出现一条 span」，本测试不据此宣称「异步消费链路有 span」。
-// 2026-12-22 实测（RunID s7fyc187cc，Jaeger 查询）：trace 头经 Outbox/Kafka 延续——notify-svc 消费侧的
-// RPC span（如 ListUsersByIDs）出现在触发它的入站请求 trace 下（晚 1–5s）；但消费 handler 自身不开 span，
-// sourcing-svc 消费侧又没有 RPC，故 sourcing-svc 只能靠补发的同步入站 GET /sourcing/{id} 覆盖。
-// E2E-DEF-001（OTLP scheme）修复回归。
+// 除服务并集外，单独锁定触发 order.confirmed 的收银台 confirm trace，要求 sourcing-svc 的
+// consumer span，避免同步请求或供应商副本消费掩盖寻源异步段缺口（E2E-DEF-005）。
 
 // readTraceIDs 从请求证据文件收集本轮注入的 trace_id（去重）。
 func readTraceIDs(t *testing.T, path string) []string {
@@ -48,7 +45,8 @@ func readTraceIDs(t *testing.T, path string) []string {
 	return out
 }
 
-// TestJourney_JaegerCoverage 跑一条真实全链路并按 trace ID 并集断言 Jaeger 8 服务 span 覆盖。
+// TestJourney_JaegerCoverage 跑一条真实全链路，按 trace ID 并集断言 Jaeger 8 服务 span 覆盖，
+// 并定向断言 order.confirmed 的 sourcing-svc consumer span。
 func TestJourney_JaegerCoverage(t *testing.T) {
 	s := setupOrder(t)
 	ctx, kit, fx, obs := s.ctx, s.kit, s.fx, s.obs
@@ -74,7 +72,8 @@ func TestJourney_JaegerCoverage(t *testing.T) {
 	if _, err := of.SignContract(ctx, cust.CertID, cv.DocumentHash); err != nil {
 		t.Fatalf("签章: %v", err)
 	}
-	if _, err := of.PayDepositUntilSuccess(ctx, 20); err != nil {
+	payRes, err := of.PayDepositUntilSuccess(ctx, 20)
+	if err != nil {
 		t.Fatalf("定金: %v", err)
 	}
 	if _, err := testkit.WaitOrderStatus(ctx, kit, obs, of.OrderID, "SOURCING", testkit.AsyncConvergeBudget); err != nil {
@@ -83,29 +82,39 @@ func TestJourney_JaegerCoverage(t *testing.T) {
 	if _, err := testkit.WaitInbox(ctx, kit, fx.SalesA, "#4", of.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
 		t.Fatalf("#4 通知: %v", err)
 	}
-	// 寻源纯异步生成（Kafka 消费独立 trace），补一个真实管理端入站请求 GET /sourcing/{id}
-	// （gateway→sourcing-svc），使 trace 并集覆盖 sourcing 服务。寻源行经 order.confirmed→Kafka 异步落库，
-	// 订单到 SOURCING 后须有界等待寻源行存在。
-	var sr *testkit.SourcingRequestRow
+	// 寻源行经 order.confirmed→Kafka 异步落库，订单到 SOURCING 后须有界等待寻源行存在。
 	if err := kit.Eventually(ctx, "寻源单生成", of.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
-		row, found, err := obs.SourcingByOrderID(ctx, of.OrderID)
+		_, found, err := obs.SourcingByOrderID(ctx, of.OrderID)
 		if err != nil {
 			return false, "", err
-		}
-		if found {
-			sr = row
 		}
 		return found, "", nil
 	}); err != nil {
 		t.Fatalf("寻源单未生成: %v", err)
 	}
-	srcResp, err := s.admin.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/sourcing/" + sr.ID, BusinessID: sr.ID})
-	if err != nil {
-		t.Fatalf("寻源详情: %v", err)
-	}
-	testkit.ExpectStatus(t, srcResp, http.StatusOK)
 
 	traceIDs := readTraceIDs(t, kit.RequestsEvidencePath())
+	if payRes.TraceID == "" {
+		t.Fatal("收银台 confirm 成功响应缺请求 trace_id")
+	}
+	// 定向断言寻源异步段：不得由其他 trace 的同步入站或供应商副本消费 span 满足。
+	if err := kit.Eventually(ctx, "order.confirmed sourcing consumer span", of.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		spans, err := kit.JaegerTraceSpans(ctx, payRes.TraceID)
+		if err != nil {
+			return false, "", err
+		}
+		for _, span := range spans {
+			if span.ServiceName == "sourcing-svc" && span.Kind == "consumer" &&
+				span.Tags["messaging.operation.type"] == "process" &&
+				span.Tags["messaging.consumer.group.name"] == "sourcing-svc-order" &&
+				span.Tags["messaging.event.type"] == "order.confirmed" {
+				return true, "sourcing-svc order.confirmed consumer", nil
+			}
+		}
+		return false, fmt.Sprintf("trace=%s spans=%d，未命中 sourcing consumer", payRes.TraceID, len(spans)), nil
+	}); err != nil {
+		t.Fatalf("order.confirmed 异步寻源 consumer span 未出现: %v", err)
+	}
 	if len(traceIDs) == 0 {
 		t.Fatalf("未收集到请求 trace_id")
 	}

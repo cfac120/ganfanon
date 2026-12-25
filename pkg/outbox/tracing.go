@@ -6,7 +6,10 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/cfac120/ganfanon/pkg/logger"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	semconv "go.opentelemetry.io/otel/semconv/v1.39.0"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
@@ -15,6 +18,28 @@ import (
 // （与 otelx 固定的全局传播器同口径）。不取全局传播器：全局在 InitTracer
 // 前为 noop，单测与未初始化路径无法确定性工作。
 var w3cPropagator propagation.TextMapPropagator = propagation.TraceContext{}
+
+const consumerSpanInstrumentationName = "github.com/cfac120/ganfanon/pkg/outbox"
+
+// StartConsumerSpan 以 ctx 中的有效父上下文创建 Kafka consumer span。
+// 无有效父上下文时返回原 ctx 与 noop span，不创建新的根 trace。调用方必须 End 返回的 span。
+func StartConsumerSpan(ctx context.Context, topic, consumerGroup, eventType string) (context.Context, trace.Span) {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		return ctx, trace.SpanFromContext(ctx)
+	}
+	return otel.Tracer(consumerSpanInstrumentationName).Start(
+		ctx,
+		topic+" process",
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			semconv.MessagingSystemKafka,
+			semconv.MessagingDestinationName(topic),
+			semconv.MessagingConsumerGroupName(consumerGroup),
+			semconv.MessagingOperationTypeProcess,
+			attribute.String("messaging.event.type", eventType),
+		),
+	)
+}
 
 // TraceContextFromCtx 提取 ctx 中的 span context，经 w3cPropagator（OTel SDK TraceContext）序列化为 W3C JSON：
 // {"traceparent":"...","tracestate":"..."}。tracestate 为空时省略该 key。

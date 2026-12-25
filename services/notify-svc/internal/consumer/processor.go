@@ -10,6 +10,7 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/codes"
 	"go.uber.org/zap"
 
 	"github.com/cfac120/ganfanon/pkg/logger"
@@ -85,11 +86,12 @@ func defaultRand() float64 { return rand.Float64() }
 
 // Process 是单条消息的闭环，顺序固定（GC16 / OB7）：
 // 恢复链路 → 头 event_type 缺失 WARN+commit → 非本组事件 commit →
-// event_id 缺失 WARN+commit → IsProcessed 命中 commit → handler 重试 5 次 →
-// 成功 MarkProcessed+commit；耗尽 InsertDeadLetter → 指标 → 审计 → commit。
+// event_id 缺失 WARN+commit → consumer span（仅有有效父时）→ IsProcessed 命中 commit →
+// handler 重试 5 次 → 成功 MarkProcessed+commit；耗尽 InsertDeadLetter → 指标 → 审计 → commit。
 // **终态落盘后才 commit offset**；死信落盘自身失败 → 返回 error 且不 commit（重投后再落）。
-func (p *Processor) Process(ctx context.Context, m Message, group string, commit func() error) error {
+func (p *Processor) Process(ctx context.Context, m Message, group string, commit func() error) (retErr error) {
 	ctx = outbox.ContextFromTraceHeaders(ctx, m.Headers)
+	traceDoc := traceDocument(ctx)
 
 	eventType := headerValue(m.Headers, "event_type")
 	if eventType == "" {
@@ -104,6 +106,14 @@ func (p *Processor) Process(ctx context.Context, m Message, group string, commit
 	if !ok {
 		return commit()
 	}
+	ctx, span := outbox.StartConsumerSpan(ctx, m.Topic, group, eventType)
+	defer func() {
+		if retErr != nil {
+			span.SetStatus(codes.Error, "consumer processing failed")
+		}
+		span.End()
+	}()
+
 	processed, err := p.st.IsProcessed(ctx, eventID)
 	if err != nil {
 		return fmt.Errorf("consumer: is processed: %w", err)
@@ -137,13 +147,14 @@ func (p *Processor) Process(ctx context.Context, m Message, group string, commit
 		}
 	}
 
+	span.SetStatus(codes.Error, "consumer retry exhausted")
 	msg := lastErr.Error()
 	dl := &model.DeadLetter{
 		ID: uuid.NewString(), EventID: eventID, EventType: eventType,
 		Topic: m.Topic, ConsumerGroup: group,
 		Payload:      jsonDocument(m.Value),
 		ErrorMessage: &msg,
-		TraceContext: traceDocument(ctx),
+		TraceContext: traceDoc,
 		RetryCount:   maxAttempts, CreatedAt: p.now().UTC().Truncate(time.Millisecond),
 	}
 	if _, err := p.st.InsertDeadLetter(ctx, dl); err != nil {
