@@ -1,6 +1,9 @@
 package testkit
 
 import (
+	"crypto/sha1"
+	"encoding/binary"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -241,5 +244,24 @@ func TestFixtures_TwoRoundsNoUniqueKeyCollision(t *testing.T) {
 	}
 	if len(skus) != 60 {
 		t.Errorf("两轮共 60 个 SKU，去重后 %d 个", len(skus))
+	}
+}
+
+func TestNewFactoryForKit_PreservesRunIDAndUsesPackageOffset(t *testing.T) {
+	kit := &Kit{RunID: "s8full213752"}
+	f, err := NewFactoryForKit(kit)
+	if err != nil {
+		t.Fatalf("NewFactoryForKit: %v", err)
+	}
+	if f.runID != kit.RunID {
+		t.Fatalf("工厂 RunID = %q, want 完整 %q", f.runID, kit.RunID)
+	}
+	digest := sha1.Sum([]byte(os.Args[0]))
+	wantSeq := int64(binary.BigEndian.Uint32(digest[:4]))*1_000_000 + 1
+	if got := f.nextSeq(); got != wantSeq {
+		t.Fatalf("包级序号起点 = %d, want %d", got, wantSeq)
+	}
+	if email := f.Email("customer"); !strings.Contains(email, kit.RunID) {
+		t.Fatalf("邮箱未保留完整 RunID: %s", email)
 	}
 }

@@ -195,27 +195,38 @@ func WSHandshakeStatus(ctx context.Context, wsURL, accessToken string) (int, err
 	if accessToken == "" {
 		return 0, fmt.Errorf("WS 握手缺 access token")
 	}
+	status, _, err := WSHandshakeRejection(ctx, wsURL, accessToken)
+	return status, err
+}
+
+// WSHandshakeRejection 与 WSHandshakeStatus 同款拨号，但保留握手拒绝响应体（E10⑲：
+// 无绑定销售客户的 403 文案仅供日志与排障，浏览器读不到，须以响应体断言）。
+// 握手成功时 body 为空、status=101。token 只拼进 URL，不入返回的 error 文本（GC46）。
+// accessToken 允许为空串：E10⑦ 的「空 token」分支须以 `?token=` 真实拨号断言
+// （服务端回 401 authorization token required），不得在客户端提前拒绝。
+func WSHandshakeRejection(ctx context.Context, wsURL, accessToken string) (int, []byte, error) {
 	u, err := url.Parse(wsURL)
 	if err != nil {
-		return 0, fmt.Errorf("WS 基地址非法: %w", err)
+		return 0, nil, fmt.Errorf("WS 基地址非法: %w", err)
 	}
 	q := u.Query()
 	q.Set("token", accessToken)
 	u.RawQuery = q.Encode()
 	d := websocket.Dialer{HandshakeTimeout: wsHandshakeTimeout}
 	conn, resp, err := d.DialContext(ctx, u.String(), nil)
+	var body []byte
 	if resp != nil && resp.Body != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}
 	if err != nil {
 		if resp != nil {
-			return resp.StatusCode, nil
+			return resp.StatusCode, body, nil
 		}
-		return 0, fmt.Errorf("WS 拨号 %s://%s%s: %w", u.Scheme, u.Host, u.Path, transportErrorCause(err))
+		return 0, nil, fmt.Errorf("WS 拨号 %s://%s%s: %w", u.Scheme, u.Host, u.Path, transportErrorCause(err))
 	}
 	_ = conn.Close()
-	return http.StatusSwitchingProtocols, nil
+	return http.StatusSwitchingProtocols, nil, nil
 }
 
 // SetPongHandler 暴露 pong handler（观测服务端心跳回 pong，N7）；须在启动读循环前设置。
@@ -288,18 +299,19 @@ func (c *WSClient) readLocked(ctx context.Context) (*Frame, error) {
 // ReadType 读到指定类型的帧并解码进 dst：先取缓冲区里已读到的同类型帧，否则继续读，
 // 期间读到的其它类型帧留在缓冲区供后续 ReadType 消费——按类型分派，不假定帧的先后。
 // 读被关闭码终止时原样上抛（调用方以 IsCloseCode 识别 1001/4401/1009）。
-func (c *WSClient) ReadType(ctx context.Context, frameType string, dst any) error {
+// ReadFrameType 按类型读取原始帧并保留 payload，供精确字段集断言；其它帧按原顺序缓冲。
+func (c *WSClient) ReadFrameType(ctx context.Context, frameType string) (*Frame, error) {
 	if !knownFrames[frameType] {
-		return fmt.Errorf("未知 frame_type %q", frameType)
+		return nil, fmt.Errorf("未知 frame_type %q", frameType)
 	}
 	unlock := c.readLock()
 	defer unlock()
 	if f := c.takePending(frameType); f != nil {
-		return f.DecodeAs(frameType, dst)
+		return f, nil
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return c.waitError(frameType, err)
+			return nil, c.waitError(frameType, err)
 		}
 		f, err := c.readLocked(ctx)
 		if err != nil {
@@ -307,15 +319,23 @@ func (c *WSClient) ReadType(ctx context.Context, frameType string, dst any) erro
 			// 其余（ctx 到点、读预算用尽、传输错误）：带上已缓冲的帧类型再返回。
 			var closeErr *websocket.CloseError
 			if errors.As(err, &closeErr) {
-				return err
+				return nil, err
 			}
-			return c.waitError(frameType, err)
+			return nil, c.waitError(frameType, err)
 		}
 		if f.Type == frameType {
-			return f.DecodeAs(frameType, dst)
+			return f, nil
 		}
 		c.pending = append(c.pending, f)
 	}
+}
+
+func (c *WSClient) ReadType(ctx context.Context, frameType string, dst any) error {
+	f, err := c.ReadFrameType(ctx, frameType)
+	if err != nil {
+		return err
+	}
+	return f.DecodeAs(frameType, dst)
 }
 
 // waitError 组装「等不到目标帧」的错误：带上已缓冲的帧类型（只列类型，不列内容）。

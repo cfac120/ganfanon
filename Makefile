@@ -107,7 +107,7 @@ clean: ## 清理构建产物
 # === E2E 黑盒测试（独立 module，GOWORK=off；不含在 make test 中，须显式运行）===
 # 总述 §5.2：显式列包、-p=1 串行；运行前置 = 全栈已按准备链启动。
 # 一轮 = 一次 make 调用：请求 e2e* 目标且未显式给 E2E_RUN_ID 时，在此生成一次并导出给各 go test 进程，
-# 使 -p=1 下各包共享同一 RunID（证据落单一 tmp/e2e/<RunID>、fixture 命名空间一致）。
+# 使 -p=1 下各包共享同一 RunID（证据落单一 tmp/e2e/<RunID>）；工厂按测试进程分配序号偏移，避免跨包重号。
 # 仅 e2e* 目标才求值（其它 make 目标不跑 shell）；直接调 go test 没有这层入口，各包进程各生成一个 RunID。
 ifneq ($(filter e2e%,$(MAKECMDGOALS)),)
 ifeq ($(origin E2E_RUN_ID),undefined)
@@ -119,6 +119,10 @@ endif
 e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只查规格不查许可）
 	python3 e2e/tools/verify_assets.py e2e/testdata/media
 
+# 阶段 8 RPC 双侧证据：每轮按当前 commit 重取，避免本地陈旧文件或跨 commit 拼接。
+e2e-rpc-evidence: ## 生成 RPC 直接契约/集成证据（须全栈已启动；仅标准库工具）
+	python3 e2e/tools/rpc_evidence.py
+
 # 运行前置（总述 §5.4：必需项缺失即 Fatal、不 Skip）：全栈已按准备链启动并已 seedadmin，且须导出
 #   E2E_BOOTSTRAP_ADMIN_EMAIL / E2E_BOOTSTRAP_ADMIN_PASSWORD（引导管理员入口身份）
 #   E2E_JWT_SECRET（伪造 token 用例自造 token）：与业务容器验签密钥同一把，取法同 CI 的 e2e job——
@@ -127,14 +131,19 @@ e2e-verify-assets: ## 入库媒体资产规格自检（不启动业务栈；只�
 e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=5m ./smoke
 
-# 普通完整套件（总述 §5.2）：显式列包（不用 ./...）、-p=1 串行、-timeout=40m；
+# 普通完整套件（总述 §5.2）：显式列包（不用 ./...）、-p=1 串行、-timeout=50m；
 # 不含 ./timetravel、./disruptive、./longrun（它们在能力开关关闭时按设计失败、不 Skip）。
-# -timeout 按包计（2026-12-24 由 30m 上调）：journey 包 make e2e 实测 1521.5–1711.1s，30m 下余量最紧仅 89s；
-# 其中固定等待下界 >510s（长等待批 360s、IDN-006 >60s、WS 时钟 90s），其余为 fixture 与业务流。
-# 依赖 e2e-verify-assets（§5.2「make e2e 依赖它」）。
-# 当前已建成的包为 internal / smoke / journey；contract / resilience / observability 由各自阶段建成后追加。
-e2e: e2e-verify-assets ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
-	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=40m ./internal/... ./smoke ./journey
+# -timeout 按包计（2026-12-24 由 30m 上调到 40m；2026-12-25 阶段 8 加入 contract 后重算为 50m）：
+# journey 实测 1521.5–1711.1s（固定等待下界 >510s：长等待批 360s、IDN-006 >60s、WS 时钟 90s）。
+# contract 预算推导（阶段 8，串行、无 t.Parallel）：完整资源 setup 5×~70s + 轻量 setup 7×~40s ≈ 630s；
+# 寻源链路懒建 8×~40s ≈ 320s；E10① 每日上限文案须同邮箱当日第 11 次发送、前 10 次每次间隔 60s
+# 的**真实等待下界 600s**（03 §8.4 构造口径，不可压缩）；WS 205 条消息 + 补拉 ≈ 60s；
+# 限流/伪造 XFF 末尾等桶恢复 ≈ 30s；其余业务流与 ES 有界检索 ≈ 300s → 合计 ≈ 1940s（32 分钟），
+# 50m 留 ~18 分钟调度与重试余量。加时不是为消红：等待下界由需求构造方式决定。
+# 依赖 e2e-verify-assets 与 e2e-rpc-evidence（后者逐轮重取 RPC 直接证据，防陈旧引用）。
+# 当前已建成的包为 internal / smoke / journey / contract；resilience / observability 由各自阶段建成后追加。
+e2e: e2e-verify-assets e2e-rpc-evidence ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=50m ./internal/... ./smoke ./journey ./contract
 
 # 时间推进 profile（总述 §5.2）：仅数据回拨并等真实 leader/cron，须 E2E_ALLOW_TIME_FIXTURES=true、
 # E2E_TIME_DSN_SOURCING（仅 sourcing_requests SELECT+UPDATE 的时间账号）与可丢弃环境。

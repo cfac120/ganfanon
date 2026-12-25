@@ -1,0 +1,215 @@
+package contract
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/cfac120/ganfanon/e2e/internal/testkit"
+)
+
+// §9.3 order-svc 的 PR 可达 operation 真实功能用例。
+// 截止后才可达的分支（履约/质检/出运/提单/验收/尾款/媒体成功分支/卡单命中行与人工完结）
+// 由 restPRUnreachableBlocked 逐条标 BLOCKED，本文件只执行截止前分支。
+
+func restOrderOps(t *testing.T, s *contractSetup) {
+	fx := s.fx
+
+	t.Run("create_list_detail", func(t *testing.T) {
+		of := s.newOrder(t, fx.CustomerA, s.res.product)
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/orders")
+
+		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/orders?page=1&page_size=20", nil, "")
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodGet, "/api/v1/orders")
+
+		resp = s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/orders/"+of.OrderID, nil, of.OrderID)
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		testkit.ExpectNoStore(t, resp)
+		m := mapOf(t, resp)
+		if m["order_id"] != of.OrderID || m["status"] != "PENDING" {
+			t.Fatalf("订单详情不符: %v", m)
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodGet, "/api/v1/orders/{id}")
+		s.res.orderLifecycle = of
+	})
+
+	t.Run("contract_and_signature", func(t *testing.T) {
+		of := s.res.orderLifecycle
+		cv, err := of.GetContract(s.ctx)
+		if err != nil {
+			t.Fatalf("取合同: %v", err)
+		}
+		if cv.Status != "generated" || len(cv.DocumentHash) != 64 {
+			t.Fatalf("合同应 generated 且 hash 64 位 hex: %+v", cv)
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodGet, "/api/v1/orders/{id}/contract")
+
+		resp, err := of.SignContract(s.ctx, fx.CustomerA.CertID, cv.DocumentHash)
+		if err != nil {
+			t.Fatalf("签章: %v", err)
+		}
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		m := mapOf(t, resp)
+		if m["verified"] != true {
+			t.Fatalf("签章应 verified=true: %v", m)
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/orders/{id}/contract/signatures")
+	})
+
+	t.Run("payment_lifecycle", func(t *testing.T) {
+		of := s.res.orderLifecycle
+		// 收银台取数（唯一 pay_token REST 出口，no-store）。
+		cv, raw, err := of.CashierGet(s.ctx, of.PaymentNo)
+		if err != nil {
+			t.Fatalf("收银台取数: %v", err)
+		}
+		testkit.ExpectNoStore(t, raw)
+		if cv.PaymentNo != of.PaymentNo || cv.OrderID != of.OrderID {
+			t.Fatalf("收银台取数身份不符: payment_no=%s order_id=%s", cv.PaymentNo, cv.OrderID)
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodGet, "/api/v1/payments/{payment_no}")
+
+		// payments/latest：明确不含 pay_token。
+		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/orders/"+of.OrderID+"/payments/latest", nil, of.OrderID)
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		testkit.ExpectNoStore(t, resp)
+		m := mapOf(t, resp)
+		if _, ok := m["pay_token"]; ok {
+			t.Fatal("payments/latest 明确不含 pay_token（OR19）")
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodGet, "/api/v1/orders/{id}/payments/latest")
+
+		// 收银台关单 → 重开（原单须 CLOSED/FAILED）。
+		cancelResp, err := of.CashierCancel(s.ctx, of.PaymentNo)
+		if err != nil {
+			t.Fatalf("收银台关单: %v", err)
+		}
+		testkit.ExpectStatus(t, cancelResp, http.StatusOK)
+		cm := mapOf(t, cancelResp)
+		testkit.ExpectExactKeys(t, cm, "payment_no", "status")
+		if cm["status"] != "CLOSED" {
+			t.Fatalf("关单后状态应 CLOSED, got %v", cm["status"])
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/cashier/{payment_no}/cancel")
+
+		reopenResp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/payments",
+			map[string]string{"payment_type": "DEPOSIT"}, of.OrderID)
+		testkit.ExpectStatus(t, reopenResp, http.StatusOK)
+		// §9.3 该行登记响应为 {payment_no, pay_token, expire_at, biz_no, seq}（5 键，含台账定位字段）。
+		testkit.ExpectExactKeys(t, mapOf(t, reopenResp), "payment_no", "pay_token", "expire_at", "biz_no", "seq")
+		var reopened struct {
+			PaymentNo string `json:"payment_no"`
+			PayToken  string `json:"pay_token"`
+			ExpireAt  string `json:"expire_at"`
+		}
+		testkit.DecodeJSON(t, reopenResp, &reopened)
+		if reopened.PaymentNo == "" || reopened.PaymentNo == of.PaymentNo || reopened.PayToken == "" {
+			t.Fatalf("重开应产生新支付单与凭据: old_payment_no=%s new_payment_no=%s pay_token_present=%t",
+				of.PaymentNo, reopened.PaymentNo, reopened.PayToken != "")
+		}
+		testkit.ExpectISO8601UTC(t, reopened.ExpireAt)
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/orders/{id}/payments")
+
+		// 确认付款（90%/10% 随机，仅对同单同 token 的明确 FAILED 有界重试，PAY16）。
+		s.confirmUntilSuccess(t, of, reopened.PaymentNo, reopened.PayToken)
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/cashier/{payment_no}/confirm")
+	})
+
+	t.Run("cancel_pending", func(t *testing.T) {
+		of := s.res.orderCancel
+		resp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/cancel", nil, of.OrderID)
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		m := mapOf(t, resp)
+		assertOrderDetailKeys(t, m)
+		if m["status"] != "CANCELLED" {
+			t.Fatalf("PENDING 段取消应返回 CANCELLED 快照, got %v", m["status"])
+		}
+		if m["cancelled_at"] == nil {
+			t.Fatal("取消快照应含 cancelled_at")
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/orders/{id}/cancel")
+	})
+
+	t.Run("coupon_redeem_refund_rollback", func(t *testing.T) {
+		couponID := s.res.couponID
+		of, err := testkit.NewOrderFlow(s.ctx, s.kit, fx.CustomerA, s.itemsFor(t, s.res.product, fx.CustomerA.RegionID),
+			&couponID, nil, "e2e coupon rollback "+s.kit.RunID, s.f.IdempotencyKey())
+		if err != nil {
+			t.Fatalf("用券下单: %v", err)
+		}
+		cv, err := of.GetContract(s.ctx)
+		if err != nil {
+			t.Fatalf("取用券合同: %v", err)
+		}
+		signResp, err := of.SignContract(s.ctx, fx.CustomerA.CertID, cv.DocumentHash)
+		if err != nil {
+			t.Fatalf("用券合同签章: %v", err)
+		}
+		testkit.ExpectStatus(t, signResp, http.StatusOK)
+		if _, err := of.PayDepositUntilSuccess(s.ctx, 20); err != nil {
+			t.Fatalf("用券订单定金: %v", err)
+		}
+		if _, err := testkit.WaitOrderStatus(s.ctx, s.kit, s.obs, of.OrderID, "SOURCING", testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("用券订单未到 SOURCING: %v", err)
+		}
+		resp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/cancel", nil, of.OrderID)
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if err := s.kit.Eventually(s.ctx, "取消后合同作废与券回滚", of.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+			contract, err := of.GetContract(s.ctx)
+			if err != nil {
+				return false, "", err
+			}
+			coupon, found, err := s.obs.CouponInstanceByID(s.ctx, couponID)
+			if err != nil || !found {
+				return false, "", err
+			}
+			return contract.Status == "voided" && coupon.Status == "unused", "contract=" + contract.Status + " coupon=" + coupon.Status, nil
+		}); err != nil {
+			t.Fatalf("退款/合同作废/券回滚未收敛: %v", err)
+		}
+	})
+
+	t.Run("assignment_sourcing_window", func(t *testing.T) {
+		s.ensureSourcing(t)
+		of := s.res.sourcingOf
+		resp := s.do(t, s.admin, http.MethodPut, "/api/v1/orders/"+of.OrderID+"/assignment",
+			map[string]string{"inspector_id": fx.Inspector.UserID}, of.OrderID)
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		m := mapOf(t, resp)
+		assertOrderDetailKeys(t, m)
+		if m["status"] != "SOURCING" {
+			t.Fatalf("指派窗口内应返回变更后快照, got %v", m["status"])
+		}
+		s.bind(t, "E2E-CT-REST-ORD", http.MethodPut, "/api/v1/orders/{id}/assignment")
+	})
+
+	t.Run("media_precondition_and_download_registry", func(t *testing.T) {
+		oid := s.res.orderA.OrderID
+		// 状态前置不满足（PENDING）→ 409（可达分支）；成功分支须 IN_PRODUCTION/QC_PASSED → BLOCKED。
+		resp := s.do(t, s.admin, http.MethodPost, "/api/v1/orders/"+oid+"/media/presign",
+			map[string]string{"purpose": "qc_report", "content_type": "image/jpeg"}, oid)
+		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+		s.bind(t, "E2E-CT-REST-ORD-PRE", http.MethodPost, "/api/v1/orders/{id}/media/presign")
+
+		// 登记行缺失 → 404（不得靠 object_key 字符串猜用途）。
+		resp = s.do(t, fx.CustomerA, http.MethodGet,
+			"/api/v1/orders/"+oid+"/media/download?object_key="+s.res.galleryKey, nil, oid)
+		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusNotFound, Code: 40400})
+		s.bind(t, "E2E-CT-REST-ORD-404", http.MethodGet, "/api/v1/orders/{id}/media/download")
+	})
+
+	t.Run("ops_lists_envelope", func(t *testing.T) {
+		// PR 线只验信封与分页（命中行须回拨/注入，已标 BLOCKED）。
+		for _, path := range []string{
+			"/api/v1/admin/ops/payment-reopen-exhausted",
+			"/api/v1/admin/ops/saga-compensations",
+			"/api/v1/admin/ops/stuck-orders",
+		} {
+			resp := s.do(t, fx.SeniorAdmin, http.MethodGet, path+"?page=1&page_size=20", nil, "")
+			testkit.ExpectStatus(t, resp, http.StatusOK)
+			m := mapOf(t, resp)
+			testkit.ExpectExactKeys(t, m, "total", "page", "page_size", "items")
+			s.bind(t, "E2E-CT-REST-OPS", http.MethodGet, path)
+		}
+	})
+}

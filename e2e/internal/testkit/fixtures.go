@@ -2,8 +2,11 @@ package testkit
 
 import (
 	crand "crypto/rand"
+	"crypto/sha1"
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"regexp"
 	"strconv"
 	"sync"
@@ -66,6 +69,7 @@ type OrderItem struct {
 // 序号按 RunID 进程级共享：一轮（make e2e / CI 导出单一 E2E_RUN_ID）内多个测试各自 NewFactory，
 // 若序号每 Factory 独立计数，无 label 的唯一键（employee_no/client_msg_id/Idempotency-Key）会跨测试
 // 对齐撞号。共享计数器保证同一 RunID 内全进程序号单调唯一（-p=1 串行，跨包不共享进程）。
+// 测试套件统一经 NewFactoryForKit 再叠加包级序号偏移，避免 journey/contract 等跨包进程重号。
 type Factory struct {
 	runID string
 	seq   *atomic.Int64
@@ -93,6 +97,30 @@ func NewFactory(runID string) (*Factory, error) {
 		return nil, fmt.Errorf("RunID %q 非法：须 1–12 字符 [A-Za-z0-9_-]", runID)
 	}
 	return &Factory{runID: runID, seq: seqForRunID(runID)}, nil
+}
+
+// NewFactoryForKit 在保留完整 RunID 的同时，按测试进程分配独立的序号起点。
+// journey/contract 等包在不同 go test 进程中运行时，进程内共享计数无法避免跨包重号；
+// 包级偏移让邮箱、工号、消息 ID 与幂等键仍含完整 RunID 且跨包唯一。
+func NewFactoryForKit(kit *Kit) (*Factory, error) {
+	if kit == nil || kit.RunID == "" {
+		return nil, fmt.Errorf("工厂 Kit/RunID 不能为空")
+	}
+	if !runIDRe.MatchString(kit.RunID) {
+		return nil, fmt.Errorf("RunID %q 非法：须 1–12 字符 [A-Za-z0-9_-]", kit.RunID)
+	}
+	digest := sha1.Sum([]byte(os.Args[0]))
+	offset := int64(binary.BigEndian.Uint32(digest[:4])) * 1_000_000
+	key := kit.RunID + "/" + os.Args[0]
+	factorySeqMu.Lock()
+	seq, ok := factorySeqs[key]
+	if !ok {
+		seq = new(atomic.Int64)
+		seq.Add(offset)
+		factorySeqs[key] = seq
+	}
+	factorySeqMu.Unlock()
+	return &Factory{runID: kit.RunID, seq: seq}, nil
 }
 
 func (f *Factory) nextSeq() int64 { return f.seq.Add(1) }

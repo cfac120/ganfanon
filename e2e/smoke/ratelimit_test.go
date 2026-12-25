@@ -14,7 +14,7 @@ func TestSmoke_AccountRateLimitNoUnexpected429(t *testing.T) {
 	kit := testkit.New(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	factory, err := testkit.NewFactory(kit.RunID)
+	factory, err := testkit.NewFactoryForKit(kit)
 	if err != nil {
 		t.Fatal(err)
 	}
