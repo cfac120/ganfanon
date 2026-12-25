@@ -664,6 +664,13 @@ func TestJourney_ProductPromotion(t *testing.T) {
 		}
 		t.Fatalf("limit=1 应只返回置顶的 featured 产品，实得 %v", ids)
 	}
+	// limit 上界（PR22，≤20）：超限 → 400 40001。上界只在未显式传 page/page_size 时生效，故沿用
+	// 同一关键字路径只加 limit=21（不锁 message：E10 未登记该文案，只锁 HTTP+code）。
+	overResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: listPath + "&limit=21"})
+	if err != nil {
+		t.Fatalf("limit 超限: %v", err)
+	}
+	testkit.ExpectError(t, overResp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
 }
 
 // TestJourney_ProductDelete 删除产品：公开详情 404、列表不含（PR2 对象清理保留集成证据，E2E 核对公开表现）。

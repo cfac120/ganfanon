@@ -206,7 +206,33 @@ func TestJourney_CouponIssueUseRedeem(t *testing.T) {
 		t.Fatalf("custA 可用券应含发放的券")
 	}
 
-	// 用券下单：coupon_amount 按 PR20 独立重算。
+	// PR20 快照语义判别（复审 R3）：发放后把模板 discount_rate 由 0.5 改为 0.3，再用同一张券下单——
+	// coupon_amount 必须仍按**发放时**快照 0.5 计算（下方 wantCoupon 以 0.5 独立重算）；若实现读模板当前值，
+	// 断言即转红并暴露与 PR20 的偏差。PUT 为全字段入参（name/discount_rate/valid_from/valid_to 必填，
+	// schedule_type/trigger_type/target_scope/enabled 省略时由 service 层 withUpdateDefaults 补缺省）。
+	updNow := time.Now().UTC()
+	updBody, _ := json.Marshal(map[string]any{
+		"name":           "e2e-tpl-upd-" + s.f.ClientMsgID(),
+		"discount_rate":  "0.3",
+		"category_scope": []string{"bone-china"},
+		"valid_from":     updNow.Add(-1 * time.Hour).Format(time.RFC3339),
+		"valid_to":       updNow.Add(24 * time.Hour).Format(time.RFC3339),
+		"target_scope":   "all_customer",
+	})
+	updResp, err := s.admin.Do(ctx, testkit.RequestSpec{
+		Method: http.MethodPut, Path: "/api/v1/admin/coupon-templates/" + tplAdmin, Body: updBody,
+		Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: tplAdmin,
+	})
+	if err != nil {
+		t.Fatalf("改模板 discount_rate: %v", err)
+	}
+	testkit.ExpectStatus(t, updResp, http.StatusOK)
+	// 已发放实例仍可用（改模板折扣率不得使实例失效），否则下面的金额断言失去归因。
+	if !availableHas(t, ctx, custA, couponID) {
+		t.Fatalf("改模板 discount_rate 后已发放实例应仍可用")
+	}
+
+	// 用券下单：coupon_amount 按 PR20 独立重算（发放时快照 0.5）。
 	pf := s.newProduct(t, "100.00", 1)
 	items := s.itemsFor(t, pf, custA.RegionID, 1, 2) // qty 2
 	of, err := testkit.NewOrderFlow(ctx, kit, custA, items, &couponID, nil, "e2e delivery "+kit.RunID, s.f.IdempotencyKey())

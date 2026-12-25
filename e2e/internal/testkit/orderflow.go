@@ -234,10 +234,11 @@ func (of *OrderFlow) CashierCancel(ctx context.Context, paymentNo string) (*RawR
 	})
 }
 
-// PayDepositResult 记录有界重试的实际尝试数（≥10 提示环境异常，§7.3）。
+// PayDepositResult 记录有界重试的实际尝试数（≥10 提示环境异常，§7.3）与成功 confirm 请求的 trace ID。
 type PayDepositResult struct {
 	Attempts int
 	Status   string
+	TraceID  string
 }
 
 // payDepositRetryBudget 是 PayDepositUntilSuccess 的总时长上限（测试预算非 SLO）：上限 20 次尝试，每次受
@@ -295,7 +296,7 @@ func (of *OrderFlow) PayDepositUntilSuccess(ctx context.Context, maxAttempts int
 			if err := record(attempts, out.Status, "success"); err != nil {
 				return nil, fmt.Errorf("写付款尝试数证据: %w", err)
 			}
-			return &PayDepositResult{Attempts: attempts, Status: out.Status}, nil
+			return &PayDepositResult{Attempts: attempts, Status: out.Status, TraceID: resp.RequestTraceID}, nil
 		case "FAILED":
 			continue // 同单同 token 重试
 		default:

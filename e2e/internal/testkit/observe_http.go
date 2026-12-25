@@ -132,9 +132,16 @@ func (k *Kit) WaitAuditLog(ctx context.Context, what, businessID string, must ma
 	return last, nil
 }
 
-// JaegerTraceServices 取单条 trace 内全部 span 的服务名集合（processes[processID].serviceName）。
-// trace 不存在返回空集合（不报错），由调用方按覆盖判据裁决。
-func (k *Kit) JaegerTraceServices(ctx context.Context, traceID string) (map[string]bool, error) {
+// JaegerSpan 是 Jaeger span 的只读断言视图。
+type JaegerSpan struct {
+	ServiceName   string
+	OperationName string
+	Kind          string
+	Tags          map[string]any
+}
+
+// JaegerTraceSpans 取单条 trace 的 span 及其服务名、类型和标签；trace 不存在返回空切片。
+func (k *Kit) JaegerTraceSpans(ctx context.Context, traceID string) ([]JaegerSpan, error) {
 	c, err := k.ProbeClient(k.Cfg.JaegerURL)
 	if err != nil {
 		return nil, err
@@ -144,7 +151,7 @@ func (k *Kit) JaegerTraceServices(ctx context.Context, traceID string) (map[stri
 		return nil, fmt.Errorf("检索 Jaeger trace: %w", err)
 	}
 	if resp.Status == http.StatusNotFound {
-		return map[string]bool{}, nil
+		return []JaegerSpan{}, nil
 	}
 	if err := CheckStatus(resp, http.StatusOK); err != nil {
 		return nil, fmt.Errorf("检索 Jaeger trace: %w", err)
@@ -152,7 +159,12 @@ func (k *Kit) JaegerTraceServices(ctx context.Context, traceID string) (map[stri
 	var out struct {
 		Data []struct {
 			Spans []struct {
-				ProcessID string `json:"processID"`
+				OperationName string `json:"operationName"`
+				ProcessID     string `json:"processID"`
+				Tags          []struct {
+					Key   string `json:"key"`
+					Value any    `json:"value"`
+				} `json:"tags"`
 			} `json:"spans"`
 			Processes map[string]struct {
 				ServiceName string `json:"serviceName"`
@@ -162,12 +174,36 @@ func (k *Kit) JaegerTraceServices(ctx context.Context, traceID string) (map[stri
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, fmt.Errorf("解码 Jaeger trace: %w", err)
 	}
-	services := map[string]bool{}
+	var spans []JaegerSpan
 	for _, tr := range out.Data {
 		for _, sp := range tr.Spans {
-			if p, ok := tr.Processes[sp.ProcessID]; ok && p.ServiceName != "" {
-				services[p.ServiceName] = true
+			span := JaegerSpan{OperationName: sp.OperationName, Tags: map[string]any{}}
+			if p, ok := tr.Processes[sp.ProcessID]; ok {
+				span.ServiceName = p.ServiceName
 			}
+			for _, tag := range sp.Tags {
+				span.Tags[tag.Key] = tag.Value
+				if tag.Key == "span.kind" {
+					span.Kind, _ = tag.Value.(string)
+				}
+			}
+			spans = append(spans, span)
+		}
+	}
+	return spans, nil
+}
+
+// JaegerTraceServices 取单条 trace 内全部 span 的服务名集合（processes[processID].serviceName）。
+// trace 不存在返回空集合（不报错），由调用方按覆盖判据裁决。
+func (k *Kit) JaegerTraceServices(ctx context.Context, traceID string) (map[string]bool, error) {
+	spans, err := k.JaegerTraceSpans(ctx, traceID)
+	if err != nil {
+		return nil, err
+	}
+	services := map[string]bool{}
+	for _, span := range spans {
+		if span.ServiceName != "" {
+			services[span.ServiceName] = true
 		}
 	}
 	return services, nil

@@ -19,6 +19,8 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 | E2E-DEF-002 | must_change_password 强制改密拦截仅 user-svc 生效，跨服务口径差（[详情](E2E-DEF-002-must-change-password-guard-scope-s7-20261221.md)，批次 s7／2026-12-21） | S3（已裁决例外） | 已裁决 | 7 |
 | E2E-DEF-003 | 支付同单重试连续两次失败时误返 409（FAILED→FAILED 的 affected rows 语义，[详情](E2E-DEF-003-payment-retry-failed-cas-409-s7-20261222.md)，批次 s7／2026-12-22） | S3 候选（待需求负责人确认） | 已回归 | 7 |
 | E2E-DEF-004 | 供应商审核事务与 Outbox 写入出现 1213 死锁并返回 503（[详情](E2E-DEF-004-supplier-review-outbox-deadlock-s7-20261223.md)，批次 s7／2026-12-23） | S3 候选（待需求负责人确认） | 已回归 | 7 |
+| E2E-DEF-005 | sourcing-svc 消费侧不开 span，寻源异步段在 Jaeger 不可见（[详情](E2E-DEF-005-sourcing-consumer-no-span-s7-20261224.md)，批次 s7／2026-12-24） | S2 候选（待需求负责人确认） | 已回归 | 7、10、12 |
+| E2E-DEF-006 | 定时 / leader 任务自身不开 span，后台业务段缺少任务边界（[详情](E2E-DEF-006-cron-leader-no-span-s12-20261225.md)，2026-12-25 由 DEF-005 拆分） | S3 候选（待需求负责人确认） | 待阶段12取得证据后再修复 | 10、12 |
 
 ## E2E-DEF-001　OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败
 
@@ -141,3 +143,22 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 - **产品侧观察（未定级，待裁定是否登记）**：`disableSupplier` 的审计 action 复用了 `supplier_master_changed`（`services/user-svc/internal/service/supplier.go:396`；`Edit` 也写这个 action），启用则有独立的 `supplier_enabled`。U19 未规定禁用的审计 action 名，user-svc 单测也未对禁用的审计 action 作断言。后果是审计流水里分不清「禁用供应商」与「编辑供应商主数据」。本轮核对 #32 时点时发现，不影响任何断言。
 
 > **环境现状（2026-12-24 第四轮后）**：本地是 2026-12-24 重建的一次性可丢弃环境，已跑过一个完整轮（`s7r2f3588a0`）；在岗 admin/SA 88 个、在岗供应商 167 个、在册客户 157 个。分支尖端在该环境上有 39/39 的整轮结果。
+
+## E2E-DEF-005　sourcing-svc 消费侧不开 span，寻源异步段在 Jaeger 不可见
+
+- **登记日期**：2026-12-24（阶段 7 复审 R3）；[详情](E2E-DEF-005-sourcing-consumer-no-span-s7-20261224.md)
+- **状态**：`已回归`（2026-12-25，RunID `s7def005`）；**分级**：S2 候选（待需求负责人确认）。
+- **现象**：`TestJourney_JaegerCoverage` 的 trace 并集覆盖 8 服务，但 `sourcing-svc` 的 span 来自用例补发的同步入站 `GET /api/v1/sourcing/{id}`，而非 `order.confirmed` → 寻源单生成这一异步消费段；计划判据 2 写的「异步段沿 Outbox/Kafka trace 头延续」对 sourcing-svc 不成立。
+- **根因（已读源码）**：`services/sourcing-svc/internal/` 全目录无 otel/tracer 引用（tracer provider 仅在 `cmd/main.go:60` 初始化），消费路径不创建 span 且不调用 gRPC（无客户端 span）；同步入站由 `internal/handler/router.go:45` 的 `otelgin.Middleware` 产生 span。
+- **实测依据**：2026-12-22 Jaeger 查询（RunID `s7fyc187cc`）与 `e2e/journey/jaeger_test.go` 文件头自述；2026-12-24 只读复核最近整轮 `s7r2f3588a0` 的 trace（confirm / 下单 / 签章三条 trace 均无 sourcing-svc，唯一含它的是补发的 `GET /sourcing/{id}`）。
+- **修复回归**：2026-12-25 已按方案 A 实施公共消费 span 与 notify 死信兼容，E2E 改为锁定 cashier confirm trace 的定向断言并删除同步 GET 兜底；RunID `s7def005` 完整 Journey 39/39 通过。
+- **范围**：Kafka 消费侧（4 个服务、6 个链路头恢复点）；定时 / leader 同族事项已拆至 [E2E-DEF-006](E2E-DEF-006-cron-leader-no-span-s12-20261225.md)。`pkg/outbox` worker 自身不建 span 属既有设计，不列为缺口。
+- **处置**：已按方案 A 完成消费 span 与 notify 死信兼容并回归；分级仍待需求负责人确认。
+
+## E2E-DEF-006　定时 / leader 任务自身不开 span，后台业务段缺少任务边界
+
+- **登记日期**：2026-12-25（由 E2E-DEF-005 同族范围拆出）；[详情](E2E-DEF-006-cron-leader-no-span-s12-20261225.md)
+- **状态**：`待阶段12取得证据后再修复`；**分级**：S3 候选（待需求负责人确认）。
+- **现象**：任务自身无根 span；有仪表化下游的分支形成孤儿根 trace，纯 DB 且无业务副作用的路径不可见，不能凭 DB / ES 业务结果宣称任务 trace 已覆盖。
+- **范围**：sourcing `DeadlineCron`、product 券 `Cron` 任务 A/B/C、order `LeaderWorker`、user `SupplierSnapshotCron`，以及 order / product / sourcing 三侧 `processed_events` 清理循环。
+- **处置**：按阶段 12.3 先取得并归档未修复基线，再裁定任务粒度、OB9 豁免与全量采样成本，随后实施修复并重跑同场景取得对照 trace；基线证据未归档前不改产品代码。

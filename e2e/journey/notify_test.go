@@ -362,7 +362,7 @@ func TestJourney_N42RebindConversation(t *testing.T) {
 			return false, "not visible", nil
 		}
 		if c.UnreadCount != 2 {
-			return false, "unread=" + string(rune('0'+c.UnreadCount)), nil
+			return false, fmt.Sprintf("unread=%d", c.UnreadCount), nil
 		}
 		return true, "visible unread=2", nil
 	}); err != nil {
@@ -575,6 +575,15 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		t.Fatalf("客户 WS: %v", err)
 	}
 	t.Cleanup(func() { _ = custWS.Close() })
+	// 客户侧「仅 inbox / inbox+邮件」无帧负向用独立连接 + 持续读循环（与销售侧同口径）：主连接 custWS
+	// 只在 sendChat / waitEcho 期间读帧，BufferedTypes 只能覆盖最后一次读循环已到达的帧，负向判据不足。
+	// 该连接与 custWS 同步收到本轮 live1..live4 的回显，静默窗口与销售连接相同（收集器单次读预算 70s）。
+	cust30WS, err := cust.DialWS(t, ctx, kit.Cfg.WSURL, true)
+	if err != nil {
+		t.Fatalf("客户 #30 观察 WS: %v", err)
+	}
+	t.Cleanup(func() { _ = cust30WS.Close() })
+	cust30 := newFrameCollector(cust30WS, ctx)
 	sendChat := func(label string) {
 		t.Helper()
 		if err := custWS.Send(ctx, testkit.FrameSendMessage, testkit.SendMessageFrame{ClientMsgID: kit.RunID + "-" + label, Kind: "text", Payload: label}); err != nil {
@@ -721,16 +730,13 @@ func TestJourney_NotifyInboxOnlyNoFrame(t *testing.T) {
 		t.Fatalf("#30 未到绑定销售 inbox: %v", err)
 	}
 	// 活标记 4：#30 的 inbox 行已出现之后，两条连接都仍能收到数据帧——销售侧第 4 条 chat_message；
-	// 客户侧等 client_msg_id 精确匹配的回显（缓冲区里更早的回显不算）。
+	// 客户侧观察连接（cust30）同样按条数累计到第 4 条回显，证明该连接覆盖了 #30 的投递窗口。
 	liveID := kit.RunID + "-live4"
 	sendChat("live4")
 	waitEcho(liveID)
 	waitCollected(sales, "销售连接活标记（第 4 条 chat_message）", of.OrderID, testkit.FrameChatMessage, 4)
-	for _, ft := range custWS.BufferedTypes() {
-		if ft == testkit.FrameNotification {
-			t.Fatalf("inbox+邮件通知 #30 不应产生 notification 帧（客户连接，%s）", of.OrderID)
-		}
-	}
+	waitCollected(cust30, "客户观察连接活标记（第 4 条 chat_message 回显）", of.OrderID, testkit.FrameChatMessage, 4)
+	assertNoNotifFrame(cust30, of.OrderID, "#30")
 	assertNoNotifFrame(sales, of.OrderID, "#4", "#6", "#30")
 
 	// ── #31 供应商注册待审核 → active admin/SA（引导管理员与本轮员工）仅 inbox ──

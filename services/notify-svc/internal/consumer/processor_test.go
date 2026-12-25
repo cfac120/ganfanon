@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/codes"
 	"go.uber.org/zap/zapcore"
 
 	"github.com/cfac120/ganfanon/pkg/logger"
@@ -330,6 +331,7 @@ func TestProcessor_TraceHeaders(t *testing.T) {
 func TestProcessor_DeadLetterStoresDocumentAndTrace(t *testing.T) {
 	payload := `{"event_id":"e1","target_user_ids":["u1"],"qty":3,"big":9007199254740993}`
 	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	recorder := installProcessorSpanRecorder(t)
 
 	run := func(t *testing.T, withTrace bool) model.DeadLetter {
 		testutil.ObserverLogger(t)
@@ -346,6 +348,7 @@ func TestProcessor_DeadLetterStoresDocumentAndTrace(t *testing.T) {
 	}
 
 	t.Run("with_traceparent", func(t *testing.T) {
+		recorder.Reset()
 		dl := run(t, true)
 		// payload：子文档，经 JSON 往返与原事件逐字段相等，且整数不被浮点化。
 		raw, err := json.Marshal(dl.Payload)
@@ -356,14 +359,19 @@ func TestProcessor_DeadLetterStoresDocumentAndTrace(t *testing.T) {
 		tr, err := json.Marshal(dl.TraceContext)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"traceparent":"`+tp+`"}`, string(tr))
+		span := requireProcessorConsumerSpan(t, recorder, "00f067aa0ba902b7")
+		require.Equal(t, codes.Error, span.Status().Code)
+		require.Equal(t, "consumer retry exhausted", span.Status().Description)
 	})
 
 	t.Run("without_traceparent_is_null", func(t *testing.T) {
+		recorder.Reset()
 		dl := run(t, false)
 		raw, err := json.Marshal(dl.Payload)
 		require.NoError(t, err)
 		require.JSONEq(t, payload, string(raw))
 		require.Nil(t, dl.TraceContext, "无链路 → NULL，不是空串")
+		require.Empty(t, recorder.Ended(), "无有效父上下文不得创建根 span")
 	})
 }
 

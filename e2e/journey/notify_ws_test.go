@@ -187,13 +187,14 @@ func TestJourney_WSClock(t *testing.T) {
 			}
 		}
 	}()
-	// 等 >30s 观察 ping。
-	time.Sleep(33 * time.Second)
-	pingMu.Lock()
-	gotPing := pingCount
-	pingMu.Unlock()
-	if gotPing == 0 {
-		t.Fatalf("33s 内未收到服务端 30s ping")
+	// 等服务端 30s ping：有界轮询至计数 ≥1（预算 38s，须小于上面 ping 读循环的 40s ctx）。
+	if err := kit.Eventually(ctx, "服务端 30s ping", cust.UserID, 38*time.Second, func() (bool, string, error) {
+		pingMu.Lock()
+		n := pingCount
+		pingMu.Unlock()
+		return n >= 1, fmt.Sprintf("ping_count=%d", n), nil
+	}); err != nil {
+		t.Fatalf("预算内未收到服务端 30s ping: %v", err)
 	}
 	// 等 no-pong 连接 1001 关闭。
 	select {
