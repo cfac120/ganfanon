@@ -3,8 +3,10 @@ package testkit
 import (
 	"crypto/sha1"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -257,11 +259,53 @@ func TestNewFactoryForKit_PreservesRunIDAndUsesPackageOffset(t *testing.T) {
 		t.Fatalf("工厂 RunID = %q, want 完整 %q", f.runID, kit.RunID)
 	}
 	digest := sha1.Sum([]byte(os.Args[0]))
-	wantSeq := int64(binary.BigEndian.Uint32(digest[:4]))*1_000_000 + 1
+	wantSeq := int64(binary.BigEndian.Uint32(digest[:4])%1_000_000)*1_000_000 + 1
 	if got := f.nextSeq(); got != wantSeq {
 		t.Fatalf("包级序号起点 = %d, want %d", got, wantSeq)
 	}
 	if email := f.Email("customer"); !strings.Contains(email, kit.RunID) {
 		t.Fatalf("邮箱未保留完整 RunID: %s", email)
+	}
+}
+
+// TestNewFactoryForKit_EmployeeNoFitsColumnForAnyBinaryPath 序号偏移曾取哈希全值 × 1e6（至多 16 位），
+// RunID 取满 12 字符（make e2e 默认 RunID）时工号达 33 字符、建员工一律 400，只有哈希 < 1e9 的测试
+// 二进制路径碰巧通过。偏移须对任意路径都把工号留在 users.employee_no VARCHAR(32)（U1）之内，
+// 且不同路径落不同序号块（跨包不重号）。
+func TestNewFactoryForKit_EmployeeNoFitsColumnForAnyBinaryPath(t *testing.T) {
+	const maxRunID = "2612267174ef" // 12 字符：genRunID / Makefile 默认长度
+	prefix := "E2E-" + maxRunID + "-"
+	orig := os.Args[0]
+	t.Cleanup(func() { os.Args[0] = orig })
+	firstSeqs := map[int64]string{}
+	maxLen := 0
+	for i := 0; i < 500; i++ {
+		os.Args[0] = fmt.Sprintf("/tmp/go-build%d/b001/pkg.test", 1000000+i)
+		f, err := NewFactoryForKit(&Kit{RunID: maxRunID})
+		if err != nil {
+			t.Fatalf("NewFactoryForKit: %v", err)
+		}
+		no := f.EmployeeNo()
+		if !strings.HasPrefix(no, prefix) {
+			t.Fatalf("EmployeeNo %q want prefix %s", no, prefix)
+		}
+		if len(no) > maxLen {
+			maxLen = len(no)
+		}
+		if len(no) > 32 {
+			t.Fatalf("os.Args[0]=%s: EmployeeNo %q len %d > 32（users.employee_no VARCHAR(32)，U1）",
+				os.Args[0], no, len(no))
+		}
+		seq, err := strconv.ParseInt(strings.TrimPrefix(no, prefix), 10, 64)
+		if err != nil {
+			t.Fatalf("解析序号 %q: %v", no, err)
+		}
+		if prev, dup := firstSeqs[seq]; dup {
+			t.Fatalf("两个测试二进制路径落到同一序号块: %s 与 %s（起点 %d）", prev, os.Args[0], seq)
+		}
+		firstSeqs[seq] = os.Args[0]
+	}
+	if maxLen > len(prefix)+12 {
+		t.Fatalf("最长工号 %d 字符：序号起点应 < 1e12（12 位）", maxLen)
 	}
 }

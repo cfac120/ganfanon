@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""生成阶段 8 RPC 所需的同 commit 直接契约/集成证据（仅标准库）。"""
+"""生成阶段 8 RPC 所需的同 commit 直接契约/集成证据（仅标准库）。
+
+每组产出一份去掉 Output 字段的 `go test -json` 日志与一行索引（tmp/e2e/s8-direct/evidence.json）。
+contract 的 TestContract_CoverageBinding 按当前 commit 核验索引，并核对各组命令与本文件的 RUNS 一致、
+点名的承接用例确有 pass 事件——所以这里的组名/命令/点名用例须与该用例的 directGroupCmd / rpcEvidenceRows 同步。
+"""
 from __future__ import annotations
 
 import json
@@ -9,6 +14,7 @@ import subprocess
 import sys
 
 
+# require：{包后缀: [必须 pass 的用例名]}——仅集成覆盖的 RPC 所依赖的承接用例，拼错或未执行即判失败。
 RUNS = [
     {
         "group": "user",
@@ -23,6 +29,7 @@ RUNS = [
         "cwd": "services/product-svc",
         "args": ["go", "test", "-json", "-race", "-count=1", "./internal/grpc"],
         "packages": ["grpc"],
+        "require": {"grpc": ["TestListProducts_PaginationClamped"]},
         "log": "product-grpc.json",
         "cmd": "cd services/product-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
     },
@@ -58,11 +65,52 @@ RUNS = [
         "log": "payment-integration.json",
         "cmd": "cd services/payment-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m ./internal/integration",
     },
+    # 仅集成覆盖的 RPC（覆盖台账 F）：点名承接的集成测试函数，逐轮按当前 commit 重取。
+    {
+        "group": "ca-integration",
+        "cwd": "services/ca-svc",
+        "args": ["go", "test", "-json", "-tags=integration", "-count=1", "-timeout=8m",
+                 "-run", "^TestIntegration_GetCertificate$", "./internal/certificate"],
+        "packages": ["certificate"],
+        "require": {"certificate": ["TestIntegration_GetCertificate"]},
+        "log": "ca-integration.json",
+        "cmd": "cd services/ca-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m "
+               "-run '^TestIntegration_GetCertificate$' ./internal/certificate",
+    },
+    {
+        "group": "order-integration",
+        "cwd": "services/order-svc",
+        "args": ["go", "test", "-json", "-tags=integration", "-count=1", "-timeout=12m",
+                 "-run", "^TestRedeemTransient_QueryAndRetry$", "./internal/integration"],
+        "packages": ["integration"],
+        "require": {"integration": ["TestRedeemTransient_QueryAndRetry"]},
+        "log": "order-integration.json",
+        "cmd": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m "
+               "-run '^TestRedeemTransient_QueryAndRetry$' ./internal/integration",
+    },
 ]
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True)
+
+
+def dirty_paths(root: Path) -> list[str]:
+    """未提交改动的路径（工作区状态）。按 NUL 分隔解析：文本形态的行以状态列开头（如 " M path"），
+    先 strip 再切 line[3:] 会吃掉首行的前导空格、把路径截成 "akefile" 这类残缺值；
+    改名/复制条目在路径后再跟一个原路径字段，跳过。"""
+    entries = git(root, "status", "--porcelain=v1", "-z").split("\0")
+    paths: list[str] = []
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if not entry:
+            continue
+        if entry[0] in "RC":
+            index += 1
+        paths.append(entry[3:])
+    return paths
 
 
 def sanitized_events(raw: str) -> tuple[str, list[dict]]:
@@ -87,13 +135,12 @@ def main() -> int:
     root = Path(__file__).resolve().parents[2]
     out_dir = root / "tmp" / "e2e" / "s8-direct"
     out_dir.mkdir(parents=True, exist_ok=True)
-    commit = git(root, "rev-parse", "HEAD")
-    status = git(root, "status", "--porcelain")
-    dirty_paths = [line[3:] for line in status.splitlines() if line]
+    commit = git(root, "rev-parse", "HEAD").strip()
+    paths = dirty_paths(root)
     index_path = out_dir / "evidence.json"
     index_path.write_text(json.dumps({
         "git_commit": commit,
-        "workspace_clean": not dirty_paths,
+        "workspace_clean": not paths,
         "runs": [],
         "error": "直接证据生成未完成",
     }, ensure_ascii=False, indent=2) + "\n")
@@ -113,6 +160,8 @@ def main() -> int:
         checker_args = [sys.executable, str(root / "e2e" / "tools" / "check_go_test.py")]
         for package in run["packages"]:
             checker_args.extend(["--expect-package", package, "--min-pass", f"{package}=1"])
+        for package, names in run.get("require", {}).items():
+            checker_args.extend(["--require", f"{package}={','.join(names)}"])
         checked = subprocess.run(checker_args, cwd=root, input=sanitized, text=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(checked.stdout, end="")
@@ -140,14 +189,14 @@ def main() -> int:
     doc = {
         "run_id": f"s8-direct-{commit[:7]}",
         "git_commit": commit,
-        "workspace_clean": not dirty_paths,
-        "dirty_paths": dirty_paths,
-        "services_unchanged": not any(path.startswith("services/") for path in dirty_paths),
+        "workspace_clean": not paths,
+        "dirty_paths": paths,
+        "services_unchanged": not any(path.startswith("services/") for path in paths),
         "evidence_redaction": "go test -json 的 Output 字段已移除，仅保留测试事件与计时；scan_evidence.py 0 命中",
         "runs": records,
     }
     index_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
-    print(f"rpc_evidence: OK（6 组，{sum(r['top_level_pass'] for r in records)} 个顶层用例，{index_path}）")
+    print(f"rpc_evidence: OK（{len(records)} 组，{sum(r['top_level_pass'] for r in records)} 个顶层用例，{index_path}）")
     return 0
 
 

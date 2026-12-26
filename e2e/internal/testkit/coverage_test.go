@@ -105,32 +105,108 @@ func TestBindBlocked_RequiresProfileAndDependency(t *testing.T) {
 	}
 }
 
-func TestBindRPC_RecordsFullNameAndEvidence(t *testing.T) {
+func TestBindRPCExternal_LeavesConclusionToReport(t *testing.T) {
 	kit, dir := newTestKit(t)
-	err := kit.BindRPC("E2E-CT-RPC", "ceramic_trade.user.v1.UserService/GetUser", "下单取客户/销售",
-		EvidenceBoth, ConclusionPass, "RunID "+kit.RunID)
+	err := kit.BindRPCExternal("E2E-CT-RPC", "ceramic_trade.user.v1.UserService/GetUser", "下单取客户/销售",
+		[]string{"TestContract_RESTContract/order_ops/create_list_detail"}, "RunID "+kit.RunID)
 	if err != nil {
-		t.Fatalf("BindRPC: %v", err)
+		t.Fatalf("BindRPCExternal: %v", err)
 	}
 	recs := readCoverageLines(t, dir)
-	if len(recs) != 1 || recs[0].Kind != coverageKindRPC || recs[0].RPC != "ceramic_trade.user.v1.UserService/GetUser" {
-		t.Fatalf("RPC 记录不符: %+v", recs)
+	if len(recs) != 1 {
+		t.Fatalf("应落 1 条 RPC 记录, got %d", len(recs))
 	}
-	if recs[0].Observation == "" || recs[0].EvidenceRef == "" {
-		t.Fatalf("RPC 记录缺外部观察路径或证据引用: %+v", recs[0])
+	r := recs[0]
+	if r.Kind != coverageKindRPC || r.RPC != "ceramic_trade.user.v1.UserService/GetUser" {
+		t.Fatalf("RPC 记录不符: %+v", r)
+	}
+	if r.EvidenceLevel != EvidenceBoth {
+		t.Fatalf("外部观察型 RPC 证据来源应 BOTH, got %q", r.EvidenceLevel)
+	}
+	// 结论不得在 Bind 时预先宣称：留空，由覆盖报告与 go test 结果对账。
+	if r.Conclusion != "" {
+		t.Fatalf("外部观察型 RPC 记录不得预填结论, got %q", r.Conclusion)
+	}
+	if r.Observation == "" || r.EvidenceRef == "" {
+		t.Fatalf("RPC 记录缺外部观察路径或证据引用: %+v", r)
+	}
+	if len(r.EvidenceTests) != 1 || r.EvidenceTests[0] != "TestContract_RESTContract/order_ops/create_list_detail" {
+		t.Fatalf("RPC 记录须列出承接该 RPC 的用例全名: %v", r.EvidenceTests)
 	}
 }
 
-func TestBindRPC_RejectsUnknownRPCOrConclusion(t *testing.T) {
+func TestBindRPCExternal_RejectsMissingTestsOrUnknownRPC(t *testing.T) {
 	kit, _ := newTestKit(t)
-	if err := kit.BindRPC("C", "ceramic_trade.user.v1.UserService/NoSuchMethod", "obs", EvidenceE2E, ConclusionPass, "ref"); err == nil {
+	const rpc = "ceramic_trade.user.v1.UserService/GetUser"
+	// 空用例清单会让「由对账得出结论」恒真——必须拒绝。
+	if err := kit.BindRPCExternal("C", rpc, "obs", nil, "ref"); err == nil {
+		t.Fatal("缺承接用例名应拒绝")
+	}
+	if err := kit.BindRPCExternal("C", rpc, "obs", []string{" ", ""}, "ref"); err == nil {
+		t.Fatal("全空白的用例名应拒绝")
+	}
+	if err := kit.BindRPCExternal("C", rpc, "obs", []string{"TestX/sub name"}, "ref"); err == nil {
+		t.Fatal("含空白的用例名应拒绝")
+	}
+	if err := kit.BindRPCExternal("C", "ceramic_trade.user.v1.UserService/NoSuchMethod", "obs", []string{"T"}, "ref"); err == nil {
 		t.Fatal("未登记的 RPC 全名应拒绝")
 	}
-	if err := kit.BindRPC("C", "ceramic_trade.user.v1.UserService/GetUser", "obs", EvidenceE2E, "MAYBE", "ref"); err == nil {
+	if err := kit.BindRPCExternal("C", rpc, "", []string{"T"}, "ref"); err == nil {
+		t.Fatal("缺外部观察路径应拒绝")
+	}
+}
+
+func TestBindRPCIntegration_RecordsExplicitConclusion(t *testing.T) {
+	kit, dir := newTestKit(t)
+	err := kit.BindRPCIntegration("E2E-CT-RPC", "ceramic_trade.ca.v1.CertificateService/GetCertificate",
+		"无公开 REST 端点，由 ca 集成测试承接", ConclusionPass,
+		[]string{"TestIntegration_GetCertificate"}, "本地同 commit：tmp/e2e/s8-direct/ca-integration.json")
+	if err != nil {
+		t.Fatalf("BindRPCIntegration: %v", err)
+	}
+	recs := readCoverageLines(t, dir)
+	if len(recs) != 1 {
+		t.Fatalf("应落 1 条 INTEGRATION 记录, got %d", len(recs))
+	}
+	r := recs[0]
+	if r.EvidenceLevel != EvidenceIntegration || r.Conclusion != ConclusionPass {
+		t.Fatalf("INTEGRATION 记录须显式登记结论与来源: %+v", r)
+	}
+	if len(r.EvidenceTests) != 1 || r.EvidenceTests[0] != "TestIntegration_GetCertificate" {
+		t.Fatalf("INTEGRATION 记录须列出承接的集成测试函数: %v", r.EvidenceTests)
+	}
+	if err := kit.BindRPCIntegration("C", "ceramic_trade.ca.v1.CertificateService/GetCertificate", "obs",
+		"MAYBE", []string{"T"}, "ref"); err == nil {
 		t.Fatal("非法结论应拒绝")
 	}
-	if err := kit.BindRPC("C", "ceramic_trade.user.v1.UserService/GetUser", "", EvidenceE2E, ConclusionPass, "ref"); err == nil {
-		t.Fatal("缺外部观察路径/直接证据说明应拒绝")
+	if err := kit.BindRPCIntegration("C", "ceramic_trade.ca.v1.CertificateService/GetCertificate", "obs",
+		ConclusionPass, nil, "ref"); err == nil {
+		t.Fatal("缺承接的集成测试函数应拒绝")
+	}
+}
+
+func TestDuplicateCoverageRecords_DetectsSameRunIDRerun(t *testing.T) {
+	// 同 RunID 重跑会让只追加的覆盖文件混入上一次尝试的记录；未绑定检查会被旧记录虚满足。
+	rec := CoverageRecord{Kind: coverageKindOperation, CaseID: "C", Method: "GET", Path: "/api/v1/products",
+		TestName: "TestX", EvidenceLevel: EvidenceE2E}
+	if dups := DuplicateCoverageRecords([]CoverageRecord{rec}); len(dups) != 0 {
+		t.Fatalf("单条记录不应判重复, got %d", len(dups))
+	}
+	if dups := DuplicateCoverageRecords([]CoverageRecord{rec, rec, rec}); len(dups) != 1 {
+		t.Fatalf("三条同记录应报出第二、三次合并为 1 组重复, got %d", len(dups))
+	}
+	// 同 operation 不同结论/落位（Bind 与 BindBlocked）不是重复。
+	blocked := rec
+	blocked.Conclusion, blocked.Profile = ConclusionBlocked, "./timetravel"
+	if dups := DuplicateCoverageRecords([]CoverageRecord{rec, blocked}); len(dups) != 0 {
+		t.Fatalf("同 operation 的 Bind 与 BindBlocked 不是重复, got %d", len(dups))
+	}
+	// 外部观察型与同 commit 集成型是两条不同的 RPC 记录。
+	ext := CoverageRecord{Kind: coverageKindRPC, CaseID: "C", RPC: "ceramic_trade.user.v1.UserService/GetUser", TestName: "TestX"}
+	intg := ext
+	intg.EvidenceLevel, intg.Conclusion = EvidenceIntegration, ConclusionPass
+	if dups := DuplicateCoverageRecords([]CoverageRecord{ext, intg}); len(dups) != 0 {
+		t.Fatalf("同一 RPC 的两型记录不是重复, got %d", len(dups))
 	}
 }
 

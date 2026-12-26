@@ -26,6 +26,7 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 			testkit.ExpectExactKeys(t, row,
 				"coupon_id", "template_id", "name", "discount_rate", "category_scope", "pattern",
 				"min_order_qty", "region_scope", "valid_from", "valid_to")
+			testkit.ExpectUTCFields(t, row, "valid_from", "valid_to")
 			// 登记为可为 null 的键必须存在（pattern / min_order_qty / region_scope）。
 			for _, nullable := range []string{"pattern", "min_order_qty", "region_scope"} {
 				if _, ok := row[nullable]; !ok {
@@ -73,6 +74,7 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 			testkit.ExpectExactKeys(t, row, "order_id", "order_no", "status", "quality_standard",
 				"customer_id", "customer_name", "sales_id", "supplier_id", "supplier_lead_days",
 				"created_at", "total_amount", "coupon_amount")
+			testkit.ExpectUTCFields(t, row, "created_at")
 		}
 	})
 
@@ -81,30 +83,44 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		// OR19 / PAY11：收银台取数字段集（含 pay_token）。
 		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/payments/"+of.PaymentNo, nil, of.OrderID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		testkit.ExpectExactKeys(t, mapOf(t, resp), "payment_no", "amount", "currency_code",
+		m := mapOf(t, resp)
+		testkit.ExpectExactKeys(t, m, "payment_no", "amount", "currency_code",
 			"expire_at", "status", "payment_type", "pay_token", "order_id")
+		testkit.ExpectUTCFields(t, m, "expire_at")
 
 		// payments/latest：明确不含 pay_token。
 		resp = s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/orders/"+of.OrderID+"/payments/latest", nil, of.OrderID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		testkit.ExpectExactKeys(t, mapOf(t, resp), "payment_no", "payment_type", "order_id",
+		m = mapOf(t, resp)
+		testkit.ExpectExactKeys(t, m, "payment_no", "payment_type", "order_id",
 			"status", "amount", "currency_code", "expire_at")
+		testkit.ExpectUTCFields(t, m, "expire_at")
 	})
 
 	t.Run("sourcing_views", func(t *testing.T) {
 		listKeys := []string{"id", "order_id", "status", "deadline", "quote_deadline_notified_at",
 			"sales_id", "categories", "quality_standard", "supplier_id", "selection_source",
 			"quote_count", "selected_at", "cancelled_at", "created_at", "updated_at"}
+		utcCols := []string{"deadline", "quote_deadline_notified_at", "selected_at", "cancelled_at", "created_at", "updated_at"}
 		resp := s.do(t, s.admin, http.MethodGet, "/api/v1/sourcing?page=1&page_size=100", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		for _, it := range itemsOf(t, resp) {
-			testkit.ExpectExactKeys(t, it.(map[string]any), listKeys...)
+			row := it.(map[string]any)
+			testkit.ExpectExactKeys(t, row, listKeys...)
+			testkit.ExpectUTCFields(t, row, utcCols...)
 		}
 		// 详情 = 列表项字段集 + items + bids[] + top3。
 		resp = s.do(t, s.admin, http.MethodGet, "/api/v1/sourcing/"+s.res.sourcingID, nil, s.res.sourcingID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		m := mapOf(t, resp)
 		detailKeys := append(append([]string(nil), listKeys...), "items", "bids", "top3")
-		testkit.ExpectExactKeys(t, mapOf(t, resp), detailKeys...)
+		testkit.ExpectExactKeys(t, m, detailKeys...)
+		testkit.ExpectUTCFields(t, m, utcCols...)
+		if bids, ok := m["bids"].([]any); ok {
+			for _, it := range bids {
+				testkit.ExpectUTCFields(t, it.(map[string]any), "created_at", "updated_at")
+			}
+		}
 	})
 
 	t.Run("notify_views", func(t *testing.T) {
@@ -114,6 +130,7 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 			row := it.(map[string]any)
 			// N32 字段清单出库面：email_status 是内部投递状态，明确不出 REST 响应。
 			testkit.ExpectExactKeys(t, row, "id", "type", "title", "body", "read", "ref_type", "ref_id", "created_at")
+			testkit.ExpectUTCFields(t, row, "created_at")
 			if _, ok := row["email_status"]; ok {
 				t.Fatal("email_status 不得出 REST 响应（N32）")
 			}
@@ -121,8 +138,10 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		resp = s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/conversations/"+s.res.convID+"/messages?limit=100", nil, s.res.convID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		for _, it := range itemsOf(t, resp) {
-			testkit.ExpectExactKeys(t, it.(map[string]any), "conversation_id", "seq", "kind",
+			row := it.(map[string]any)
+			testkit.ExpectExactKeys(t, row, "conversation_id", "seq", "kind",
 				"payload", "client_msg_id", "sender_id", "sent_at")
+			testkit.ExpectUTCFields(t, row, "sent_at")
 		}
 	})
 
@@ -161,7 +180,7 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		if !ok || signedAt == "" {
 			t.Fatalf("签章后 signed_at 须有值: %v", m["signed_at"])
 		}
-		testkit.ExpectISO8601UTC(t, signedAt)
+		testkit.ExpectUTCFields(t, m, "signed_at", "voided_at")
 		if _, present := m["voided_at"]; !present {
 			t.Fatal("voided_at 可为 null 但键必须存在")
 		}
@@ -223,7 +242,15 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 	})
 }
 
-// assertOrderDetailKeys 断言 OR11 详情字段集（含 9 个状态时间戳列与 prepared_at）。
+// orderDetailUTCCols 是 OR11 详情字段集里的全部时间列：created_at、9 个状态时间戳与 prepared_at
+// （后十者可为 null——对应事件未发生时跳过值核对，但键必须存在）。
+var orderDetailUTCCols = []string{
+	"created_at", "confirmed_at", "sourcing_at", "sourcing_review_at", "supplier_selected_at",
+	"production_at", "qc_passed_at", "shipped_at", "completed_at", "cancelled_at", "prepared_at",
+}
+
+// assertOrderDetailKeys 断言 OR11 详情字段集（含 9 个状态时间戳列与 prepared_at），
+// 并逐列核对全部时间列为 ISO 8601 UTC（纪律 4）。
 func assertOrderDetailKeys(t *testing.T, m map[string]any) {
 	t.Helper()
 	testkit.ExpectExactKeys(t, m,
@@ -232,6 +259,7 @@ func assertOrderDetailKeys(t *testing.T, m map[string]any) {
 		"order_items", "confirmed_at", "sourcing_at", "sourcing_review_at", "supplier_selected_at",
 		"production_at", "qc_passed_at", "shipped_at", "completed_at", "cancelled_at",
 		"payment_no", "payment_status", "shipping", "fulfillment_progress", "qc_reports", "prepared_at")
+	testkit.ExpectUTCFields(t, m, orderDetailUTCCols...)
 }
 
 // itemsFor 按客户区域独立重算 snapshot_price 构造下单行。
@@ -277,24 +305,44 @@ func restPagination(t *testing.T, s *contractSetup) {
 		{"/api/v1/admin/ops/user-svc/dead-letters", fx.SeniorAdmin},
 		{"/api/v1/admin/ops/sourcing-svc/dead-letters", fx.SeniorAdmin},
 		{"/api/v1/admin/ops/product-svc/dead-letters", fx.SeniorAdmin},
+		// 公开产品列表匿名可达，与 §九② 同一套 offset 分页契约（PR22：响应同 GC23 结构）。
+		{"/api/v1/products", nil},
 	}
 	for _, l := range offsetLists {
 		t.Run("offset_"+strings.ReplaceAll(l.path, "/", "_"), func(t *testing.T) {
+			get := func(path string) *testkit.RawResponse {
+				t.Helper()
+				if l.actor == nil {
+					return s.doAnon(t, http.MethodGet, path, nil, "")
+				}
+				return s.do(t, l.actor, http.MethodGet, path, nil, "")
+			}
 			// 默认页：page=1 / page_size=20。
-			resp := s.do(t, l.actor, http.MethodGet, l.path, nil, "")
+			resp := get(l.path)
 			testkit.ExpectStatus(t, resp, http.StatusOK)
 			m := mapOf(t, resp)
 			if err := testkit.CheckOffsetPage(m, intValue(t, m["total"]), 1, 20); err != nil {
 				t.Fatal(err)
 			}
 			// 边界：page_size=100 合法。
-			resp = s.do(t, l.actor, http.MethodGet, l.path+"?page=1&page_size=100", nil, "")
+			resp = get(l.path + "?page=1&page_size=100")
 			testkit.ExpectStatus(t, resp, http.StatusOK)
 			// 超限：page_size=101 → 400。
-			resp = s.do(t, l.actor, http.MethodGet, l.path+"?page=1&page_size=101", nil, "")
+			resp = get(l.path + "?page=1&page_size=101")
 			testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
 		})
 	}
+
+	// PR22：首页取数用的独立 limit 上限 20（不与分页参数同传时生效）。
+	t.Run("offset_products_limit_bound", func(t *testing.T) {
+		resp := s.doAnon(t, http.MethodGet, "/api/v1/products?limit=2", nil, "")
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if got := len(itemsOf(t, resp)); got > 2 {
+			t.Fatalf("limit=2 应至多 2 行, got %d", got)
+		}
+		resp = s.doAnon(t, http.MethodGet, "/api/v1/products?limit=21", nil, "")
+		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
+	})
 
 	cursorLists := []struct {
 		path  string
@@ -425,7 +473,7 @@ func restContentNegotiation(t *testing.T, s *contractSetup) {
 	})
 }
 
-// restNoStoreAndIdempotency 验 §九⑧ 三 GET 例外 no-store，并逐端点登记幂等三类 + 例外映射。
+// restNoStoreAndIdempotency 验 §九⑧ 三 GET 例外 no-store，并逐端点登记幂等三类 + 例外 + 口径出入映射。
 func restNoStoreAndIdempotency(t *testing.T, s *contractSetup) {
 	t.Run("three_get_no_store", func(t *testing.T) {
 		of := s.res.orderA
@@ -449,6 +497,13 @@ func restNoStoreAndIdempotency(t *testing.T, s *contractSetup) {
 	})
 
 	t.Run("idempotency_mapping", func(t *testing.T) {
+		// 逐端点映射：先与阶段 0 清单、§九⑧ 已声明例外清单机械对账（缺一条即本用例失败），映射落证据。
+		rows := checkIdempotencyMapping(t)
+		if err := s.kit.SaveState(testkit.StateCurrent, "idempotency_mapping", "§九⑧", rows); err != nil {
+			t.Fatalf("写幂等映射证据: %v", err)
+		}
+		t.Logf("§九⑧ 逐端点映射 %d 个写端点: %s", len(rows), idempotencyClassCounts(rows))
+
 		// ① 唯一约束兜底：同 Idempotency-Key 同体重复下单返回同订单（OR16）。
 		key := s.f.IdempotencyKey()
 		items := s.itemsFor(t, s.res.product, s.fx.CustomerA.RegionID)
@@ -474,19 +529,46 @@ func restNoStoreAndIdempotency(t *testing.T, s *contractSetup) {
 		}
 		testkit.ExpectError(t, r3, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
 
-		// ② 覆盖语义：/status 同值重复提交幂等且不写审计（此处验同值 200 与状态不变）。
+		// ② 覆盖语义：/status 与 /tags 同值重复提交均 200，读回状态不变。
+		// 「同值不写审计」与重放/并发下的终态是行为结论，归阶段 9（见本子用例末尾的逐端点落位）。
 		pid := s.res.draft.ProductID
-		resp := s.do(t, s.admin, http.MethodPost, "/api/v1/admin/products/"+pid+"/status",
-			map[string]string{"status": "off_shelf"}, pid)
-		testkit.ExpectStatus(t, resp, http.StatusOK)
-		resp = s.do(t, s.admin, http.MethodPost, "/api/v1/admin/products/"+pid+"/status",
-			map[string]string{"status": "off_shelf"}, pid)
+		for i := 0; i < 2; i++ {
+			resp := s.do(t, s.admin, http.MethodPost, "/api/v1/admin/products/"+pid+"/status",
+				map[string]string{"status": "off_shelf"}, pid)
+			testkit.ExpectStatus(t, resp, http.StatusOK)
+		}
+		got, err := testkit.GetAdminProduct(s.ctx, s.kit, s.admin, pid)
+		if err != nil {
+			t.Fatalf("同值 /status 重放后读回: %v", err)
+		}
+		if got.Status != "off_shelf" {
+			t.Fatalf("同值 /status 重放后状态应不变, got %q", got.Status)
+		}
+		supID := s.res.dispSupplier.UserID
+		glass := testkit.Tag{Category: "glass", QualityStandard: 2}
+		for i := 0; i < 2; i++ {
+			resp := s.do(t, s.admin, http.MethodPut, "/api/v1/admin/suppliers/"+supID+"/tags",
+				map[string]any{"category": glass.Category, "quality_standard": glass.QualityStandard}, supID)
+			testkit.ExpectStatus(t, resp, http.StatusOK)
+		}
+		if n := countSupplierTag(s.readBackSupplier(t, supID).Tags, glass); n != 1 {
+			t.Fatalf("同值 /tags upsert 重放不得产生重复标签, got %d", n)
+		}
+		// 还原本轮一次性供应商的标签，后续子用例沿用建号态。
+		resp := s.do(t, s.admin, http.MethodDelete, "/api/v1/admin/suppliers/"+supID+"/tags/"+glass.Category, nil, supID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 
 		// ③ 状态机兜底：重复取消已取消订单 → 409。
 		oid := s.res.orderCancel.OrderID
 		resp = s.do(t, s.fx.CustomerA, http.MethodPost, "/api/v1/orders/"+oid+"/cancel", nil, oid)
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+
+		// 行为结论（重放/并发终态、② 同值不写审计、例外按声明行为、口径出入按其登记口径）
+		// 逐端点归阶段 9 第 11 类。
+		for _, r := range rows {
+			s.bindBlocked(t, "E2E-CT-H-IDEM", r.Method, r.Path, "./resilience",
+				"阶段 9 第 11 类：§九⑧ "+r.Class+" 类的重放/并发终态结论（"+r.Ref+"）")
+		}
 	})
 }
 

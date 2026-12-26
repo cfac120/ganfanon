@@ -149,6 +149,23 @@ func TestCheckDecimalEqual(t *testing.T) {
 	}
 }
 
+// TestCheckRatioEqual 比率字段（discount_rate 为 DECIMAL(4,3)）的提交值与读回值小数位可以不同：按数值比较；
+// 非纯十进制（科学计数、分数、负号、非数字）与数值不等均拒绝。
+func TestCheckRatioEqual(t *testing.T) {
+	for _, ok := range [][2]string{{"0.200", "0.20"}, {"0.100", "0.1"}, {"1.000", "1"}, {"0.050", "0.05"}} {
+		if err := CheckRatioEqual(ok[0], ok[1]); err != nil {
+			t.Errorf("%s==%s: %v", ok[0], ok[1], err)
+		}
+	}
+	for _, bad := range [][2]string{
+		{"0.100", "0.20"}, {"abc", "0.2"}, {"2e-1", "0.2"}, {"1/5", "0.2"}, {"-0.2", "0.2"}, {"0.200", ""},
+	} {
+		if err := CheckRatioEqual(bad[0], bad[1]); err == nil {
+			t.Errorf("%q vs %q 应报错", bad[0], bad[1])
+		}
+	}
+}
+
 func TestCheckISO8601UTC(t *testing.T) {
 	if err := CheckISO8601UTC("2026-12-14T08:30:00Z"); err != nil {
 		t.Errorf("valid UTC: %v", err)
@@ -160,6 +177,35 @@ func TestCheckISO8601UTC(t *testing.T) {
 		if err := CheckISO8601UTC(bad); err == nil {
 			t.Errorf("%q should error (须 ISO8601 UTC)", bad)
 		}
+	}
+}
+
+func TestCheckUTCFields(t *testing.T) {
+	m := map[string]any{
+		"created_at": "2026-12-14T08:30:00Z", "signed_at": "2026-12-14T08:30:00.123Z",
+		"voided_at": nil, "count": 3,
+	}
+	if err := CheckUTCFields(m, "created_at", "signed_at", "voided_at"); err != nil {
+		t.Errorf("合法 UTC 与 null 应通过: %v", err)
+	}
+	// 可为 null 的键也必须存在：缺键不是 null。
+	if err := CheckUTCFields(m, "created_at", "cancelled_at"); err == nil {
+		t.Error("缺时间键应报错")
+	}
+	// 未列出的键不参与核对：封闭清单响应须把全部时间列传进来。
+	if err := CheckUTCFields(m, "created_at"); err != nil {
+		t.Errorf("只核对列出的键: %v", err)
+	}
+	m["voided_at"] = "2026-12-14T16:30:00+08:00"
+	if err := CheckUTCFields(m, "voided_at"); err == nil {
+		t.Error("带偏移的时间应报错")
+	}
+	m["voided_at"] = 1764107400
+	if err := CheckUTCFields(m, "voided_at"); err == nil {
+		t.Error("非字符串时间应报错")
+	}
+	if err := CheckUTCFields(m, "count"); err == nil {
+		t.Error("数值列不得被当成合法时间")
 	}
 }
 

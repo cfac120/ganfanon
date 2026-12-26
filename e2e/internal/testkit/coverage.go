@@ -15,8 +15,9 @@ import (
 // 为准（对照阶段 0 登记的 operation 清单），不以 coverage.py 已存在为前提。
 //
 // 结论口径（总述 §4.4）：Bind 只登记绑定与证据来源，operation 的结论由覆盖报告把绑定记录与
-// `go test -json` 实际结果对账得出——不得在 Bind 时预先宣称 PASS。BLOCKED 与 RPC 的证据来源/
-// 结论无法由测试结果派生（前者未执行、后者可能是集成证据），故由调用方显式登记。
+// `go test -json` 实际结果对账得出——不得在 Bind 时预先宣称 PASS。BLOCKED 的结论与落位无法由测试
+// 结果派生（未执行），由调用方显式登记；RPC 记录分两型：有真实外部观察路径的结论同样留空待对账
+// （BindRPCExternal），仅由同 commit 直接证据承接的才显式登记结论（BindRPCIntegration）。
 
 // 证据来源（总述 §4.4）。
 const (
@@ -49,8 +50,10 @@ const (
 
 // CoverageRecord 是一条覆盖绑定记录（04 §14.3 覆盖报告输入）。
 // Kind=operation 时 Method/Path 有值；Kind=rpc 时 RPC 有值。
-// Conclusion 为空表示「由报告与 go test 结果对账得出」（Bind 路径）；
-// BLOCKED 与 RPC 记录显式携带结论。Profile/Dependency 承载 BLOCKED 的落位与解锁条件。
+// Conclusion 为空表示「由报告与 go test 结果对账得出」（Bind 路径与外部观察型 RPC 记录）；
+// BLOCKED 与 INTEGRATION 型 RPC 记录显式携带结论。Profile/Dependency 承载 BLOCKED 的落位与解锁条件。
+// EvidenceTests 是结论所依赖的用例/子用例全名（RPC 记录）：外部观察型记录由覆盖报告核对其本轮
+// 结果后得出结论；INTEGRATION 记录列出同 commit 直接证据里承接该 RPC 的测试函数。
 type CoverageRecord struct {
 	Kind          string    `json:"kind"`
 	RunID         string    `json:"run_id"`
@@ -64,6 +67,7 @@ type CoverageRecord struct {
 	Profile       string    `json:"profile,omitempty"`
 	Dependency    string    `json:"dependency,omitempty"`
 	Observation   string    `json:"observation,omitempty"`
+	EvidenceTests []string  `json:"evidence_tests,omitempty"`
 	EvidenceRef   string    `json:"evidence_ref,omitempty"`
 	At            time.Time `json:"at"`
 }
@@ -112,33 +116,83 @@ func (k *Kit) BindBlocked(caseID, method, path, profile, dependency string) erro
 	})
 }
 
-// BindRPC 按覆盖台账 F 逐条落账 29 个 proto RPC：全名 package.service/method、真实外部观察路径
-// （或直接契约/集成证据说明）、证据来源、结论与证据引用（commit/job 或 RunID）。
-// 公网不可达不自动标 N/A；不可稳定外部构造的分支须写明原因并附同 commit 证据（纪律 9）。
-func (k *Kit) BindRPC(caseID, rpc, observation, evidenceLevel, conclusion, evidenceRef string) error {
+// BindRPCExternal 按覆盖台账 F 落账「有真实外部观察路径」的 RPC（全名 package.service/method，
+// 证据来源 BOTH）。E2E 半侧由 evidenceTests 列出的用例/子用例在本轮通过来证明：**结论留空**，
+// 由覆盖报告把本记录与 `go test -json` 结果对账得出（与 operation 同口径——不得在 Bind 时预先
+// 宣称 PASS）；直接证据半侧由调用方先按当前 commit 校验直接证据索引，再经 evidenceRef 登记。
+// evidenceTests 须为本轮真实执行的用例/子用例全名（至少 1 个），不得为空。
+func (k *Kit) BindRPCExternal(caseID, rpc, observation string, evidenceTests []string, evidenceRef string) error {
 	if caseID == "" {
-		return fmt.Errorf("coverage.BindRPC: 用例 ID 不能为空")
+		return fmt.Errorf("coverage.BindRPCExternal: 用例 ID 不能为空")
 	}
 	if !isRegisteredRPC(rpc) {
-		return fmt.Errorf("coverage.BindRPC: %q 不在 29 个 proto RPC 清单内", rpc)
+		return fmt.Errorf("coverage.BindRPCExternal: %q 不在 29 个 proto RPC 清单内", rpc)
 	}
 	if observation == "" {
-		return fmt.Errorf("coverage.BindRPC: 须写明真实外部观察路径或直接契约/集成证据")
+		return fmt.Errorf("coverage.BindRPCExternal: 须写明真实外部观察路径")
 	}
-	if !validEvidenceLevels[evidenceLevel] {
-		return fmt.Errorf("coverage.BindRPC: 非法证据来源 %q", evidenceLevel)
-	}
-	if !validConclusions[conclusion] {
-		return fmt.Errorf("coverage.BindRPC: 非法结论 %q", conclusion)
+	tests, err := normalizeEvidenceTests(evidenceTests)
+	if err != nil {
+		return fmt.Errorf("coverage.BindRPCExternal: %w", err)
 	}
 	if evidenceRef == "" {
-		return fmt.Errorf("coverage.BindRPC: 须附证据引用（commit/job 或 RunID）")
+		return fmt.Errorf("coverage.BindRPCExternal: 须附证据引用（commit/job 或 RunID）")
 	}
 	return k.appendCoverage(CoverageRecord{
 		Kind: coverageKindRPC, CaseID: caseID, RPC: rpc,
-		EvidenceLevel: evidenceLevel, Conclusion: conclusion,
-		Observation: observation, EvidenceRef: evidenceRef,
+		EvidenceLevel: EvidenceBoth, Observation: observation,
+		EvidenceTests: tests, EvidenceRef: evidenceRef,
 	})
+}
+
+// BindRPCIntegration 落账「无真实外部观察路径、由同 commit 直接契约/集成测试承接」的 RPC
+// （证据来源 INTEGRATION；公网不可达不自动标 N/A）。其结论无法由套件结果派生，由调用方在核对
+// 当前 commit 的直接证据后显式登记（纪律 9）；evidenceTests 为直接证据里承接该 RPC 的测试函数全名
+// （至少 1 个），覆盖报告据此列出「仅集成覆盖」及原因，不得虚构 REST 路径。
+func (k *Kit) BindRPCIntegration(caseID, rpc, observation, conclusion string, evidenceTests []string, evidenceRef string) error {
+	if caseID == "" {
+		return fmt.Errorf("coverage.BindRPCIntegration: 用例 ID 不能为空")
+	}
+	if !isRegisteredRPC(rpc) {
+		return fmt.Errorf("coverage.BindRPCIntegration: %q 不在 29 个 proto RPC 清单内", rpc)
+	}
+	if observation == "" {
+		return fmt.Errorf("coverage.BindRPCIntegration: 须写明无法黑盒构造的原因与直接证据说明")
+	}
+	if !validConclusions[conclusion] {
+		return fmt.Errorf("coverage.BindRPCIntegration: 非法结论 %q", conclusion)
+	}
+	tests, err := normalizeEvidenceTests(evidenceTests)
+	if err != nil {
+		return fmt.Errorf("coverage.BindRPCIntegration: %w", err)
+	}
+	if evidenceRef == "" {
+		return fmt.Errorf("coverage.BindRPCIntegration: 须附证据引用（commit/job 或 RunID）")
+	}
+	return k.appendCoverage(CoverageRecord{
+		Kind: coverageKindRPC, CaseID: caseID, RPC: rpc,
+		EvidenceLevel: EvidenceIntegration, Conclusion: conclusion,
+		Observation: observation, EvidenceTests: tests, EvidenceRef: evidenceRef,
+	})
+}
+
+// normalizeEvidenceTests 去空白、去空项并校验用例名形态；一个不剩即拒绝（空清单会让对账恒真）。
+func normalizeEvidenceTests(tests []string) ([]string, error) {
+	out := make([]string, 0, len(tests))
+	for _, name := range tests {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if strings.ContainsAny(name, " \t\n") {
+			return nil, fmt.Errorf("用例名 %q 含空白（须为 go test 的用例/子用例全名）", name)
+		}
+		out = append(out, name)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("须列出至少一个承接该 RPC 的用例名")
+	}
+	return out, nil
 }
 
 func (k *Kit) appendCoverage(r CoverageRecord) error {
@@ -154,6 +208,9 @@ func (k *Kit) appendCoverage(r CoverageRecord) error {
 	r.Observation = redactText(r.Observation)
 	r.EvidenceRef = redactText(r.EvidenceRef)
 	r.CaseID = redactText(r.CaseID)
+	for i, name := range r.EvidenceTests {
+		r.EvidenceTests[i] = redactText(name)
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return fmt.Errorf("序列化覆盖记录: %w", err)
@@ -195,6 +252,26 @@ func ReadCoverageRecords(dir string) ([]CoverageRecord, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// DuplicateCoverageRecords 返回同一证据目录内「定位键 + 用例 ID + 测试名 + 结论/落位」重复的记录
+// （每组重复只返回第二次出现的那条）。
+// 覆盖记录文件与其它证据一样只追加不截断（纪律 7：重跑定位沿用同一 RunID 留首次失败证据），
+// 一旦出现重复即说明该目录混入了上一次尝试的记录——未绑定检查会被旧记录虚满足，
+// 调用方须据此失败并换新 RunID（或归档旧目录），而不是带着混合记录继续对账。
+func DuplicateCoverageRecords(records []CoverageRecord) []CoverageRecord {
+	seen := make(map[string]int, len(records))
+	var out []CoverageRecord
+	for _, r := range records {
+		key := strings.Join([]string{
+			r.Kind, r.Method, r.Path, r.RPC, r.CaseID, r.TestName, r.Conclusion, r.Profile, r.Dependency,
+		}, "\x00")
+		seen[key]++
+		if seen[key] == 2 {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // UnboundOperations 返回阶段 0 清单中尚无绑定（含 BLOCKED 登记）的 operation。

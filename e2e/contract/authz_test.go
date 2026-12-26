@@ -282,11 +282,10 @@ func TestContract_AuthzMatrix(t *testing.T) {
 			resp = s.do(t, other, http.MethodPost, "/api/v1/orders/"+oid+"/qc",
 				map[string]any{"result": "passed", "report_object_keys": []string{"qc/e2e-placeholder.jpg"}}, oid)
 			testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusForbidden, Code: 40300})
-			// 对照：已指派的监造不得被归属拒绝（其 409 是状态前置，不是归属）。
+			// 对照：已指派的监造不得被归属拒绝——其失败是状态前置（SOURCING ≠ SUPPLIER_SELECTED）的
+			// 409/40900，不是 403。只判「不是 403」会把 400/500 也当成对照成立。
 			resp = s.do(t, fx.Inspector, http.MethodPost, "/api/v1/orders/"+oid+"/production", nil, oid)
-			if resp.Status == http.StatusForbidden {
-				t.Fatal("已指派监造不得被归属拒绝（前置不满足应为 409）")
-			}
+			testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
 			s.bind(t, "E2E-CT-AUTHZ-INSP", http.MethodPost, "/api/v1/orders/{id}/production")
 			s.bind(t, "E2E-CT-AUTHZ-INSP", http.MethodPost, "/api/v1/orders/{id}/progress")
 			s.bind(t, "E2E-CT-AUTHZ-INSP", http.MethodPost, "/api/v1/orders/{id}/qc")

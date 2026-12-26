@@ -75,7 +75,7 @@ func restProductOps(t *testing.T, s *contractSetup) {
 		}
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPost, "/api/v1/admin/products")
 
-		// 编辑：skus[] 全量覆盖（PUT 覆盖语义）。
+		// 编辑：skus[] 全量覆盖（PUT 覆盖语义）。读回须恰为提交的那一个 SKU，基本信息列不变。
 		resp = s.do(t, s.admin, http.MethodPut, "/api/v1/admin/products/"+pf.ProductID, map[string]any{
 			"name": pf.Name, "description": "", "category": "stoneware", "pattern": pf.Pattern,
 			"featured": false,
@@ -84,15 +84,39 @@ func restProductOps(t *testing.T, s *contractSetup) {
 			},
 		}, pf.ProductID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		edited, err := testkit.GetAdminProduct(s.ctx, s.kit, s.admin, pf.ProductID)
+		if err != nil {
+			t.Fatalf("编辑后读回: %v", err)
+		}
+		if edited.Name != pf.Name || edited.Category != "stoneware" || edited.Pattern != pf.Pattern || edited.Featured {
+			t.Fatalf("产品基本信息被编辑请求改写: name=%q category=%q pattern=%q featured=%t",
+				edited.Name, edited.Category, edited.Pattern, edited.Featured)
+		}
+		if len(edited.Skus) != 1 {
+			t.Fatalf("skus[] 应为全量覆盖后的 1 个, got %d", len(edited.Skus))
+		}
+		if sk := edited.Skus[0]; sk.ShapeCode != "bowls" || sk.SizeLabel != "7in" || sk.BasePrice != "35.00" || sk.Moq != 3 {
+			t.Fatalf("SKU 编辑未生效: %+v", sk)
+		}
+		if edited.Status != pf.Status {
+			t.Fatalf("编辑不得改变上架状态: before=%q after=%q", pf.Status, edited.Status)
+		}
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPut, "/api/v1/admin/products/{id}")
 
 		// 上下架（/status 覆盖语义，枚举 on_sale/off_shelf；draft 为创建默认态不可由本端点设置）。
-		resp = s.do(t, s.admin, http.MethodPost, "/api/v1/admin/products/"+pf.ProductID+"/status",
-			map[string]string{"status": "on_sale"}, pf.ProductID)
-		testkit.ExpectStatus(t, resp, http.StatusOK)
-		resp = s.do(t, s.admin, http.MethodPost, "/api/v1/admin/products/"+pf.ProductID+"/status",
-			map[string]string{"status": "off_shelf"}, pf.ProductID)
-		testkit.ExpectStatus(t, resp, http.StatusOK)
+		// 每次切换后读回 status，确认落库态与请求一致。
+		for _, status := range []string{"on_sale", "off_shelf"} {
+			resp = s.do(t, s.admin, http.MethodPost, "/api/v1/admin/products/"+pf.ProductID+"/status",
+				map[string]string{"status": status}, pf.ProductID)
+			testkit.ExpectStatus(t, resp, http.StatusOK)
+			got, err := testkit.GetAdminProduct(s.ctx, s.kit, s.admin, pf.ProductID)
+			if err != nil {
+				t.Fatalf("切换 %s 后读回: %v", status, err)
+			}
+			if got.Status != status {
+				t.Fatalf("上架状态未生效: want %q got %q", status, got.Status)
+			}
+		}
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPost, "/api/v1/admin/products/{id}/status")
 	})
 
@@ -116,7 +140,9 @@ func restProductOps(t *testing.T, s *contractSetup) {
 			t.Fatalf("回流: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		_ = testkit.ReleasePresign(s.kit.Budget, s.admin.UserID)
+		if err := testkit.ReleasePresign(s.kit.Budget, s.admin.UserID); err != nil {
+			t.Fatalf("释放预签名预算: %v", err)
+		}
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPost, "/api/v1/admin/media")
 	})
 
@@ -128,15 +154,24 @@ func restProductOps(t *testing.T, s *contractSetup) {
 		tplID := s.createCouponTemplate(t, "ct-tpl2-"+s.f.ClientMsgID())
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPost, "/api/v1/admin/coupon-templates")
 
+		// 编辑（PUT 覆盖语义）后经列表读回：名称与折扣率须是提交值。
+		newName := "ct-tpl2-upd-" + s.f.ClientMsgID()
 		now := time.Now().UTC()
 		resp = s.do(t, s.admin, http.MethodPut, "/api/v1/admin/coupon-templates/"+tplID, map[string]any{
-			"name": "ct-tpl2-upd-" + s.f.ClientMsgID(), "discount_rate": "0.20",
+			"name": newName, "discount_rate": "0.20",
 			"category_scope": []string{"bone-china"},
 			"valid_from":     now.Add(-1 * time.Hour).Format(time.RFC3339),
 			"valid_to":       now.Add(24 * time.Hour).Format(time.RFC3339),
 			"target_scope":   "all_customer",
 		}, tplID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		tpl := s.readBackCouponTemplate(t, tplID)
+		if tpl["name"] != newName || tpl["target_scope"] != "all_customer" {
+			t.Fatalf("券模板编辑未生效: name=%v target_scope=%v", tpl["name"], tpl["target_scope"])
+		}
+		// discount_rate 是 DECIMAL(4,3)（PR12）：提交 "0.20"、列表读回 "0.200"，须按数值比较。
+		rate, _ := tpl["discount_rate"].(string)
+		testkit.ExpectRatioEqual(t, rate, "0.20")
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPut, "/api/v1/admin/coupon-templates/{id}")
 
 		// 发放（无幂等键，按新发放处理，§九⑧ 例外）。

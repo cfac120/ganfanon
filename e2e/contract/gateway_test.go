@@ -156,6 +156,8 @@ func TestContract_GatewayProxyAndSSR(t *testing.T) {
 
 // TestContract_Dashboard 验 GW6 五条真实 Stats gRPC、sales 范围、外部六态、稳定排序与参数校验。
 func TestContract_Dashboard(t *testing.T) {
+	// 四维排序的时间窗下界：只统计本轮订单，共享库里历史轮次的订单不参与分组。
+	windowStart := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
 	s := setupContract(t)
 	s.ensureSourcing(t)
 
@@ -223,22 +225,31 @@ func TestContract_Dashboard(t *testing.T) {
 	})
 
 	t.Run("stable_sort_before_top_n", func(t *testing.T) {
+		// 前置：可构造的三个维度各凑满 ≥3 个分组，否则 top_n=2 不产生截断、下面的比对恒真。
+		s.buildDashboardGroups(t)
+		query := func(topN int) string {
+			return "/api/v1/dashboard?top_n=" + strconv.Itoa(topN) + "&start_time=" + windowStart
+		}
 		// 先独立取得全量并计算前二，再核对 top_n=2：防止「先截断、后排序」假通过。
-		fullResp := s.do(t, s.fx.SeniorAdmin, http.MethodGet, "/api/v1/dashboard?top_n=0", nil, "")
+		fullResp := s.do(t, s.fx.SeniorAdmin, http.MethodGet, query(0), nil, "")
 		testkit.ExpectStatus(t, fullResp, http.StatusOK)
 		fullOrder := mapOf(t, fullResp)["order"].(map[string]any)
-		limitedResp := s.do(t, s.fx.SeniorAdmin, http.MethodGet, "/api/v1/dashboard?top_n=2", nil, "")
+		limitedResp := s.do(t, s.fx.SeniorAdmin, http.MethodGet, query(2), nil, "")
 		testkit.ExpectStatus(t, limitedResp, http.StatusOK)
 		limitedOrder := mapOf(t, limitedResp)["order"].(map[string]any)
 		dims := []struct {
-			key      string
-			identity string
+			key           string
+			identity      string
+			buildableInPR bool
 		}{
-			{"by_region", "region_id"}, {"by_sales", "sales_id"},
-			{"by_supplier", "supplier_id"}, {"by_category", "category"},
+			{"by_region", "region_id", true}, {"by_sales", "sales_id", true},
+			{"by_supplier", "supplier_id", false}, {"by_category", "category", true},
 		}
 		for _, d := range dims {
 			all, _ := fullOrder[d.key].([]any)
+			if d.buildableInPR && len(all) < 3 {
+				t.Fatalf("%s 全量仅 %d 行（<3）：top_n=2 无截断，排序比对恒真（前置数据不足）", d.key, len(all))
+			}
 			want := append([]any(nil), all...)
 			sort.SliceStable(want, func(i, j int) bool {
 				left, right := want[i].(map[string]any), want[j].(map[string]any)
@@ -263,6 +274,9 @@ func TestContract_Dashboard(t *testing.T) {
 				}
 			}
 		}
+		// by_supplier：PR 线订单均未选定供应商，分组行不足以产生截断——≥3 家中标的排序核对归时间推进。
+		s.bindBlocked(t, "E2E-CT-GW-DASH-SUPPLIER", http.MethodGet, "/api/v1/dashboard", "./timetravel",
+			"by_supplier 维度须订单 SUPPLIER_SELECTED 及之后（阶段 12 回拨 deadline 后 ≥3 家中标）")
 	})
 
 	t.Run("region_and_category_names_in_html", func(t *testing.T) {
@@ -359,19 +373,30 @@ func TestContract_AuditQuery(t *testing.T) {
 
 	t.Run("whitelist_keys_dropped", func(t *testing.T) {
 		// 白名单外的查询键一律丢弃、不进入查询（不得透传客户端 DSL）。
-		base := s.do(t, s.fx.SeniorAdmin, http.MethodGet, "/api/v1/admin/audit-logs?page=1&page_size=20", nil, "")
+		// 两次请求共用同一封闭时间窗：不钉 time_to 时，两次请求之间新到的审计行会让响应体自然不同。
+		now := time.Now().UTC()
+		closedEnd := now.Format(time.RFC3339)
+		window := "&time_from=" + now.Add(-24*time.Hour).Format(time.RFC3339) + "&time_to=" + closedEnd
+		base := s.do(t, s.fx.SeniorAdmin, http.MethodGet, "/api/v1/admin/audit-logs?page=1&page_size=20"+window, nil, "")
 		testkit.ExpectStatus(t, base, http.StatusOK)
+		if len(itemsOf(t, base)) == 0 {
+			t.Fatal("封闭时间窗内应已有本轮 fixture 登录的审计行（否则响应体相等只是空对空）")
+		}
 		injected := s.do(t, s.fx.SeniorAdmin, http.MethodGet,
-			"/api/v1/admin/audit-logs?page=1&page_size=20&query=%7B%22match_all%22%3A%7B%7D%7D&sort=evil&dsl=1", nil, "")
+			"/api/v1/admin/audit-logs?page=1&page_size=20"+window+"&query=%7B%22match_all%22%3A%7B%7D%7D&sort=evil&dsl=1", nil, "")
 		testkit.ExpectStatus(t, injected, http.StatusOK)
 		if string(base.Body) != string(injected.Body) {
 			t.Fatal("白名单外查询键须被丢弃，响应不得因注入键改变")
 		}
 		// 精确匹配筛选：action / result / resource 三个参数按登记取值精确匹配。
 		resp := s.do(t, s.fx.SeniorAdmin, http.MethodGet,
-			"/api/v1/admin/audit-logs?action=login&result=success&page=1&page_size=20", nil, "")
+			"/api/v1/admin/audit-logs?action=login&result=success"+window, nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		rows := itemsOf(t, resp)
+		if len(rows) == 0 {
+			t.Fatal("筛选结果为空：本轮 fixture 登录已产生 login/success 审计行，空集说明筛选或时间窗有误")
+		}
+		for _, it := range rows {
 			row := it.(map[string]any)
 			if row["action"] != "login" || row["result"] != "success" {
 				t.Fatalf("审计筛选须精确匹配: action=%v result=%v", row["action"], row["result"])
@@ -424,6 +449,23 @@ func TestContract_PublicOptionalIdentity(t *testing.T) {
 					HTTP: http.StatusUnauthorized, Code: 40100, Message: "invalid or expired token",
 				})
 			}
+		}
+	})
+
+	// 吊销向量：公开端点的「可选身份」只豁免**不带 token**，不豁免带失效 token——
+	// 已吊销 token 签名与时间窗都合法，只有吊销判定能拦住；若该分支把身份降为匿名，响应会是 200 而非 401。
+	t.Run("revoked_token_401", func(t *testing.T) {
+		cust := s.res.dispCustomer
+		oldToken := cust.AccessTokenValue()
+		if err := cust.Logout(s.ctx); err != nil {
+			t.Fatalf("登出: %v", err)
+		}
+		for _, p := range paths {
+			resp := s.doAnonHdr(t, http.MethodGet, p, nil, "",
+				http.Header{"Authorization": []string{"Bearer " + oldToken}})
+			testkit.ExpectError(t, resp, testkit.ErrorWant{
+				HTTP: http.StatusUnauthorized, Code: 40100, Message: "token has been revoked",
+			})
 		}
 	})
 
@@ -480,9 +522,10 @@ func TestContract_PublicOptionalIdentity(t *testing.T) {
 }
 
 // TestContract_CORSAndCSP 验 GW15 / GC49：本地 CORS_ORIGINS 为空 → 预检 204 无体、任何响应不带 CORS 头；
-// CSP 8 条指令与三个安全头对全部 HTML 表示下发。
+// CSP 8 条指令与三个安全头对全部 HTML 表示下发（页面表 29 个路径模板逐条 + partial + 403 错误页）。
 func TestContract_CORSAndCSP(t *testing.T) {
-	s := setupLight(t)
+	s := setupContract(t)
+	s.ensureSourcing(t)
 
 	t.Run("cors_disabled_locally", func(t *testing.T) {
 		// 预检在 gateway 终结：204、无响应体（GW15）。
@@ -515,32 +558,76 @@ func TestContract_CORSAndCSP(t *testing.T) {
 	})
 
 	t.Run("csp_eight_directives_and_security_headers", func(t *testing.T) {
-		htmlPaths := []struct {
+		// 「全部 HTML 表示」= gateway 页面表的全部路径模板（三端去重共 29 个）+ partial + 错误页。
+		// 逐条以有权限的身份取 200 导航页；只抽查几条时，某一端模板漏挂安全头中间件不会被发现。
+		sa, sup, orderA := s.fx.SeniorAdmin, s.fx.SupplierA, s.res.orderA
+		htmlPages := []struct {
+			tmpl  string
 			path  string
 			actor *testkit.Actor
 		}{
-			{"/", nil}, {"/login", nil}, {"/register", nil}, {"/cart", nil},
-			{"/api/v1/products", nil},
-			{"/supplier", s.fx.SupplierA},
-			{"/api/v1/dashboard", s.fx.SalesA},
+			{"/", "/", nil}, {"/login", "/login", nil}, {"/register", "/register", nil}, {"/cart", "/cart", nil},
+			{"/api/v1/users/me", "/api/v1/users/me", s.fx.CustomerA},
+			{"/api/v1/products", "/api/v1/products", nil},
+			{"/api/v1/products/{id}", "/api/v1/products/" + s.res.product.ProductID, nil},
+			{"/api/v1/orders", "/api/v1/orders", s.fx.CustomerA},
+			{"/api/v1/orders/{id}", "/api/v1/orders/" + orderA.OrderID, s.fx.CustomerA},
+			{"/api/v1/orders/{id}/contract", "/api/v1/orders/" + orderA.OrderID + "/contract", s.fx.CustomerA},
+			{"/api/v1/cashier/{payment_no}", "/api/v1/cashier/" + orderA.PaymentNo, s.fx.CustomerA},
+			{"/api/v1/notifications", "/api/v1/notifications", s.fx.CustomerA},
+			{"/api/v1/dashboard", "/api/v1/dashboard", s.fx.SalesA},
+			{"/api/v1/conversations", "/api/v1/conversations", s.fx.SalesA},
+			{"/api/v1/sourcing", "/api/v1/sourcing", sa},
+			{"/api/v1/sourcing/{id}", "/api/v1/sourcing/" + s.res.sourcingID, sa},
+			{"/api/v1/sourcing/bids", "/api/v1/sourcing/bids", sup},
+			{"/api/v1/admin/products", "/api/v1/admin/products", sa},
+			{"/api/v1/admin/products/{id}", "/api/v1/admin/products/" + s.res.draft.ProductID, sa},
+			{"/api/v1/admin/customers", "/api/v1/admin/customers", sa},
+			{"/api/v1/admin/customers/{id}", "/api/v1/admin/customers/" + s.fx.CustomerA.UserID, sa},
+			{"/api/v1/admin/suppliers", "/api/v1/admin/suppliers", sa},
+			{"/api/v1/admin/suppliers/{id}", "/api/v1/admin/suppliers/" + sup.UserID, sa},
+			{"/api/v1/admin/coupon-templates", "/api/v1/admin/coupon-templates", sa},
+			{"/api/v1/admin/employees", "/api/v1/admin/employees", sa},
+			{"/api/v1/admin/audit-logs", "/api/v1/admin/audit-logs", sa},
+			{"/api/v1/admin/certificates", "/api/v1/admin/certificates", sa},
+			{"/api/v1/admin/ops/saga-compensations", "/api/v1/admin/ops/saga-compensations", sa},
+			{"/supplier", "/supplier", sup},
+		}
+		if len(htmlPages) != 29 {
+			t.Fatalf("页面表路径模板应 29 个, got %d", len(htmlPages))
+		}
+		assertHTMLSecurityHeaders := func(t *testing.T, resp *testkit.RawResponse) {
+			t.Helper()
+			if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+				t.Fatalf("HTML 表示 Content-Type=%q", ct)
+			}
+			assertCSP(t, resp)
+			if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+			}
+			if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
+				t.Fatalf("X-Frame-Options = %q, want DENY", got)
+			}
+			if got := resp.Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+				t.Fatalf("Referrer-Policy = %q", got)
+			}
 		}
 		// 「全部 HTML 表示」含 HTMX partial：另验一条 partial 响应同样带 CSP 与三安全头。
 		t.Run("partial_html", func(t *testing.T) {
 			resp := s.doAnonHdr(t, http.MethodGet, "/api/v1/products", nil, "",
 				http.Header{"HX-Request": []string{"true"}})
 			testkit.ExpectStatus(t, resp, http.StatusOK)
-			if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
-				t.Fatalf("partial 应 HTML, Content-Type=%q", ct)
-			}
-			assertCSP(t, resp)
-			if resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
-				resp.Header.Get("X-Frame-Options") != "DENY" ||
-				resp.Header.Get("Referrer-Policy") != "strict-origin-when-cross-origin" {
-				t.Fatal("partial HTML 缺三个安全头")
-			}
+			assertHTMLSecurityHeaders(t, resp)
 		})
-		for _, hp := range htmlPaths {
-			t.Run(strings.ReplaceAll(hp.path, "/", "_"), func(t *testing.T) {
+		// 角色不符的导航渲染 403 错误页：错误页同样是 HTML 表示。
+		t.Run("error_page_403", func(t *testing.T) {
+			resp := s.doHdr(t, s.fx.CustomerA, http.MethodGet, "/supplier", nil, "",
+				http.Header{"Accept": []string{"text/html"}})
+			testkit.ExpectStatus(t, resp, http.StatusForbidden)
+			assertHTMLSecurityHeaders(t, resp)
+		})
+		for _, hp := range htmlPages {
+			t.Run(strings.ReplaceAll(strings.Trim(hp.tmpl, "/"), "/", "_"), func(t *testing.T) {
 				var resp *testkit.RawResponse
 				if hp.actor == nil {
 					resp = s.doAnonHdr(t, http.MethodGet, hp.path, nil, "", http.Header{"Accept": []string{"text/html"}})
@@ -548,16 +635,7 @@ func TestContract_CORSAndCSP(t *testing.T) {
 					resp = s.doHdr(t, hp.actor, http.MethodGet, hp.path, nil, "", http.Header{"Accept": []string{"text/html"}})
 				}
 				testkit.ExpectStatus(t, resp, http.StatusOK)
-				assertCSP(t, resp)
-				if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
-					t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
-				}
-				if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
-					t.Fatalf("X-Frame-Options = %q, want DENY", got)
-				}
-				if got := resp.Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
-					t.Fatalf("Referrer-Policy = %q", got)
-				}
+				assertHTMLSecurityHeaders(t, resp)
 			})
 		}
 	})

@@ -1,10 +1,13 @@
 package contract
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,32 +175,65 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 		}
 	})
 
-	// 负向：仅 inbox 的通知不产生 notification 帧。正向标记 = 同一连接上 #33 帧确已到达。
-	t.Run("inbox_only_no_notification_frame", func(t *testing.T) {
-		ws, err := fx.SupplierA.DialWS(t, ctx, kit.Cfg.WSURL, true)
-		if err != nil {
-			t.Fatalf("供应商 WS: %v", err)
-		}
-		defer func() { _ = ws.Close() }()
-		// 正向标记：先触发一条会推帧的 #33（另建一张寻源单并取消）。
+	// 负向：#33 只推给已报价供应商——受邀未报价的 D 在同一事件中不得收到 notification 帧。
+	// 正向标记 = A 的连接确已收到本事件的 #33 帧；D 的连接以「被拒 send_message 回 error 帧」证明仍在
+	// 被服务端处理；再做一次有界负向等待（期间读到的任何帧进缓冲）——不是「连接死了所以没帧」的假负向。
+	t.Run("sourcing_cancel_no_frame_for_unquoted_supplier", func(t *testing.T) {
 		s.ensureSourcing2(t)
 		oid2 := s.res.sourcingOf2.OrderID
 		sid2 := s.res.sourcingID2
+		wsA, err := fx.SupplierA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("已报价供应商 WS: %v", err)
+		}
+		defer func() { _ = wsA.Close() }()
+		wsD, err := fx.SupplierD.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("未报价供应商 WS: %v", err)
+		}
+		defer func() { _ = wsD.Close() }()
 		resp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+oid2+"/cancel", nil, oid2)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+
 		var marker testkit.NotificationFrame
-		if err := ws.ReadType(ctx, "notification", &marker); err != nil {
-			t.Fatalf("正向标记 #33 帧未到达（负向断言无意义）: %v", err)
+		if err := wsA.ReadType(ctx, "notification", &marker); err != nil {
+			t.Fatalf("正向标记 #33 帧未到达已报价供应商 A（负向断言无意义）: %v", err)
 		}
 		if marker.Type != "#33" || marker.RefID == nil || *marker.RefID != sid2 {
-			t.Fatalf("正向标记帧不符: %+v", marker)
+			t.Fatalf("正向标记帧不符: type=%q ref_match=%t", marker.Type, marker.RefID != nil && *marker.RefID == sid2)
 		}
-		// 此后该连接不得再收到任何 notification 帧（仅 inbox 的 #30/#32 等不推 WS）。
-		if buffered := ws.BufferedTypes(); len(buffered) > 0 {
-			for _, ft := range buffered {
-				if ft == "notification" {
-					t.Fatal("仅 inbox 通知错误推送 notification 帧")
-				}
+		if err := wsD.Send(ctx, "send_message", map[string]any{
+			"conversation_id": "00000000-0000-4000-8000-000000000000",
+			"client_msg_id":   "liveness-n33-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+			"kind":            "text", "payload": "liveness probe",
+		}); err != nil {
+			t.Fatalf("D 活标记 send_message: %v", err)
+		}
+		var ef testkit.ErrorFrame
+		if err := wsD.ReadType(ctx, "error", &ef); err != nil {
+			t.Fatalf("D 活标记 error 帧未到达（连接不活，负向断言无意义）: %v", err)
+		}
+		negCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		var leaked testkit.NotificationFrame
+		if err := wsD.ReadType(negCtx, "notification", &leaked); err == nil {
+			t.Fatalf("受邀未报价供应商不应收到 #33 帧: type=%q", leaked.Type)
+		} else if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("D 负向等待异常结束: %v", err)
+		}
+		cancel()
+		for _, ft := range wsD.BufferedTypes() {
+			if ft == "notification" {
+				t.Fatal("D 连接在活标记与负向等待期间缓冲了 notification 帧")
+			}
+		}
+		// inbox 侧同样不得有本事件的 #33。
+		items, err := listAllNotifications(ctx, fx.SupplierD, "#33")
+		if err != nil {
+			t.Fatalf("查 D 的 #33: %v", err)
+		}
+		for _, item := range items {
+			if item.RefID != nil && *item.RefID == sid2 {
+				t.Fatal("#33 不得投递给受邀未报价供应商 D 的 inbox")
 			}
 		}
 	})
