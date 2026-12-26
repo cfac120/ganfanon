@@ -273,6 +273,28 @@ func TestWSClient_ReadTypeDispatchesOutOfOrderFrames(t *testing.T) {
 	}
 }
 
+func TestWSClient_ReadFrameTypePreservesPayload(t *testing.T) {
+	srv := wsServer(t, func(conn *websocket.Conn) {
+		_ = wsWrite(conn, envelopeSamples[FrameNotification])
+		_, _, _ = conn.ReadMessage()
+	})
+	c, err := DialWS(t, context.Background(), wsURL(srv), true)
+	if err != nil {
+		t.Fatalf("DialWS: %v", err)
+	}
+	frame, err := c.ReadFrameType(context.Background(), FrameNotification)
+	if err != nil {
+		t.Fatalf("ReadFrameType: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(frame.Payload, &payload); err != nil {
+		t.Fatalf("解析原始 payload: %v", err)
+	}
+	if err := CheckExactKeys(payload, "type", "title", "body", "ref_type", "ref_id"); err != nil {
+		t.Fatalf("原始 notification 字段集不符: %v", err)
+	}
+}
+
 // TestWSClient_ReadTypeTimeoutNamesBufferedFrames 等不到目标帧时，超时错误列出已缓冲的帧类型，
 // 便于区分「没来」与「来了别的」（不打印帧内容，避免 GC46 禁入值进日志）。
 func TestWSClient_ReadTypeTimeoutNamesBufferedFrames(t *testing.T) {

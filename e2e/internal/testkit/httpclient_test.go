@@ -534,3 +534,110 @@ func TestClient_BodyReadFailureRecordsEvidence(t *testing.T) {
 		t.Error("读体失败证据行缺 trace_id")
 	}
 }
+
+// TestClient_NoFollowRedirect 阶段 8 §8.3：/admin 的 302 两分支须断言跳转响应本身，
+// 默认跟随重定向会把 302 变成目标页的最终响应（外壳页 JSON 表示为 404），判据被掩盖。
+func TestClient_NoFollowRedirect(t *testing.T) {
+	var targetHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/admin" {
+			w.Header().Set("Location", "/login")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		targetHits++
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	ev, err := NewEvidenceWriter(t.TempDir(), t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ev.Close() }()
+	c, err := NewClient(srv.URL, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/admin", NoFollowRedirect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != http.StatusFound || resp.Header.Get("Location") != "/login" {
+		t.Fatalf("应保留 302 与 Location, got status=%d location=%q", resp.Status, resp.Header.Get("Location"))
+	}
+	if targetHits != 0 {
+		t.Fatalf("不得跟随重定向, 目标页被访问 %d 次", targetHits)
+	}
+	// 默认仍跟随（不改变既有行为）。
+	resp, err = c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != http.StatusNotFound || targetHits != 1 {
+		t.Fatalf("默认应跟随重定向, status=%d hits=%d", resp.Status, targetHits)
+	}
+}
+
+// TestClient_DeclaredBusiness429 E10①/② 契约用例须故意构造业务 429（OTP 冷却/日上限、登录锁定）。
+// 它们不是 gateway 限流（无 Retry-After），按总述 §7「非预期 gateway 429=0」应单独登记，
+// 但不得因此跳过两层限速，也不得把真正的 gateway 限流 429 一并豁免。
+func TestClient_DeclaredBusiness429(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/business" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":42900,"message":"please try again later","trace_id":"t"}`))
+			return
+		}
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":42900,"message":"too many requests, please try again later","trace_id":"t"}`))
+	}))
+	defer srv.Close()
+	ev, err := NewEvidenceWriter(t.TempDir(), t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ev.Close() }()
+	c, err := NewClient(srv.URL, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.testName = "TestContract_HorizontalE10"
+	decl := &Business429Case{Name: "TestContract_HorizontalE10"}
+
+	resp, err := c.Do(context.Background(), RequestSpec{Method: http.MethodPost, Path: "/business", DeclaredBusiness429: decl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != http.StatusTooManyRequests {
+		t.Fatalf("status=%d", resp.Status)
+	}
+	if got := c.Unexpected429Count(); got != 0 {
+		t.Fatalf("声明成立的业务 429 不得计入非预期, got %d", got)
+	}
+	if got := c.ExpectedBusiness429Count(); got != 1 {
+		t.Fatalf("业务 429 应单独登记 1, got %d", got)
+	}
+	// gateway 限流 429（带 Retry-After）即便声明了业务用例也不得豁免。
+	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodGet, Path: "/gateway", DeclaredBusiness429: decl}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Unexpected429Count(); got != 1 {
+		t.Fatalf("gateway 限流 429 仍须计入非预期, got %d", got)
+	}
+	// 未声明的业务 429 仍计入非预期。
+	c2, _ := NewClient(srv.URL, ev)
+	c2.testName = "TestContract_HorizontalE10"
+	if _, err := c2.Do(context.Background(), RequestSpec{Method: http.MethodPost, Path: "/business"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c2.Unexpected429Count(); got != 1 {
+		t.Fatalf("未声明的业务 429 须计入非预期, got %d", got)
+	}
+	// 声明与用例名不符即拒绝发请求。
+	if _, err := c.Do(context.Background(), RequestSpec{Method: http.MethodPost, Path: "/business",
+		DeclaredBusiness429: &Business429Case{Name: "TestContract_RateLimitContract"}}); err == nil {
+		t.Fatal("声明与当前用例不符应拒绝")
+	}
+}

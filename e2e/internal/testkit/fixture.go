@@ -15,7 +15,7 @@ import (
 // BuildIdentityFixture 按 §5.1 引导顺序构建 §5.2 全部角色。任一前置失败即停止后续生成。
 func BuildIdentityFixture(kit *Kit) (*IdentityFixture, error) {
 	ctx := context.Background()
-	f, err := NewFactory(kit.RunID)
+	f, err := NewFactoryForKit(kit)
 	if err != nil {
 		return nil, err
 	}

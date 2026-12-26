@@ -191,7 +191,7 @@ func TestTimetravel_SourcingReminder8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读系数种子: %v", err)
 	}
-	pf, err := testkit.CreateProductFlow(ctx, kit, fx.Admin, mustFactoryTimetravel(t, kit.RunID), testkit.ProductSpec{
+	pf, err := testkit.CreateProductFlow(ctx, kit, fx.Admin, mustFactoryTimetravel(t, kit), testkit.ProductSpec{
 		Category: "bone-china", Pattern: "tt8-" + kit.RunID,
 		Skus: []testkit.SkuSpec{{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "100.00", Moq: 1}},
 	})
@@ -318,9 +318,9 @@ func TestTimetravel_SourcingReminder8(t *testing.T) {
 	}
 }
 
-func mustFactoryTimetravel(t *testing.T, runID string) *testkit.Factory {
+func mustFactoryTimetravel(t *testing.T, kit *testkit.Kit) *testkit.Factory {
 	t.Helper()
-	f, err := testkit.NewFactory(runID)
+	f, err := testkit.NewFactoryForKit(kit)
 	if err != nil {
 		t.Fatalf("构造工厂: %v", err)
 	}

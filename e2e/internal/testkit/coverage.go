@@ -1,0 +1,284 @@
+package testkit
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// coverage 组件（总述 §5.3 / 03 §8.1）：把「哪个测试覆盖哪个 operation / RPC」在运行时落盘。
+// 落盘格式即 04 §14.3 覆盖报告（tools/coverage.py）的输入；阶段 8 的完成以本组件的未绑定检查
+// 为准（对照阶段 0 登记的 operation 清单），不以 coverage.py 已存在为前提。
+//
+// 结论口径（总述 §4.4）：Bind 只登记绑定与证据来源，operation 的结论由覆盖报告把绑定记录与
+// `go test -json` 实际结果对账得出——不得在 Bind 时预先宣称 PASS。BLOCKED 与 RPC 的证据来源/
+// 结论无法由测试结果派生（前者未执行、后者可能是集成证据），故由调用方显式登记。
+
+// 证据来源（总述 §4.4）。
+const (
+	EvidenceE2E         = "E2E"
+	EvidenceIntegration = "INTEGRATION"
+	EvidenceBoth        = "BOTH"
+)
+
+// 结论取值（总述 §4.4）。
+const (
+	ConclusionPass    = "PASS"
+	ConclusionFail    = "FAIL"
+	ConclusionBlocked = "BLOCKED"
+	ConclusionNotRun  = "NOT_RUN"
+	ConclusionNA      = "N/A"
+)
+
+// operation 登记类别。
+const (
+	KindOpenAPI   = "openapi"    // §九 逐行登记、openapi_diff 双向一致的业务 operation
+	KindSSRStatic = "ssr_static" // openapi_diff 排除但须单独登记的 SSR/static 路径
+	KindWS        = "ws"         // GET /ws/chat 握手（直连 notify，不经 gateway）
+)
+
+const (
+	coverageFileName      = "coverage-bindings.jsonl"
+	coverageKindOperation = "operation"
+	coverageKindRPC       = "rpc"
+)
+
+// CoverageRecord 是一条覆盖绑定记录（04 §14.3 覆盖报告输入）。
+// Kind=operation 时 Method/Path 有值；Kind=rpc 时 RPC 有值。
+// Conclusion 为空表示「由报告与 go test 结果对账得出」（Bind 路径）；
+// BLOCKED 与 RPC 记录显式携带结论。Profile/Dependency 承载 BLOCKED 的落位与解锁条件。
+type CoverageRecord struct {
+	Kind          string    `json:"kind"`
+	RunID         string    `json:"run_id"`
+	CaseID        string    `json:"case_id"`
+	TestName      string    `json:"test_name"`
+	Method        string    `json:"method,omitempty"`
+	Path          string    `json:"path,omitempty"`
+	RPC           string    `json:"rpc,omitempty"`
+	EvidenceLevel string    `json:"evidence_level"`
+	Conclusion    string    `json:"conclusion,omitempty"`
+	Profile       string    `json:"profile,omitempty"`
+	Dependency    string    `json:"dependency,omitempty"`
+	Observation   string    `json:"observation,omitempty"`
+	EvidenceRef   string    `json:"evidence_ref,omitempty"`
+	At            time.Time `json:"at"`
+}
+
+var validEvidenceLevels = map[string]bool{EvidenceE2E: true, EvidenceIntegration: true, EvidenceBoth: true}
+
+var validConclusions = map[string]bool{
+	ConclusionPass: true, ConclusionFail: true, ConclusionBlocked: true,
+	ConclusionNotRun: true, ConclusionNA: true,
+}
+
+// Bind 登记「caseID 覆盖 method+path 这条 operation」，证据来源为 evidenceLevel。
+// method+path 必须在阶段 0 清单内——拼错即拒绝，避免未绑定检查漏报。
+func (k *Kit) Bind(caseID, method, path, evidenceLevel string) error {
+	if caseID == "" {
+		return fmt.Errorf("coverage.Bind: 用例 ID 不能为空")
+	}
+	if !validEvidenceLevels[evidenceLevel] {
+		return fmt.Errorf("coverage.Bind: 非法证据来源 %q（须 E2E/INTEGRATION/BOTH）", evidenceLevel)
+	}
+	if !isRegisteredOperation(method, path) {
+		return fmt.Errorf("coverage.Bind: %s %s 不在阶段 0 operation 清单内（核对路径模板与 method）", method, path)
+	}
+	return k.appendCoverage(CoverageRecord{
+		Kind: coverageKindOperation, CaseID: caseID, Method: method, Path: path,
+		EvidenceLevel: evidenceLevel,
+	})
+}
+
+// BindBlocked 登记 PR 线不可达的 operation/分支：结论 BLOCKED，并写明落位 profile 与解锁条件
+// （03 §8.1 三类不可达 / 总述 §4.4 裁决规则：写不出原因的一律视为 GAP）。
+func (k *Kit) BindBlocked(caseID, method, path, profile, dependency string) error {
+	if caseID == "" {
+		return fmt.Errorf("coverage.BindBlocked: 用例 ID 不能为空")
+	}
+	if profile == "" || dependency == "" {
+		return fmt.Errorf("coverage.BindBlocked: BLOCKED 须写明落位 profile 与解锁条件")
+	}
+	if !isRegisteredOperation(method, path) {
+		return fmt.Errorf("coverage.BindBlocked: %s %s 不在阶段 0 operation 清单内", method, path)
+	}
+	return k.appendCoverage(CoverageRecord{
+		Kind: coverageKindOperation, CaseID: caseID, Method: method, Path: path,
+		EvidenceLevel: EvidenceE2E, Conclusion: ConclusionBlocked,
+		Profile: profile, Dependency: dependency,
+	})
+}
+
+// BindRPC 按覆盖台账 F 逐条落账 29 个 proto RPC：全名 package.service/method、真实外部观察路径
+// （或直接契约/集成证据说明）、证据来源、结论与证据引用（commit/job 或 RunID）。
+// 公网不可达不自动标 N/A；不可稳定外部构造的分支须写明原因并附同 commit 证据（纪律 9）。
+func (k *Kit) BindRPC(caseID, rpc, observation, evidenceLevel, conclusion, evidenceRef string) error {
+	if caseID == "" {
+		return fmt.Errorf("coverage.BindRPC: 用例 ID 不能为空")
+	}
+	if !isRegisteredRPC(rpc) {
+		return fmt.Errorf("coverage.BindRPC: %q 不在 29 个 proto RPC 清单内", rpc)
+	}
+	if observation == "" {
+		return fmt.Errorf("coverage.BindRPC: 须写明真实外部观察路径或直接契约/集成证据")
+	}
+	if !validEvidenceLevels[evidenceLevel] {
+		return fmt.Errorf("coverage.BindRPC: 非法证据来源 %q", evidenceLevel)
+	}
+	if !validConclusions[conclusion] {
+		return fmt.Errorf("coverage.BindRPC: 非法结论 %q", conclusion)
+	}
+	if evidenceRef == "" {
+		return fmt.Errorf("coverage.BindRPC: 须附证据引用（commit/job 或 RunID）")
+	}
+	return k.appendCoverage(CoverageRecord{
+		Kind: coverageKindRPC, CaseID: caseID, RPC: rpc,
+		EvidenceLevel: evidenceLevel, Conclusion: conclusion,
+		Observation: observation, EvidenceRef: evidenceRef,
+	})
+}
+
+func (k *Kit) appendCoverage(r CoverageRecord) error {
+	if k == nil || k.Cfg == nil {
+		return fmt.Errorf("coverage: Kit 未初始化")
+	}
+	r.RunID = k.RunID
+	r.TestName = k.TestName
+	r.At = time.Now().UTC()
+	// 落盘前统一脱敏（GC46）：依赖说明/观察路径是自由文本，可能误带 key=value 形态凭据，
+	// 故走 redactText（含键值兜底），不只做 URL/DSN 形态剥离。
+	r.Dependency = redactText(r.Dependency)
+	r.Observation = redactText(r.Observation)
+	r.EvidenceRef = redactText(r.EvidenceRef)
+	r.CaseID = redactText(r.CaseID)
+	b, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("序列化覆盖记录: %w", err)
+	}
+	if err := os.MkdirAll(k.Cfg.EvidenceDir, 0o755); err != nil {
+		return fmt.Errorf("创建证据目录: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(k.Cfg.EvidenceDir, coverageFileName),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("打开覆盖记录文件: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		return fmt.Errorf("写覆盖记录: %w", err)
+	}
+	return nil
+}
+
+// ReadCoverageRecords 读取一个证据目录（= 一轮 RunID）内累积的全部覆盖记录。
+// 文件不存在返回空切片（该轮尚未登记），不报错。
+func ReadCoverageRecords(dir string) ([]CoverageRecord, error) {
+	data, err := os.ReadFile(filepath.Join(dir, coverageFileName))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读覆盖记录: %w", err)
+	}
+	var out []CoverageRecord
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var r CoverageRecord
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return nil, fmt.Errorf("覆盖记录第 %d 行非 JSON: %w", i+1, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// UnboundOperations 返回阶段 0 清单中尚无绑定（含 BLOCKED 登记）的 operation。
+// 只认 operation 记录——RPC 记录不得顶替 operation 绑定（横向规则与 operation 绑定互不替代）。
+func UnboundOperations(records []CoverageRecord) []Operation {
+	bound := make(map[string]bool, len(records))
+	for _, r := range records {
+		if r.Kind == coverageKindOperation {
+			bound[r.Method+" "+r.Path] = true
+		}
+	}
+	var out []Operation
+	for _, op := range operationRegistry {
+		if !bound[op.Key()] {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+func isRegisteredOperation(method, path string) bool {
+	return slices.ContainsFunc(operationRegistry, func(op Operation) bool {
+		return op.Method == method && op.Path == path
+	})
+}
+
+// rpcRegistry 是 29 个 proto RPC 的全名（8 service；common.proto 无 RPC）。
+// 来源：proto/{ca,order,payment,product,sourcing,user}/v1/*.proto 实测。
+var rpcRegistry = []string{
+	"ceramic_trade.ca.v1.CertificateService/IssueCertificate",
+	"ceramic_trade.ca.v1.CertificateService/VerifySignature",
+	"ceramic_trade.ca.v1.CertificateService/RevokeCertificate",
+	"ceramic_trade.ca.v1.CertificateService/GetCertificate",
+	"ceramic_trade.ca.v1.ContractService/ContractRender",
+	"ceramic_trade.ca.v1.ContractService/SubmitSignature",
+	"ceramic_trade.ca.v1.ContractService/VoidContract",
+	"ceramic_trade.ca.v1.ContractService/GetContractStatus",
+	"ceramic_trade.order.v1.OrderService/GetOrderStats",
+	"ceramic_trade.payment.v1.PaymentService/CreatePayment",
+	"ceramic_trade.payment.v1.PaymentService/Refund",
+	"ceramic_trade.payment.v1.PaymentService/ConfirmPay",
+	"ceramic_trade.payment.v1.PaymentService/ClosePayment",
+	"ceramic_trade.payment.v1.PaymentService/QueryPayment",
+	"ceramic_trade.payment.v1.PaymentService/GetPaymentStats",
+	"ceramic_trade.product.v1.ProductService/GetProduct",
+	"ceramic_trade.product.v1.ProductService/GetSku",
+	"ceramic_trade.product.v1.ProductService/ListProducts",
+	"ceramic_trade.product.v1.ProductService/GetProductPrice",
+	"ceramic_trade.product.v1.ProductService/GetProductStats",
+	"ceramic_trade.product.v1.CouponService/ValidateCoupon",
+	"ceramic_trade.product.v1.CouponService/RedeemCoupon",
+	"ceramic_trade.product.v1.CouponService/RollbackCoupon",
+	"ceramic_trade.product.v1.CouponService/QueryCouponOperation",
+	"ceramic_trade.sourcing.v1.SourcingService/GetSourcingStats",
+	"ceramic_trade.user.v1.UserService/GetUser",
+	"ceramic_trade.user.v1.UserService/GetUserStats",
+	"ceramic_trade.user.v1.UserService/ListUserIDsByRole",
+	"ceramic_trade.user.v1.UserService/ListUsersByIDs",
+}
+
+// RPCRegistry 返回 29 个 proto RPC 全名副本。
+func RPCRegistry() []string {
+	out := make([]string, len(rpcRegistry))
+	copy(out, rpcRegistry)
+	return out
+}
+
+func isRegisteredRPC(rpc string) bool {
+	return slices.Contains(rpcRegistry, rpc)
+}
+
+// UnboundRPCs 返回尚无落账记录的 RPC 全名（覆盖台账 F 逐条有结论的对账基准）。
+func UnboundRPCs(records []CoverageRecord) []string {
+	bound := make(map[string]bool, len(records))
+	for _, r := range records {
+		if r.Kind == coverageKindRPC {
+			bound[r.RPC] = true
+		}
+	}
+	var out []string
+	for _, r := range rpcRegistry {
+		if !bound[r] {
+			out = append(out, r)
+		}
+	}
+	return out
+}

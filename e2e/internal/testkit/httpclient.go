@@ -30,6 +30,13 @@ type RequestSpec struct {
 	BypassRateLimit *RateLimitBypassCase
 	// GlobalRateLimitOnly 仅用于两个 unread-count 端点：免角色桶但仍经全局限速。
 	GlobalRateLimitOnly bool
+	// NoFollowRedirect 保留跳转响应本身（302 的 Location 判据，GW12 / §9.6 /admin 两分支）。
+	// 默认跟随重定向会把 302 变成目标页的最终响应，掩盖跳转契约。
+	NoFollowRedirect bool
+	// DeclaredBusiness429 声明本请求属 E10①/② 业务 429 契约用例（OTP 冷却/日上限、登录锁定）。
+	// 与 BypassRateLimit 不同：它**不跳过两层限速**，只把「非 gateway 限流」的 429 单独登记
+	// （总述 §7 的判据是非预期 *gateway* 429=0）。带 Retry-After 的 gateway 限流 429 不获豁免。
+	DeclaredBusiness429 *Business429Case
 	// Traceparent/Tracestate 显式 W3C trace 上下文；Traceparent 为空时 client 自动生成合法值注入。
 	Traceparent string
 	Tracestate  string
@@ -48,6 +55,26 @@ type RateLimitBypassCase struct {
 var allowedRateLimitBypassTests = map[string]struct{}{
 	"TestContract_RateLimitContract": {},
 	"TestContract_ForgedXFF":         {},
+}
+
+// Business429Case 是「故意构造业务 429」用例的显式声明（E10① 两种 OTP 429 文案、E10② 登录/改密锁定）。
+// 只登记用例名，不放宽限速；声明须与当前真实用例名一致。
+type Business429Case struct {
+	Name string
+}
+
+var allowedBusiness429Tests = map[string]struct{}{
+	"TestContract_HorizontalE10": {},
+}
+
+func (c Business429Case) validate(actualTestName string) error {
+	if _, ok := allowedBusiness429Tests[c.Name]; !ok {
+		return fmt.Errorf("业务 429 契约用例未登记")
+	}
+	if actualTestName == "" || c.Name != actualTestName {
+		return fmt.Errorf("业务 429 声明与当前用例不符")
+	}
+	return nil
 }
 
 func (c RateLimitBypassCase) validate(actualTestName string) error {
@@ -76,14 +103,15 @@ type RawResponse struct {
 
 // Client 是最小 HTTP 客户端：不自动重试，每请求落脱敏证据，经两层限速。
 type Client struct {
-	baseURL     *url.URL
-	hc          *http.Client
-	ev          *EvidenceWriter
-	rl          *RateLimiter
-	userID      string
-	testName    string
-	count429    *atomic.Int64 // 非预期 429（经两层限速的请求）
-	expected429 *atomic.Int64 // 预期 429（BypassRateLimit 故意击穿桶的请求，单独登记）
+	baseURL        *url.URL
+	hc             *http.Client
+	ev             *EvidenceWriter
+	rl             *RateLimiter
+	userID         string
+	testName       string
+	count429       *atomic.Int64 // 非预期 429（经两层限速的请求）
+	expected429    *atomic.Int64 // 预期 429（BypassRateLimit 故意击穿桶的请求，单独登记）
+	expectedBiz429 *atomic.Int64 // 预期业务 429（E10①/② 契约用例，单独登记；不含 gateway 限流）
 }
 
 // WithRateLimiter 绑定两层限速器与账号标识（所有 HTTP 统一经过；纪律 2）。
@@ -96,22 +124,37 @@ func (c *Client) WithRateLimiter(rl *RateLimiter, userID string) *Client {
 // Unexpected429Count 返回非预期 429 计数（§7 判据：须为 0）。
 func (c *Client) Unexpected429Count() int64 { return c.count429.Load() }
 
+// ExpectedBusiness429Count 返回预期业务 429 计数（E10①/② 契约用例故意构造，单独登记）。
+func (c *Client) ExpectedBusiness429Count() int64 { return c.expectedBiz429.Load() }
+
 // Expected429Count 返回预期 429 计数（限流契约 E10⑥/GW3 与伪造 XFF 用例经 BypassRateLimit
 // 故意击穿服务端桶，单独登记、不计入非预期统计）。
 func (c *Client) Expected429Count() int64 { return c.expected429.Load() }
 
 // NewClient 以 base URL 与证据写入器构造客户端。
+// noFollowRedirectKey 是请求级「不跟随重定向」标记的 context key（经 req.Context 传给 CheckRedirect）。
+type noFollowRedirectKey struct{}
+
 func NewClient(baseURL string, ev *EvidenceWriter) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("base URL 非法")
 	}
 	return &Client{
-		baseURL:     u,
-		hc:          &http.Client{Timeout: 30 * time.Second},
-		ev:          ev,
-		count429:    new(atomic.Int64),
-		expected429: new(atomic.Int64),
+		baseURL: u,
+		hc: &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+				if req.Context().Value(noFollowRedirectKey{}) != nil {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
+		ev:             ev,
+		count429:       new(atomic.Int64),
+		expected429:    new(atomic.Int64),
+		expectedBiz429: new(atomic.Int64),
 	}, nil
 }
 
@@ -122,7 +165,7 @@ func (c *Client) ForAccount(userID string) (*Client, error) {
 	}
 	return &Client{
 		baseURL: c.baseURL, hc: c.hc, ev: c.ev, rl: c.rl, userID: userID, testName: c.testName,
-		count429: c.count429, expected429: c.expected429,
+		count429: c.count429, expected429: c.expected429, expectedBiz429: c.expectedBiz429,
 	}, nil
 }
 
@@ -170,7 +213,11 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	if len(spec.Body) > 0 {
 		bodyReader = bytes.NewReader(spec.Body)
 	}
-	req, err := http.NewRequestWithContext(ctx, spec.Method, full.String(), bodyReader)
+	reqCtx := ctx
+	if spec.NoFollowRedirect {
+		reqCtx = context.WithValue(ctx, noFollowRedirectKey{}, true)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, spec.Method, full.String(), bodyReader)
 	if err != nil {
 		return nil, fmt.Errorf("构造请求: %w", err)
 	}
@@ -194,6 +241,11 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	// 声明校验先于发请求：未声明的绕过一律拒绝，不静默放行、不发请求。
 	if spec.BypassRateLimit != nil {
 		if err := spec.BypassRateLimit.validate(c.testName); err != nil {
+			return nil, err
+		}
+	}
+	if spec.DeclaredBusiness429 != nil {
+		if err := spec.DeclaredBusiness429.validate(c.testName); err != nil {
 			return nil, err
 		}
 	}
@@ -249,9 +301,13 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests && !spec.probe {
-		if spec.BypassRateLimit != nil && isGatewayRateLimitResponse(resp, body) {
+		switch {
+		case spec.BypassRateLimit != nil && isGatewayRateLimitResponse(resp, body):
 			c.expected429.Add(1)
-		} else {
+		case spec.DeclaredBusiness429 != nil && !isGatewayRateLimitResponse(resp, body):
+			// 业务 429（无 Retry-After）：E10①/② 契约用例故意构造，单独登记。
+			c.expectedBiz429.Add(1)
+		default:
 			c.count429.Add(1)
 		}
 	}

@@ -25,7 +25,7 @@ func setupObservers(t *testing.T, kit *testkit.Kit, ctx context.Context) *testki
 
 func mustFactory(t *testing.T, kit *testkit.Kit) *testkit.Factory {
 	t.Helper()
-	f, err := testkit.NewFactory(kit.RunID)
+	f, err := testkit.NewFactoryForKit(kit)
 	if err != nil {
 		t.Fatalf("构造随机工厂: %v", err)
 	}

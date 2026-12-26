@@ -17,7 +17,7 @@ import (
 // 经它取得可重入的 senior_admin Actor，不必构建 §5.2 完整 fixture（那是 journey 的业务写规模）。
 // 可重入口径与内部实现完全一致（§5.1.3：配置口令登录 → 首登改密 + 轮末还原 → 凭证不符自愈）。
 func BootstrapAdmin(kit *Kit) (*Actor, error) {
-	f, err := NewFactory(kit.RunID)
+	f, err := NewFactoryForKit(kit)
 	if err != nil {
 		return nil, err
 	}

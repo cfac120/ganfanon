@@ -83,6 +83,16 @@ func (k *Kit) ProbeClient(baseURL string) (*Client, error) {
 	return c, nil
 }
 
+// LastRequestTrace 返回本测试最近一条已落盘请求注入的 trace ID（供 helper 内部发出的请求
+// 在调用方按 trace 精确检索审计，如 UploadMediaOK 的回流请求）。尚无请求时 ok=false。
+func (k *Kit) LastRequestTrace() (string, bool) {
+	r, ok := k.evidence.LastRequest()
+	if !ok || r.TraceID == "" {
+		return "", false
+	}
+	return r.TraceID, true
+}
+
 // RequestsEvidencePath 返回本测试请求证据文件路径（<测试名>.requests.jsonl）。
 // 供 Jaeger 覆盖用例从已记录的请求 trace_id 并集检索链路 span。
 func (k *Kit) RequestsEvidencePath() string { return k.evidence.Path() }
