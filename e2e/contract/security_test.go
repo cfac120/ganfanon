@@ -204,16 +204,23 @@ func TestContract_UploadSecurity(t *testing.T) {
 	t.Run("object_key_server_generated", func(t *testing.T) {
 		// 客户端不得指定对象键：预签名请求体只含 bucket/product_id/kind/content_type，
 		// 返回的 object_key 由服务端生成且每次签发为新键。
+		// 预签名预算占用须逐次释放；释放失败会让后续签发因预算耗尽而失败并掩盖真实原因。
+		release := func() {
+			t.Helper()
+			if err := testkit.ReleasePresign(kit.Budget, s.admin.UserID); err != nil {
+				t.Fatalf("释放预签名预算: %v", err)
+			}
+		}
 		p1, err := testkit.PresignMedia(ctx, kit, s.admin, "product-media", s.res.product.ProductID, "gallery", "image/jpeg")
 		if err != nil {
 			t.Fatalf("预签名 1: %v", err)
 		}
-		_ = testkit.ReleasePresign(kit.Budget, s.admin.UserID)
+		release()
 		p2, err := testkit.PresignMedia(ctx, kit, s.admin, "product-media", s.res.product.ProductID, "gallery", "image/jpeg")
 		if err != nil {
 			t.Fatalf("预签名 2: %v", err)
 		}
-		_ = testkit.ReleasePresign(kit.Budget, s.admin.UserID)
+		release()
 		if p1.ObjectKey == "" || p2.ObjectKey == "" || p1.ObjectKey == p2.ObjectKey {
 			t.Fatal("对象键须由服务端生成且每次签发为新键（天然非幂等）")
 		}
@@ -231,7 +238,7 @@ func TestContract_UploadSecurity(t *testing.T) {
 		if m["object_key"] == "attacker/injected.jpg" {
 			t.Fatal("客户端注入的 object_key 不得被采纳")
 		}
-		_ = testkit.ReleasePresign(kit.Budget, s.admin.UserID)
+		release()
 	})
 
 	t.Run("private_bucket_anonymous_read_denied", func(t *testing.T) {

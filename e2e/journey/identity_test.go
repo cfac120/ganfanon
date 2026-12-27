@@ -717,11 +717,13 @@ func TestJourney_IDN005(t *testing.T) {
 }
 
 // TestJourney_IDN006 refresh >60s 复用 → RevokeAll + refresh_token_reuse_total；
-// 此后全部 refresh 401，已吊销 token 再调不重复计数（U24）。
+// 此后全部 refresh 401，已吊销 token 再调不重复计数（U24）。复用判定须落审计
+// result=reuse_detected（覆盖台账 C.6 L19），按本次请求的 trace 精确归因。
 func TestJourney_IDN006(t *testing.T) {
 	kit := testkit.New(t)
 	ctx := context.Background()
 	f := mustFactory(t, kit)
+	since := time.Now().Add(-10 * time.Minute)
 
 	cust, _, err := testkit.RegisterCustomer(ctx, kit, f, "idn6cust", testkit.IdentitySpec{}, "")
 	if err != nil {
@@ -750,6 +752,21 @@ func TestJourney_IDN006(t *testing.T) {
 		t.Fatalf("超窗复用: %v", err)
 	}
 	testkit.ExpectError(t, leakResp, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100})
+
+	// 复用审计（user-svc action=refresh, resource=user:<id>, result=reuse_detected）。
+	reuseDocs, err := kit.WaitAuditLog(ctx, "refresh 复用审计", cust.UserID, map[string]string{
+		"trace_id": leakResp.RequestTraceID, "user_id": cust.UserID,
+		"service": "user-svc", "action": "refresh", "result": "reuse_detected",
+	}, since, 1, testkit.AsyncConvergeBudget)
+	if err != nil {
+		t.Fatalf("L19 reuse_detected: %v", err)
+	}
+	if err := testkit.CheckAuditL17(reuseDocs); err != nil {
+		t.Fatal(err)
+	}
+	if got := reuseDocs[0]["resource"]; got != "user:"+cust.UserID {
+		t.Fatalf("复用审计 resource 应为本人, got %v", got)
+	}
 
 	// 指标递增（Prometheus 15s 采集，有界轮询至反映）。
 	var after float64

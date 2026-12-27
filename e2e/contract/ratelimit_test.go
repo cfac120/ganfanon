@@ -2,6 +2,8 @@ package contract
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -98,14 +100,26 @@ func TestContract_RateLimitContract(t *testing.T) {
 			}
 			testkit.ExpectStatus(t, resp, http.StatusOK)
 		}
-		// 其余业务端点仍 429。
-		resp, err = acctA.Do(ctx, testkit.RequestSpec{
-			Method: http.MethodGet, Path: "/api/v1/orders", BypassRateLimit: bypass,
-		})
-		if err != nil {
-			t.Fatalf("A 业务端点: %v", err)
+		// 其余业务端点仍受角色限流。两次 unread-count 期间角色桶可能已回填 1 个令牌，
+		// 单次请求恰好撞上回填令牌会偶发 200——以有界连发断言 429 必然出现。
+		var biz429 bool
+		for i := 0; i < 16 && !biz429; i++ {
+			resp, err = acctA.Do(ctx, testkit.RequestSpec{
+				Method: http.MethodGet, Path: "/api/v1/orders", BypassRateLimit: bypass,
+			})
+			if err != nil {
+				t.Fatalf("A 业务端点 %d: %v", i, err)
+			}
+			if resp.Status == http.StatusTooManyRequests {
+				assertRateLimitEnvelope(t, resp)
+				biz429 = true
+				break
+			}
+			testkit.ExpectStatus(t, resp, http.StatusOK)
 		}
-		assertRateLimitEnvelope(t, resp)
+		if !biz429 {
+			t.Fatal("角色桶已满时业务端点连发 16 次仍无 429：unread-count 豁免被扩大到其它端点")
+		}
 	})
 
 	t.Run("ip_bucket_contract", func(t *testing.T) {
@@ -154,8 +168,9 @@ func TestContract_RateLimitContract(t *testing.T) {
 // TestContract_ForgedXFF 伪造 X-Forwarded-For 不换限流桶、不改变客户端 IP（GW2 / 安全基线③）。
 // 本地 TRUSTED_PROXY_CIDRS 为空 → 取 RemoteAddr，所有请求共享一个 IP 桶。
 func TestContract_ForgedXFF(t *testing.T) {
-	kit := testkit.New(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	s := setupLight(t)
+	kit, fx := s.kit, s.fx
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
 	defer cancel()
 	bypass := &testkit.RateLimitBypassCase{Name: "TestContract_ForgedXFF"}
 
@@ -214,9 +229,77 @@ func TestContract_ForgedXFF(t *testing.T) {
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 	}
 	t.Logf("伪造 XFF 预期 429 = %d（单独登记）", kit.HTTP.Expected429Count())
-	// 真实 Ingress 下 signatures.signed_ip 的核对归阶段 15（K3s）。
+
+	// GW2② / CT4：伪造 XFF 不只影响限流桶，还不得改变下游落库的客户端 IP。
+	// 同一客户签两张单——一张不带转发头、一张带伪造多段 XFF 与伪造 X-Real-IP——
+	// signatures.signed_ip 须相同、是合法 IP，且不等于任何伪造值。
+	t.Run("signed_ip_not_spoofed", func(t *testing.T) {
+		pf, err := testkit.CreateProductFlow(s.ctx, kit, s.admin, s.f, testkit.ProductSpec{
+			Category: "bone-china", Pattern: "xff-" + s.f.ClientMsgID(),
+			Skus: []testkit.SkuSpec{{ShapeCode: "plates", SizeLabel: "10in", BasePrice: "100.00", Moq: 1}},
+		})
+		if err != nil {
+			t.Fatalf("建产品: %v", err)
+		}
+		if err := testkit.SetProductStatus(s.ctx, kit, s.admin, pf.ProductID, "on_sale"); err != nil {
+			t.Fatalf("上架: %v", err)
+		}
+		signAndReadIP := func(t *testing.T, hdr http.Header) string {
+			t.Helper()
+			of := s.newOrder(t, fx.CustomerA, pf)
+			cv, err := of.GetContract(s.ctx)
+			if err != nil {
+				t.Fatalf("取合同: %v", err)
+			}
+			sig, err := testkit.ContractSign(fx.CustomerA.RSAKey, cv.DocumentHash)
+			if err != nil {
+				t.Fatalf("签名: %v", err)
+			}
+			hdr.Set("Content-Type", "application/json")
+			body, _ := json.Marshal(map[string]string{
+				"cert_id": fx.CustomerA.CertID, "document_hash": cv.DocumentHash, "signature": sig,
+			})
+			resp, err := fx.CustomerA.Do(s.ctx, testkit.RequestSpec{
+				Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/contract/signatures",
+				Body: body, Header: hdr, BusinessID: of.OrderID,
+			})
+			if err != nil {
+				t.Fatalf("提交签章: %v", err)
+			}
+			testkit.ExpectStatus(t, resp, http.StatusOK)
+			if m := mapOf(t, resp); m["verified"] != true {
+				t.Fatalf("签章应 verified=true: %v", m)
+			}
+			ip, found, err := s.obs.SignatureSignedIP(s.ctx, of.OrderID)
+			if err != nil || !found {
+				t.Fatalf("读签章行 signed_ip: found=%t err=%v", found, err)
+			}
+			return ip
+		}
+		baseline := signAndReadIP(t, http.Header{})
+		if net.ParseIP(baseline) == nil {
+			t.Fatalf("基线 signed_ip 应为合法 IP, got %q", baseline)
+		}
+		const forgedXFF, forgedReal = "203.0.113.7, 198.51.100.23", "192.0.2.9"
+		spoofed := signAndReadIP(t, http.Header{
+			"X-Forwarded-For": []string{forgedXFF},
+			"X-Real-IP":       []string{forgedReal},
+		})
+		if spoofed != baseline {
+			t.Fatalf("伪造转发头改变了落库的客户端 IP: baseline=%q spoofed=%q", baseline, spoofed)
+		}
+		for _, forged := range []string{"203.0.113.7", "198.51.100.23", forgedReal} {
+			if spoofed == forged {
+				t.Fatalf("signed_ip 等于伪造值 %q", forged)
+			}
+		}
+		// 值不落日志（客户端 IP 属环境细节，只在不一致时随失败信息打印）。
+		t.Logf("伪造 XFF/X-Real-IP 下 signed_ip 与基线一致，且不等于任何伪造值")
+	})
+	// 受信代理拓扑（Ingress ∈ TRUSTED_PROXY_CIDRS）下的 XFF 采信/丢弃分支归阶段 15（K3s）；
+	// 本地空受信网段的「忽略 XFF」已由上面的限流桶与 signed_ip 两项断言覆盖。
 	if err := kit.BindBlocked("E2E-CT-SEC3-K3S", http.MethodPost, "/api/v1/orders/{id}/contract/signatures",
-		"./disruptive", "真实 Ingress 下核对 signatures.signed_ip 不被伪造 XFF 改变（阶段 15 K3s）"); err != nil {
+		"./disruptive", "受信代理拓扑下 XFF 采信（单段）/ 丢弃（多段、非法）分支与 signatures.signed_ip 核对（阶段 15 K3s）"); err != nil {
 		t.Fatalf("BindBlocked: %v", err)
 	}
 }

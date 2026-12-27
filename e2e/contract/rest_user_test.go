@@ -51,6 +51,13 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		newName := "E2E Renamed " + s.kit.RunID
 		resp := s.do(t, cust, http.MethodPut, "/api/v1/users/me/name", map[string]string{"name": newName}, cust.UserID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		me, err := cust.Me(s.ctx)
+		if err != nil {
+			t.Fatalf("改名后读回 users/me: %v", err)
+		}
+		if me.Name != newName || me.UserID != cust.UserID {
+			t.Fatalf("改名未生效或改到了别人: name=%q user_id=%s", me.Name, me.UserID)
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/users/me/name")
 
 		// 证书补发：新 RSA + 新 PoP（U4）。补发后旧证吊销，更新句柄供后续吊销用例。
@@ -122,6 +129,13 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		resp = s.do(t, s.admin, http.MethodPut, "/api/v1/admin/customers/"+c2+"/sales",
 			map[string]string{"sales_id": fx.SalesB.UserID}, c2)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		bound := s.readBackCustomer(t, s.admin, c2)
+		if bound.SalesID == nil || *bound.SalesID != fx.SalesB.UserID {
+			t.Fatalf("换绑未生效: sales_id=%v, want %s", bound.SalesID, fx.SalesB.UserID)
+		}
+		if bound.SalesBoundAt == nil {
+			t.Fatal("换绑成功应写 sales_bound_at（U17 / U8 业绩因子口径）")
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/admin/customers/{id}/sales")
 	})
 
@@ -142,25 +156,44 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		s.bind(t, "E2E-CT-REST-USER", http.MethodGet, "/api/v1/admin/employees/options")
 
 		empID := s.res.dispEmployee.UserID
-		resp = s.do(t, fx.SeniorAdmin, http.MethodGet, "/api/v1/admin/employees/"+empID, nil, empID)
-		testkit.ExpectStatus(t, resp, http.StatusOK)
+		before := s.readBackEmployee(t, empID)
 		s.bind(t, "E2E-CT-REST-USER", http.MethodGet, "/api/v1/admin/employees/{id}")
 
-		// 编辑白名单字段（U18）。
+		// 编辑白名单字段（U18）：只有 name / language 变化，其余列保持原值。
+		newName := "E2E Emp Edited " + s.kit.RunID
 		resp = s.do(t, fx.SeniorAdmin, http.MethodPut, "/api/v1/admin/employees/"+empID,
-			map[string]any{"name": "E2E Emp Edited " + s.kit.RunID, "language": "fr"}, empID)
+			map[string]any{"name": newName, "language": "fr"}, empID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		edited := s.readBackEmployee(t, empID)
+		if edited.Name != newName || edited.Language != "fr" {
+			t.Fatalf("编辑未生效: name=%q language=%q", edited.Name, edited.Language)
+		}
+		if edited.Role != before.Role || edited.EmployeeNo != before.EmployeeNo || edited.RegionID != before.RegionID ||
+			edited.Country != before.Country || edited.Email != before.Email || edited.Status != before.Status {
+			t.Fatalf("编辑越出白名单字段: before=%+v after=%+v", before, edited)
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/admin/employees/{id}")
 
-		// 禁用 → 启用（200 返回员工视图）， leaving active 供后续重置口令用例。
+		// 禁用 → 启用：读回 status 与 disabled_at（禁用时写入、恢复后清空）。
 		resp = s.do(t, fx.SeniorAdmin, http.MethodPost, "/api/v1/admin/employees/"+empID+"/status",
 			map[string]string{"status": "disabled"}, empID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if got := s.readBackEmployee(t, empID); got.Status != "disabled" || got.DisabledAt == nil {
+			t.Fatalf("禁用未生效: status=%q disabled_at=%v", got.Status, got.DisabledAt)
+		}
 		resp = s.do(t, fx.SeniorAdmin, http.MethodPost, "/api/v1/admin/employees/"+empID+"/status",
 			map[string]string{"status": "active"}, empID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if got := s.readBackEmployee(t, empID); got.Status != "active" || got.DisabledAt != nil {
+			t.Fatalf("启用未生效或 disabled_at 未清空: status=%q disabled_at=%v", got.Status, got.DisabledAt)
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPost, "/api/v1/admin/employees/{id}/status")
-		_ = emp
+
+		// 新建员工读回：角色、工号与启用态与创建入参一致。
+		created := s.readBackEmployee(t, emp.UserID)
+		if created.Role != roleInspector || created.Status != "active" || created.EmployeeNo != emp.EmployeeNo {
+			t.Fatalf("新建员工读回不符: role=%q status=%q employee_no=%q", created.Role, created.Status, created.EmployeeNo)
+		}
 	})
 
 	t.Run("admin_suppliers", func(t *testing.T) {
@@ -169,22 +202,35 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		s.bind(t, "E2E-CT-REST-USER", http.MethodGet, "/api/v1/admin/suppliers")
 
 		supID := s.res.dispSupplier.UserID
-		resp = s.do(t, s.admin, http.MethodGet, "/api/v1/admin/suppliers/"+supID, nil, supID)
-		testkit.ExpectStatus(t, resp, http.StatusOK)
+		orig := s.readBackSupplier(t, supID)
+		origTag := testkit.Tag{Category: "bone-china", QualityStandard: 1}
+		if !hasSupplierTag(orig.Tags, origTag) {
+			t.Fatalf("前置失败：一次性供应商应带建号标签 %+v, got %v", origTag, orig.Tags)
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodGet, "/api/v1/admin/suppliers/{id}")
 
+		newName := "E2E Sup Edited " + s.kit.RunID
 		resp = s.do(t, s.admin, http.MethodPut, "/api/v1/admin/suppliers/"+supID,
-			map[string]any{"name": "E2E Sup Edited " + s.kit.RunID}, supID)
+			map[string]any{"name": newName}, supID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if got := s.readBackSupplier(t, supID); got.Name != newName {
+			t.Fatalf("供应商改名未生效: name=%q", got.Name)
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/admin/suppliers/{id}")
 
-		// 标签 upsert 与删除均返回全量 {"tags":[...]}（U9）。
+		// 标签 upsert 与删除均返回全量 {"tags":[...]}（U9）；读回须与写响应一致：
+		// upsert 是追加/更新一条，不覆盖其它既有标签。
+		glass := testkit.Tag{Category: "glass", QualityStandard: 2}
 		resp = s.do(t, s.admin, http.MethodPut, "/api/v1/admin/suppliers/"+supID+"/tags",
 			map[string]any{"category": "glass", "quality_standard": 2}, supID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		m := mapOf(t, resp)
 		if _, ok := m["tags"].([]any); !ok {
 			t.Fatalf("标签写响应应为 {\"tags\":[...]}: %v", m)
+		}
+		tags := s.readBackSupplier(t, supID).Tags
+		if !hasSupplierTag(tags, glass) || !hasSupplierTag(tags, origTag) {
+			t.Fatalf("标签 upsert 后应同时含新标签与既有标签: %v", tags)
 		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/admin/suppliers/{id}/tags")
 
@@ -193,6 +239,10 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		m = mapOf(t, resp)
 		if _, ok := m["tags"].([]any); !ok {
 			t.Fatalf("标签删除响应应为 {\"tags\":[...]}: %v", m)
+		}
+		tags = s.readBackSupplier(t, supID).Tags
+		if hasSupplierTag(tags, glass) || !hasSupplierTag(tags, origTag) {
+			t.Fatalf("删除 glass 后应只剩其它标签: %v", tags)
 		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodDelete, "/api/v1/admin/suppliers/{id}/tags/{category}")
 	})

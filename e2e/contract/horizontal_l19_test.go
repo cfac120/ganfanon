@@ -300,8 +300,10 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		notes := []struct{ value, owner, reason string }{
 			{"quota_exceeded", "contract TestContract_RateLimitContract", "限流触发已在该用例内按 GW16② 检索 result=quota_exceeded（本用例不重复击穿共享桶）"},
 			{"failed", "./disruptive", "通用失败需真实上游/对象存储故障（阶段 12）；PR 线不注入故障"},
-			{"url_expired", "./journey 末尾长等待批", "预签名 PUT >5min 过期，阶段 7 TestJourney_LongWaitBatch 已 PASS"},
-			{"reuse_detected", "./journey IDN-006", "refresh >60s 复用触发 RevokeAll，阶段 7 已 PASS（等 61s）"},
+			// url_expired 只由 notify-svc 的 #16 提单附件路径落审计（email_attachment_failed）：
+			// 预签名 PUT 过期由对象存储直接拒绝，product-svc presign 不落该 result，PR 线无触发路径。
+			{"url_expired", "./timetravel", "#16 提单生成事件携带已过期的下载 URL 且非人工重放（阶段 12 时间回拨）"},
+			{"reuse_detected", "journey TestJourney_IDN006", "refresh >60s 复用触发 RevokeAll，该用例按 trace 检索 result=reuse_detected"},
 			{"download_failed", "./timetravel", "#16 提单附件下载失败须截止后提单链路（阶段 12）"},
 		}
 		for _, n := range notes {
@@ -309,6 +311,10 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		}
 		if err := kit.BindBlocked("E2E-CT-H-L19-DL", http.MethodGet, "/api/v1/orders/{id}/media/download",
 			"./timetravel", "L19 download_failed 须 #16 提单附件下载失败（截止后链路，阶段 12）"); err != nil {
+			t.Fatalf("BindBlocked: %v", err)
+		}
+		if err := kit.BindBlocked("E2E-CT-H-L19-URL-EXPIRED", http.MethodGet, "/api/v1/orders/{id}/media/download",
+			"./timetravel", "L19 url_expired 须 #16 提单生成事件携带已过期的下载 URL 且非人工重放（notify-svc email_attachment_failed，阶段 12）"); err != nil {
 			t.Fatalf("BindBlocked: %v", err)
 		}
 		if err := kit.BindBlocked("E2E-CT-H-L19-FAILED", http.MethodGet, "/api/v1/dashboard",

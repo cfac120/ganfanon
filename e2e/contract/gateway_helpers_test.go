@@ -107,8 +107,11 @@ func assertCSP(t *testing.T, resp *testkit.RawResponse) {
 	if !strings.Contains(directives["img-src"], "'self'") || !strings.Contains(directives["img-src"], "data:") {
 		t.Fatalf("CSP img-src 须含 'self' 与 data:（FW15 本地预览）: %q", directives["img-src"])
 	}
-	if !strings.Contains(directives["media-src"], "http://localhost:9000") {
-		t.Fatalf("CSP media-src 须含 <S3 origin>: %q", directives["media-src"])
+	// <S3 origin> 逐指令核对：gallery 图直取对象存储靠 img-src，漏掉时页面图被 CSP 拦截而 media-src 仍通过。
+	for _, k := range []string{"img-src", "media-src"} {
+		if !strings.Contains(directives[k], "http://localhost:9000") {
+			t.Fatalf("CSP %s 须含 <S3 origin>（GW15）: %q", k, directives[k])
+		}
 	}
 	cs := directives["connect-src"]
 	for _, need := range []string{"'self'", "wss://", "http://localhost:9000", "ws://localhost:8089"} {
@@ -220,6 +223,51 @@ func assertProbePortsServe(t *testing.T) {
 		if !strings.Contains(parts[1], want) {
 			t.Fatalf("容器 %s 的 healthcheck 未指向登记端点 %s: %s", name, want, parts[1])
 		}
+	}
+}
+
+// buildDashboardGroups 为 GW6 四维排序构造本轮前置数据（可构造的三个维度各 ≥3 个分组）：
+//   - by_region：三个不同区域的新客户各下一单（不依赖 fixture 的随机区域）；
+//   - by_sales：CustomerC（SalesB 名下）一单 + 新建销售名下客户一单，与 SalesA 并列成三个销售；
+//   - by_category：stoneware / glass 两个在售产品各下一单，与 bone-china 并列成三个品类。
+//
+// by_supplier 的分组键是订单的 supplier_id，须截止后选定供应商后才有非空值——PR 线不可构造。
+func (s *contractSetup) buildDashboardGroups(t *testing.T) {
+	t.Helper()
+	ctx, kit, fx := s.ctx, s.kit, s.fx
+	for _, region := range []int{3, 5, 7} {
+		cust, _, err := testkit.RegisterCustomer(ctx, kit, s.f, "ctdash-r"+strconv.Itoa(region),
+			testkit.IdentitySpec{RegionID: region}, fx.SalesA.EmployeeNo)
+		if err != nil {
+			t.Fatalf("区域 %d 客户: %v", region, err)
+		}
+		s.newOrder(t, cust, s.res.product)
+	}
+	s.newOrder(t, fx.CustomerC, s.res.product)
+	sales3, err := testkit.CreateEmployee(ctx, kit, fx.SeniorAdmin, s.f, roleSales, "ctdash-s3", testkit.IdentitySpec{})
+	if err != nil {
+		t.Fatalf("新建销售: %v", err)
+	}
+	cust3, _, err := testkit.RegisterCustomer(ctx, kit, s.f, "ctdash-c3", testkit.IdentitySpec{}, sales3.EmployeeNo)
+	if err != nil {
+		t.Fatalf("新销售名下客户: %v", err)
+	}
+	if got := s.readBackCustomer(t, s.admin, cust3.UserID); got.SalesID == nil || *got.SalesID != sales3.UserID {
+		t.Fatalf("前置失败：客户未绑定到新销售: sales_id=%v want=%s", got.SalesID, sales3.UserID)
+	}
+	s.newOrder(t, cust3, s.res.product)
+	for _, category := range []string{"stoneware", "glass"} {
+		pf, err := testkit.CreateProductFlow(ctx, kit, s.admin, s.f, testkit.ProductSpec{
+			Category: category, Pattern: "ct-dash-" + category + "-" + s.f.ClientMsgID(),
+			Skus: []testkit.SkuSpec{{ShapeCode: "bowls", SizeLabel: "6in", BasePrice: "30.00", Moq: 1}},
+		})
+		if err != nil {
+			t.Fatalf("建 %s 产品: %v", category, err)
+		}
+		if err := testkit.SetProductStatus(ctx, kit, s.admin, pf.ProductID, "on_sale"); err != nil {
+			t.Fatalf("上架 %s 产品: %v", category, err)
+		}
+		s.newOrder(t, fx.CustomerA, pf)
 	}
 }
 

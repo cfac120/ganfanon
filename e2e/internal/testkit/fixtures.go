@@ -110,7 +110,11 @@ func NewFactoryForKit(kit *Kit) (*Factory, error) {
 		return nil, fmt.Errorf("RunID %q 非法：须 1–12 字符 [A-Za-z0-9_-]", kit.RunID)
 	}
 	digest := sha1.Sum([]byte(os.Args[0]))
-	offset := int64(binary.BigEndian.Uint32(digest[:4])) * 1_000_000
+	// 序号块取哈希的低六位十进制（1e6 个块），块长 1e6：起点 < 1e12（至多 12 位），RunID 取满 12 字符
+	// （genRunID / make e2e 默认）时 E2E-<runid>-<seq> 至多 29 字符，留在 users.employee_no VARCHAR(32)
+	// （U1）之内。偏移曾取哈希全值 × 1e6（至多 16 位）：12 字符 RunID 下工号达 33 字符，建员工一律 400，
+	// 只有哈希 < 1e9 的测试二进制路径碰巧通过。
+	offset := int64(binary.BigEndian.Uint32(digest[:4])%1_000_000) * 1_000_000
 	key := kit.RunID + "/" + os.Args[0]
 	factorySeqMu.Lock()
 	seq, ok := factorySeqs[key]

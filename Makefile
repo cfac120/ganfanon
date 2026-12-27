@@ -135,11 +135,14 @@ e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 # 不含 ./timetravel、./disruptive、./longrun（它们在能力开关关闭时按设计失败、不 Skip）。
 # -timeout 按包计（2026-12-24 由 30m 上调到 40m；2026-12-25 阶段 8 加入 contract 后重算为 50m）：
 # journey 实测 1521.5–1711.1s（固定等待下界 >510s：长等待批 360s、IDN-006 >60s、WS 时钟 90s）。
-# contract 预算推导（阶段 8，串行、无 t.Parallel）：完整资源 setup 5×~70s + 轻量 setup 7×~40s ≈ 630s；
-# 寻源链路懒建 8×~40s ≈ 320s；E10① 每日上限文案须同邮箱当日第 11 次发送、前 10 次每次间隔 60s
-# 的**真实等待下界 600s**（03 §8.4 构造口径，不可压缩）；WS 205 条消息 + 补拉 ≈ 60s；
-# 限流/伪造 XFF 末尾等桶恢复 ≈ 30s；其余业务流与 ES 有界检索 ≈ 300s → 合计 ≈ 1940s（32 分钟），
-# 50m 留 ~18 分钟调度与重试余量。加时不是为消红：等待下界由需求构造方式决定。
+# contract 预算推导（阶段 8，串行、无 t.Parallel；2026-12-26 R2 复审后按实际用例数重算）：
+# 完整资源 setup 15×~70s + 轻量 setup 7×~40s ≈ 1330s（R2：CSP 逐条覆盖页面表须业务资源、由轻量改完整；
+# 伪造 XFF 由裸 Kit 改轻量 setup 以取签章资源）；寻源链路懒建 9×~40s ≈ 360s；
+# E10① 每日上限文案须同邮箱当日第 11 次发送、前 10 次每次间隔 60s 的**真实等待下界 600s**
+# （03 §8.4 构造口径，不可压缩）；WS 205 条消息 + 补拉 ≈ 60s；限流/伪造 XFF 末尾等桶恢复 ≈ 30s；
+# R2 新增断言（写操作回读、页面表 31 次导航、签章对照、Dashboard 分组构造、负向有界等待）≈ 60s
+# → 合计 ≈ 2440s（41 分钟），50m 留 ~9 分钟调度与重试余量（上一轮实测 contract 1766.2s）。
+# 加时不是为消红：等待下界由需求构造方式决定。
 # 依赖 e2e-verify-assets 与 e2e-rpc-evidence（后者逐轮重取 RPC 直接证据，防陈旧引用）。
 # 当前已建成的包为 internal / smoke / journey / contract；resilience / observability 由各自阶段建成后追加。
 e2e: e2e-verify-assets e2e-rpc-evidence ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）

@@ -368,6 +368,7 @@ func (s *contractSetup) registerPendingSupplier(t *testing.T) *pendingSupplier {
 	}
 	otpResp := s.doAnon(t, http.MethodPost, "/api/v1/auth/otp/send", map[string]string{"email": email}, "")
 	testkit.ExpectStatus(t, otpResp, http.StatusNoContent)
+	testkit.ExpectNoBody(t, otpResp)
 	if err := kit.Budget.RecordOTPSendCompleted(email); err != nil {
 		t.Fatalf("登记 OTP 发送完成: %v", err)
 	}
@@ -452,6 +453,101 @@ func (s *contractSetup) anyNotification(t *testing.T, a *testkit.Actor) string {
 		t.Fatal("本轮身份 inbox 为空，无法构造已读用例（前置失败）")
 	}
 	return items[0].ID
+}
+
+// ---- 写操作回读 helper ----
+// 写端点返回 200 只证明请求被接受；写进去的是什么须经 GET 读回核对（rest_user / rest_product 与
+// SA 放行探针共用，避免各处只断言成功码）。
+
+// readBackCustomer 读回客户详情（U16 同构 10 字段）。viewer 须对该客户有可见范围（A/SA 或其绑定销售）。
+func (s *contractSetup) readBackCustomer(t *testing.T, viewer *testkit.Actor, customerID string) *testkit.CustomerView {
+	t.Helper()
+	resp := s.do(t, viewer, http.MethodGet, "/api/v1/admin/customers/"+customerID, nil, customerID)
+	testkit.ExpectStatus(t, resp, http.StatusOK)
+	testkit.ExpectUTCFields(t, mapOf(t, resp), "created_at", "sales_bound_at")
+	var v testkit.CustomerView
+	testkit.DecodeJSON(t, resp, &v)
+	if v.UserID != customerID {
+		t.Fatalf("客户详情 user_id = %q, want %q", v.UserID, customerID)
+	}
+	return &v
+}
+
+// readBackEmployee 由 SA 读回员工详情（U18 同构 12 字段）。
+func (s *contractSetup) readBackEmployee(t *testing.T, employeeID string) *testkit.EmployeeView {
+	t.Helper()
+	resp := s.do(t, s.fx.SeniorAdmin, http.MethodGet, "/api/v1/admin/employees/"+employeeID, nil, employeeID)
+	testkit.ExpectStatus(t, resp, http.StatusOK)
+	testkit.ExpectUTCFields(t, mapOf(t, resp), "created_at", "disabled_at")
+	var v testkit.EmployeeView
+	testkit.DecodeJSON(t, resp, &v)
+	if v.UserID != employeeID {
+		t.Fatalf("员工详情 user_id = %q, want %q", v.UserID, employeeID)
+	}
+	return &v
+}
+
+// supplierView 是管理端供应商详情的可断言子集（基础信息 + 全量 tags，U9）。
+type supplierView struct {
+	UserID string        `json:"user_id"`
+	Name   string        `json:"name"`
+	Status string        `json:"status"`
+	Tags   []testkit.Tag `json:"tags"`
+}
+
+func (s *contractSetup) readBackSupplier(t *testing.T, supplierID string) supplierView {
+	t.Helper()
+	resp := s.do(t, s.admin, http.MethodGet, "/api/v1/admin/suppliers/"+supplierID, nil, supplierID)
+	testkit.ExpectStatus(t, resp, http.StatusOK)
+	testkit.ExpectUTCFields(t, mapOf(t, resp), "created_at")
+	var v supplierView
+	testkit.DecodeJSON(t, resp, &v)
+	if v.UserID != supplierID {
+		t.Fatalf("供应商详情 user_id = %q, want %q", v.UserID, supplierID)
+	}
+	if v.Tags == nil {
+		t.Fatal("供应商详情 tags 须为数组（可为空，不得缺省或为 null）")
+	}
+	return v
+}
+
+func hasSupplierTag(tags []testkit.Tag, want testkit.Tag) bool {
+	return countSupplierTag(tags, want) > 0
+}
+
+// countSupplierTag 统计某标签在供应商标签集合里的出现次数（同值 upsert 重放不得产生重复标签）。
+func countSupplierTag(tags []testkit.Tag, want testkit.Tag) int {
+	n := 0
+	for _, tag := range tags {
+		if tag == want {
+			n++
+		}
+	}
+	return n
+}
+
+// readBackCouponTemplate 经管理端列表读回券模板（§9.2 无详情端点；列表按 created_at DESC，
+// 最多翻 3 页定位本轮模板）。
+func (s *contractSetup) readBackCouponTemplate(t *testing.T, tplID string) map[string]any {
+	t.Helper()
+	for page := 1; page <= 3; page++ {
+		resp := s.do(t, s.admin, http.MethodGet,
+			fmt.Sprintf("/api/v1/admin/coupon-templates?page=%d&page_size=100", page), nil, "")
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		items := itemsOf(t, resp)
+		for _, it := range items {
+			row := it.(map[string]any)
+			if row["id"] == tplID {
+				testkit.ExpectUTCFields(t, row, "valid_from", "valid_to", "created_at")
+				return row
+			}
+		}
+		if len(items) < 100 {
+			break
+		}
+	}
+	t.Fatalf("券模板列表未见本轮模板 %s", tplID)
+	return nil
 }
 
 // ---- 请求 helper ----

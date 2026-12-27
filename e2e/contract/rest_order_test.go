@@ -1,8 +1,10 @@
 package contract
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -152,9 +154,26 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 		if _, err := testkit.WaitOrderStatus(s.ctx, s.kit, s.obs, of.OrderID, "SOURCING", testkit.AsyncConvergeBudget); err != nil {
 			t.Fatalf("用券订单未到 SOURCING: %v", err)
 		}
+		// 取消前先确认「已核销」这个前置：否则下面回滚到 unused 对从未核销的券同样成立。
+		redeemed, found, err := s.obs.CouponInstanceByID(s.ctx, couponID)
+		if err != nil || !found {
+			t.Fatalf("查核销后的券实例: found=%t err=%v", found, err)
+		}
+		if redeemed.Status != "used" || redeemed.UsedAt == nil {
+			t.Fatalf("定金成功后券应已核销, got status=%s used_at=%v", redeemed.Status, redeemed.UsedAt)
+		}
+		upstream, ledger, err := s.obs.PaymentStatusesByNo(s.ctx, of.OrderID, of.PaymentNo)
+		if err != nil {
+			t.Fatalf("查定金支付状态: %v", err)
+		}
+		if upstream != "SUCCESS" || ledger != "SUCCESS" {
+			t.Fatalf("确认后上游/台账应 SUCCESS, got upstream=%s ledger=%s", upstream, ledger)
+		}
+		since := time.Now().Add(-10 * time.Minute)
 		resp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/cancel", nil, of.OrderID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		if err := s.kit.Eventually(s.ctx, "取消后合同作废与券回滚", of.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		// 退款须落到支付事实：上游原单与订单台账都转 REFUNDED（不只看订单 CANCELLED）。
+		if err := s.kit.Eventually(s.ctx, "取消后退款、合同作废与券回滚", of.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
 			contract, err := of.GetContract(s.ctx)
 			if err != nil {
 				return false, "", err
@@ -163,9 +182,28 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 			if err != nil || !found {
 				return false, "", err
 			}
-			return contract.Status == "voided" && coupon.Status == "unused", "contract=" + contract.Status + " coupon=" + coupon.Status, nil
+			upstream, ledger, err := s.obs.PaymentStatusesByNo(s.ctx, of.OrderID, of.PaymentNo)
+			if err != nil {
+				return false, "", err
+			}
+			snap := fmt.Sprintf("contract=%s coupon=%s used_at_nil=%t upstream=%s ledger=%s",
+				contract.Status, coupon.Status, coupon.UsedAt == nil, upstream, ledger)
+			return contract.Status == "voided" && coupon.Status == "unused" && coupon.UsedAt == nil &&
+				upstream == "REFUNDED" && ledger == "REFUNDED", snap, nil
 		}); err != nil {
 			t.Fatalf("退款/合同作废/券回滚未收敛: %v", err)
+		}
+		// 退款审计（payment-svc refund_payment，resource=payment:<payment_no>）：退款由取消编排异步触发，
+		// 不带本次请求的 trace，以支付单号作本轮定位键。
+		refundDocs, err := s.kit.WaitAuditLog(s.ctx, "取消后退款审计", of.OrderID, map[string]string{
+			"resource": "payment:" + of.PaymentNo, "service": "payment-svc",
+			"action": "refund_payment", "result": "success",
+		}, since, 1, testkit.AsyncConvergeBudget)
+		if err != nil {
+			t.Fatalf("退款审计未落: %v", err)
+		}
+		if err := testkit.CheckAuditL17(refundDocs); err != nil {
+			t.Fatal(err)
 		}
 	})
 

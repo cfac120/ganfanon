@@ -423,6 +423,22 @@ func (o *Observers) CertByID(ctx context.Context, certID string) (*CertRow, bool
 	return &r, true, nil
 }
 
+// SignatureSignedIP 只读读取某订单签章行的 signed_ip（CT4：明文真实客户端 IP，经 gateway 归一后
+// 由 order-svc 传给 ca-svc 落库）。行不存在（尚未签章）返回 found=false；列为 NULL 时返回空串。
+// 供「伪造 X-Forwarded-For / X-Real-IP 不得改变客户端 IP」断言对照（GW2 / 安全基线③）。
+func (o *Observers) SignatureSignedIP(ctx context.Context, orderID string) (string, bool, error) {
+	var signedIP sql.NullString
+	err := o.dbs["ca"].QueryRowContext(ctx,
+		`SELECT signed_ip FROM signatures WHERE order_id = ?`, orderID).Scan(&signedIP)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("查签章行 signed_ip: %w", err)
+	}
+	return signedIP.String, true, nil
+}
+
 // UserExistsByEmail 只读判断 user_db 是否存在该邮箱的 users 行（PoP 负向「不落 users 行」断言）。
 func (o *Observers) UserExistsByEmail(ctx context.Context, email string) (bool, error) {
 	db := o.dbs["user"]

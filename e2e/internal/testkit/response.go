@@ -130,6 +130,39 @@ func CheckDecimalEqual(got, want string) error {
 	return nil
 }
 
+var ratioStringRe = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// CheckRatioEqual 以精确十进制（big.Rat）比较比率字符串（如 discount_rate 的 DECIMAL(4,3)）：提交 "0.20"、
+// 读回 "0.200" 是同一个值，禁 float64（GC26 精神）。只接受无符号纯十进制，小数位形态不在此校验。
+func CheckRatioEqual(got, want string) error {
+	if !ratioStringRe.MatchString(got) {
+		return fmt.Errorf("比率 %q 非纯十进制字符串", got)
+	}
+	if !ratioStringRe.MatchString(want) {
+		return fmt.Errorf("期望比率 %q 非纯十进制字符串", want)
+	}
+	g, ok := new(big.Rat).SetString(got)
+	if !ok {
+		return fmt.Errorf("比率 %q 非合法十进制", got)
+	}
+	w, ok := new(big.Rat).SetString(want)
+	if !ok {
+		return fmt.Errorf("期望比率 %q 非合法十进制", want)
+	}
+	if g.Cmp(w) != 0 {
+		return fmt.Errorf("比率 %s != %s（精确十进制）", got, want)
+	}
+	return nil
+}
+
+// ExpectRatioEqual 断言比率字符串与期望值数值相等。
+func ExpectRatioEqual(t *testing.T, got, want string) {
+	t.Helper()
+	if err := CheckRatioEqual(got, want); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // CheckISO8601UTC 断言时间为 ISO 8601 UTC（Z 后缀，GC56/FE11）。
 func CheckISO8601UTC(s string) error {
 	if !strings.HasSuffix(s, "Z") {
@@ -249,6 +282,37 @@ func ExpectDecimalString(t *testing.T, got string) {
 func ExpectISO8601UTC(t *testing.T, s string) {
 	t.Helper()
 	if err := CheckISO8601UTC(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// CheckUTCFields 逐键核对响应里的时间列：键必须存在、非 null 时须为 ISO 8601 UTC 字符串
+// （可为 null 的时间列在事件未发生时为 null，跳过）。封闭清单响应须把全部时间列传进来——
+// 只挑其中一两个核对，其余列退化为本地时区或带偏移时不会被发现（纪律 4 / GC56）。
+func CheckUTCFields(m map[string]any, keys ...string) error {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok {
+			return fmt.Errorf("缺时间键 %q", k)
+		}
+		if v == nil {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("时间键 %q 非字符串: %T", k, v)
+		}
+		if err := CheckISO8601UTC(s); err != nil {
+			return fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	return nil
+}
+
+// ExpectUTCFields 是 CheckUTCFields 的 Fatal 版。
+func ExpectUTCFields(t *testing.T, m map[string]any, keys ...string) {
+	t.Helper()
+	if err := CheckUTCFields(m, keys...); err != nil {
 		t.Fatal(err)
 	}
 }
