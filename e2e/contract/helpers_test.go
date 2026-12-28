@@ -543,6 +543,37 @@ func (s *contractSetup) readBackSupplier(t *testing.T, supplierID string) suppli
 	return v
 }
 
+// assertSupplierListItems 断言 §九 `GET /api/v1/admin/suppliers` 列表项的封闭清单：
+// {user_id, email, name, country, region_id, language, status, created_at, tags[{category, quality_standard}]}
+// （§8.1 硬判据：缺键、多键均 FAIL）。列表为空即前置失败，避免精确键集合断言空转。
+func assertSupplierListItems(t *testing.T, resp *testkit.RawResponse) {
+	t.Helper()
+	items := itemsOf(t, resp)
+	if len(items) == 0 {
+		t.Fatal("本轮已有供应商，供应商列表不应为空（否则精确键集合断言空转）")
+	}
+	for _, it := range items {
+		row, ok := it.(map[string]any)
+		if !ok {
+			t.Fatal("供应商列表项不是对象")
+		}
+		testkit.ExpectExactKeys(t, row, "user_id", "email", "name", "country", "region_id",
+			"language", "status", "created_at", "tags")
+		testkit.ExpectUTCFields(t, row, "created_at")
+		tags, ok := row["tags"].([]any)
+		if !ok {
+			t.Fatal("供应商列表项 tags 须为数组（可为空，不得缺省或为 null）")
+		}
+		for _, tg := range tags {
+			tag, ok := tg.(map[string]any)
+			if !ok {
+				t.Fatal("供应商标签项不是对象")
+			}
+			testkit.ExpectExactKeys(t, tag, "category", "quality_standard")
+		}
+	}
+}
+
 func hasSupplierTag(tags []testkit.Tag, want testkit.Tag) bool {
 	return countSupplierTag(tags, want) > 0
 }

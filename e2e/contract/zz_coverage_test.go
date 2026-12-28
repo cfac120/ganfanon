@@ -39,9 +39,11 @@ var directGroupCmd = map[string]string{
 	"sourcing": "cd services/sourcing-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
 	"ca":       "cd services/ca-svc && GOPROXY=off go test -json -race -count=1 ./internal/certificate ./internal/contract",
 	"payment":  "cd services/payment-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m ./internal/integration",
-	// 仅集成覆盖的 RPC（见 rpcEvidenceRows）：点名承接的集成测试函数，逐轮重取。
+	// 仅集成覆盖的 RPC（见 rpcEvidenceRows）与 E10⑩（03 §8.4）：点名承接的集成测试函数，逐轮重取。
 	"ca-integration":    "cd services/ca-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m -run '^TestIntegration_GetCertificate$' ./internal/certificate",
-	"order-integration": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m -run '^TestRedeemTransient_QueryAndRetry$' ./internal/integration",
+	"order-integration": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m -run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$' ./internal/integration",
+	// GW2④（03 §8.3）：上游截断 / 502/504 确定性故障的 gateway 集成证据，逐轮重取。
+	"gateway": "cd services/gateway && GOPROXY=off go test -json -short -race -count=1 -run '^TestProxy_UpstreamFailures$' ./internal/integration",
 }
 
 type directEvidenceRun struct {
@@ -56,6 +58,7 @@ type directEvidenceRun struct {
 
 type directEvidenceIndex struct {
 	Commit            string              `json:"git_commit"`
+	WorkspaceClean    bool                `json:"workspace_clean"`
 	DirtyPaths        []string            `json:"dirty_paths"`
 	ServicesUnchanged bool                `json:"services_unchanged"`
 	Runs              []directEvidenceRun `json:"runs"`
@@ -136,6 +139,65 @@ func verifyDirectEvidence(t *testing.T, kit *testkit.Kit, required map[string][]
 		}
 	}
 	return runs
+}
+
+// directEvidenceGroup 按当前 commit 核验某一组直接证据（与 verifyDirectEvidence 同口径：commit、
+// services/ 未改、命令与登记一致、退出码/失败/跳过、逐包口径计数、点名用例确有 pass 事件），
+// 供 E10⑩ / GW2④ 这类随轮登记同 commit 证据的场景使用（不硬编码 commit 与计数）。
+func directEvidenceGroup(t *testing.T, kit *testkit.Kit, group string, required ...string) directRun {
+	t.Helper()
+	path := filepath.Join(kit.Cfg.RepoRoot, filepath.FromSlash(directEvidenceIndexRel))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读 RPC 直接证据索引: %v", err)
+	}
+	var doc directEvidenceIndex
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("解析 RPC 直接证据索引: %v", err)
+	}
+	if doc.Commit != kit.Header.Commit {
+		t.Fatalf("%s 组直接证据 commit 陈旧: evidence=%s current=%s", group, doc.Commit, kit.Header.Commit)
+	}
+	if !doc.ServicesUnchanged {
+		t.Fatalf("%s 组直接证据生成时 services/ 有未提交改动，无法归属到 commit %s：%v", group, doc.Commit, doc.DirtyPaths)
+	}
+	wantCmd, known := directGroupCmd[group]
+	if !known {
+		t.Fatalf("直接证据 %q 组未登记（须与 tools/rpc_evidence.py 的 RUNS 同步）", group)
+	}
+	for _, run := range doc.Runs {
+		if run.Group != group {
+			continue
+		}
+		if run.Cmd != wantCmd {
+			t.Fatalf("直接证据 %s 组命令不符:\n  索引 %s\n  期望 %s", group, run.Cmd, wantCmd)
+		}
+		if run.ExitCode != 0 || run.Failed != 0 || run.Skipped != 0 {
+			t.Fatalf("直接证据 %s 不是全通过结果: %+v", group, run)
+		}
+		if !strings.HasPrefix(run.Log, "tmp/e2e/s8-direct/") {
+			t.Fatalf("直接证据 %s 日志路径不在本轮直接证据目录: %s", group, run.Log)
+		}
+		logData, err := os.ReadFile(filepath.Join(kit.Cfg.RepoRoot, filepath.FromSlash(run.Log)))
+		if err != nil {
+			t.Fatalf("读直接证据 %s: %v", group, err)
+		}
+		passed, err := testkit.ParseGoTestPassed(logData)
+		if err != nil {
+			t.Fatalf("直接证据 %s 日志不可用: %v", group, err)
+		}
+		if passed.Total != run.TopLevelPass {
+			t.Fatalf("直接证据 %s 计数不符: 索引 %d, 日志 %d", group, run.TopLevelPass, passed.Total)
+		}
+		for _, name := range required {
+			if !passed.ByName[name] {
+				t.Fatalf("直接证据 %s 组里承接用例 %s 未通过（-run 模式或用例改名？）", group, name)
+			}
+		}
+		return directRun{Log: run.Log, Passed: passed.ByName, PassCnt: passed.Total}
+	}
+	t.Fatalf("直接证据缺 %s 组（先跑 make e2e-rpc-evidence）", group)
+	return directRun{}
 }
 
 // rpcEvidenceRow 是覆盖台账 F 的一行。observation 为真实外部观察路径，或无法黑盒构造的原因与直接证据说明。
@@ -342,6 +404,21 @@ func TestContract_CoverageBinding(t *testing.T) {
 		required[group] = append(required[group], r.directTests...)
 	}
 	runs := verifyDirectEvidence(t, kit, required)
+	// GW2④（03 §8.3）：上游「响应头写出后断开 / 超时 / 连接失败」的截断响应与 502/504 确定性故障，
+	// 由 gateway 集成 TestProxy_UpstreamFailures 承接；逐轮按当前 commit 重取并在此核验后登记
+	// （真实下游停止仍归阶段 12 ./disruptive）。
+	gwRun := directEvidenceGroup(t, kit, "gateway", "TestProxy_UpstreamFailures")
+	if err := kit.SaveState(testkit.StateCurrent, "gw2_upstream_truncated", "GW2④", map[string]any{
+		"source":               "INTEGRATION",
+		"test":                 "TestProxy_UpstreamFailures",
+		"evidence":             gwRun.Log,
+		"evidence_commit":      kit.Header.Commit,
+		"evidence_cmd":         directGroupCmd["gateway"],
+		"top_level_pass":       gwRun.PassCnt,
+		"real_downstream_stop": "NOT_RUN（归阶段 12 ./disruptive）",
+	}); err != nil {
+		t.Fatalf("登记 GW2④ 集成证据: %v", err)
+	}
 	declared := declaredTestNames(t, kit.Cfg.RepoRoot)
 	short := kit.Header.Commit
 	if len(short) > 7 {

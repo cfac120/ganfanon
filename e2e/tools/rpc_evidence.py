@@ -65,7 +65,7 @@ RUNS = [
         "log": "payment-integration.json",
         "cmd": "cd services/payment-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m ./internal/integration",
     },
-    # 仅集成覆盖的 RPC（覆盖台账 F）：点名承接的集成测试函数，逐轮按当前 commit 重取。
+    # 仅集成覆盖的 RPC（覆盖台账 F）与 E10⑩（03 §8.4）：点名承接的集成测试函数，逐轮按当前 commit 重取。
     {
         "group": "ca-integration",
         "cwd": "services/ca-svc",
@@ -81,12 +81,25 @@ RUNS = [
         "group": "order-integration",
         "cwd": "services/order-svc",
         "args": ["go", "test", "-json", "-tags=integration", "-count=1", "-timeout=12m",
-                 "-run", "^TestRedeemTransient_QueryAndRetry$", "./internal/integration"],
+                 "-run", "^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$", "./internal/integration"],
         "packages": ["integration"],
-        "require": {"integration": ["TestRedeemTransient_QueryAndRetry"]},
+        "require": {"integration": ["TestRedeemTransient_QueryAndRetry", "TestCancel_PaymentRace"]},
         "log": "order-integration.json",
         "cmd": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m "
-               "-run '^TestRedeemTransient_QueryAndRetry$' ./internal/integration",
+               "-run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$' ./internal/integration",
+    },
+    # GW2④：上游「响应头写出后断开 / 超时 / 连接失败」的截断响应与 502/504 确定性故障（03 §8.3）。
+    # 真实下游停止仍归阶段 12 ./disruptive；本组只承接 gateway 集成测试的同 commit 证据。
+    {
+        "group": "gateway",
+        "cwd": "services/gateway",
+        "args": ["go", "test", "-json", "-short", "-race", "-count=1",
+                 "-run", "^TestProxy_UpstreamFailures$", "./internal/integration"],
+        "packages": ["integration"],
+        "require": {"integration": ["TestProxy_UpstreamFailures"]},
+        "log": "gateway-upstream.json",
+        "cmd": "cd services/gateway && GOPROXY=off go test -json -short -race -count=1 "
+               "-run '^TestProxy_UpstreamFailures$' ./internal/integration",
     },
 ]
 
@@ -186,13 +199,25 @@ def main() -> int:
             print(f"rpc_evidence: FAIL（{run['group']}，证据 {log_rel}）", file=sys.stderr)
             return 1
 
+    # 直接证据脱敏：结论由本轮实际扫描得出（scan_evidence.py，退出 1 即失败），不写死「0 命中」。
+    scan = subprocess.run(
+        [sys.executable, str(root / "e2e" / "tools" / "scan_evidence.py"),
+         *[str(root / r["log"]) for r in records]],
+        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    print(scan.stdout, end="")
+    scan_summary = next((ln for ln in scan.stdout.splitlines() if ln.startswith("scan_evidence:")), "")
+    if scan.returncode != 0:
+        print("rpc_evidence: FAIL（直接证据脱敏扫描未通过）", file=sys.stderr)
+        return 1
+
     doc = {
         "run_id": f"s8-direct-{commit[:7]}",
         "git_commit": commit,
         "workspace_clean": not paths,
         "dirty_paths": paths,
         "services_unchanged": not any(path.startswith("services/") for path in paths),
-        "evidence_redaction": "go test -json 的 Output 字段已移除，仅保留测试事件与计时；scan_evidence.py 0 命中",
+        "evidence_redaction": f"go test -json 的 Output 字段已移除，仅保留测试事件与计时；{scan_summary}",
         "runs": records,
     }
     index_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")

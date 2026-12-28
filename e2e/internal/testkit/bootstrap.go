@@ -116,6 +116,8 @@ func bootstrapAdmin(kit *Kit, f *Factory) (*Actor, error) {
 	a.RegionID = me.RegionID
 	a.Country = me.Country
 	a.Language = me.Language
+	// 轮末清理（禁用本测试创建的 admin/SA）须经 SA 入口身份执行：记下最近一次可用的引导管理员。
+	kit.bootstrapSA = a
 	return a, nil
 }
 

@@ -18,11 +18,14 @@ var businessServices = []string{"gateway", "user-svc", "product-svc", "order-svc
 // EvidenceHeader 是每轮证据头部（RunID/测试名/commit/工作区状态/8 镜像 ID/契约生成物 hash）。
 // 镜像落后工作区时 BuildNote 标注——结论只对被测构建成立。
 type EvidenceHeader struct {
-	RunID                 string            `json:"run_id"`
-	TestName              string            `json:"test_name"`
-	Commit                string            `json:"commit"`
-	WorkspaceDirty        bool              `json:"workspace_dirty"`
-	BusinessImages        map[string]string `json:"business_images"`
+	RunID          string            `json:"run_id"`
+	TestName       string            `json:"test_name"`
+	Commit         string            `json:"commit"`
+	WorkspaceDirty bool              `json:"workspace_dirty"`
+	BusinessImages map[string]string `json:"business_images"`
+	// ImageRevisions 是 8 个业务容器镜像的 OCI `org.opencontainers.image.revision` 实测值
+	// （纪律 9：Compose 下另只读采集；缺标签记 "unknown"）——布尔结论之外另落原值，供事后核对。
+	ImageRevisions        map[string]string `json:"image_revisions"`
 	ImageRevisionKnown    bool              `json:"image_revision_known"`
 	ImageMatchesWorkspace bool              `json:"image_matches_workspace"`
 	OpenAPISha256         string            `json:"openapi_sha256"`
@@ -44,6 +47,7 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 	dirty := strings.TrimSpace(string(status)) != ""
 	commitID := strings.TrimSpace(string(commit))
 	images := map[string]string{}
+	revisions := map[string]string{}
 	revisionKnown := true
 	revisionMatches := true
 	for _, svc := range businessServices {
@@ -61,6 +65,7 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 		if err != nil {
 			if isDockerImageMissing(revision, err) {
 				revisionKnown = false
+				revisions[container] = "unknown"
 				continue
 			}
 			return nil, fmt.Errorf("读取 %s 镜像 revision（证据不完整）: %w", container, err)
@@ -68,8 +73,10 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 		rev := strings.TrimSpace(string(revision))
 		if rev == "" || rev == "<no value>" {
 			revisionKnown = false
+			revisions[container] = "unknown"
 			continue
 		}
+		revisions[container] = rev
 		if rev != commitID {
 			revisionMatches = false
 		}
@@ -88,6 +95,7 @@ func CollectEvidenceHeader(runID, testName, repoRoot string) (*EvidenceHeader, e
 		Commit:                commitID,
 		WorkspaceDirty:        dirty,
 		BusinessImages:        images,
+		ImageRevisions:        revisions,
 		ImageRevisionKnown:    revisionKnown,
 		ImageMatchesWorkspace: !dirty && revisionKnown && revisionMatches,
 		OpenAPISha256:         openapiSha,
