@@ -199,6 +199,8 @@ func restUserOps(t *testing.T, s *contractSetup) {
 	t.Run("admin_suppliers", func(t *testing.T) {
 		resp := s.do(t, s.admin, http.MethodGet, "/api/v1/admin/suppliers?page=1&page_size=20", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		// §九 该行登记的列表项封闭清单（与详情同 9 键 + tags 元素 2 键），逐行精确断言。
+		assertSupplierListItems(t, resp)
 		s.bind(t, "E2E-CT-REST-USER", http.MethodGet, "/api/v1/admin/suppliers")
 
 		supID := s.res.dispSupplier.UserID

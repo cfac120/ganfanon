@@ -1,7 +1,10 @@
 package testkit
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -52,6 +55,47 @@ type Kit struct {
 	evidence  *EvidenceWriter // 每请求脱敏记录 <测试名>.requests.jsonl
 	state     *EvidenceWriter // 失败现场公开状态 <测试名>.state.jsonl
 	baselines []baselineEntry // 轮首只读基线快照（失败时取当前值对比）
+
+	// roundAdmins 是本测试创建的 admin / senior_admin 员工（#31 等按「全部 active admin/SA」
+	// 扇出的通知收件人）；用例结束统一置 disabled，避免跨轮累积把扇出量推到等待预算之外
+	// （纪律 3：不删数据，只经真实外部入口置状态）。bootstrapSA 是轮末执行该清理的入口身份。
+	roundAdmins []string
+	bootstrapSA *Actor
+}
+
+// RegisterRoundAdmin 登记本测试创建的管理/高级管理员工（CreateEmployee 内部调用）。
+func (k *Kit) RegisterRoundAdmin(userID string) {
+	if k == nil || userID == "" {
+		return
+	}
+	k.roundAdmins = append(k.roundAdmins, userID)
+}
+
+// disableRoundAdmins 把本测试创建的 admin/SA 员工经 `POST /admin/employees/{id}/status` 置 disabled
+// （U18，SA 专属；覆盖语义，同值重复提交 200）。失败只记日志不判失败：清理失败不得把已通过的用例
+// 判红（纪律 7），残留会在日志里可见并继续累积。
+func (k *Kit) disableRoundAdmins() {
+	if k == nil || k.bootstrapSA == nil || len(k.roundAdmins) == 0 {
+		return
+	}
+	ctx := context.Background()
+	body, _ := json.Marshal(map[string]string{"status": "disabled"})
+	disabled := 0
+	for _, id := range k.roundAdmins {
+		resp, err := k.bootstrapSA.Do(ctx, RequestSpec{
+			Method: http.MethodPost, Path: "/api/v1/admin/employees/" + id + "/status",
+			Body: body, Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: id,
+		})
+		switch {
+		case err != nil:
+			k.T.Logf("轮末禁用本轮 admin/SA %s 失败（请求错误）：%v", id, err)
+		case resp.Status != http.StatusOK:
+			k.T.Logf("轮末禁用本轮 admin/SA %s 未成功：status=%d", id, resp.Status)
+		default:
+			disabled++
+		}
+	}
+	k.T.Logf("轮末禁用本轮 admin/SA 员工 %d/%d（避免 #31 等按角色扇出的收件人跨轮累积）", disabled, len(k.roundAdmins))
 }
 
 // ProbeClient 建一个指向给定 base URL 的只读探针客户端（阶段 6 第 7 条：ES/Prometheus/Jaeger
@@ -179,5 +223,7 @@ func New(t *testing.T) *Kit {
 	})
 	// 后注册的 Cleanup 先执行：失败现场（基线 vs 当前值）写完再关证据文件。
 	t.Cleanup(kit.dumpBaselinesOnFailure)
+	// 轮末把本测试创建的 admin/SA 员工置 disabled（登记在证据写入器关闭之前 → LIFO 先执行）。
+	t.Cleanup(kit.disableRoundAdmins)
 	return kit
 }

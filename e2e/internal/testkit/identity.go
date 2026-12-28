@@ -339,6 +339,11 @@ func CreateEmployee(ctx context.Context, kit *Kit, sa *Actor, f *Factory, role, 
 	if !item.MustChangePassword {
 		return nil, fmt.Errorf("员工 %s 创建响应 must_change_password != true", label)
 	}
+	// admin / senior_admin 员工是 #31 等「全部 active admin/SA」扇出通知的收件人：登记供用例结束
+	// 统一置 disabled，避免跨轮累积把扇出量推到等待预算之外（纪律 3：不删数据，只置状态）。
+	if role == "admin" || role == "senior_admin" {
+		kit.RegisterRoundAdmin(item.UserID)
+	}
 	a := &Actor{
 		kit: kit, UserID: item.UserID, Email: email, Name: spec.Name, Role: role,
 		RegionID: spec.RegionID, Country: spec.Country, Language: spec.Language,

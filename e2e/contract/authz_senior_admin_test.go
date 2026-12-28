@@ -30,6 +30,8 @@ func testSeniorAdminAllowedOperations(t *testing.T, s *contractSetup) {
 	get("/api/v1/admin/employees/options?role=inspector", "/api/v1/admin/employees/options")
 	get("/api/v1/admin/employees/"+s.res.dispEmployee.UserID, "/api/v1/admin/employees/{id}")
 	get("/api/v1/admin/suppliers?page=1&page_size=20", "/api/v1/admin/suppliers")
+	// SA 探针同口径：列表项封闭清单逐行精确断言（§8.1 硬判据）。
+	assertSupplierListItems(t, s.do(t, sa, http.MethodGet, "/api/v1/admin/suppliers?page=1&page_size=20", nil, ""))
 	get("/api/v1/admin/suppliers/"+s.res.dispSupplier.UserID, "/api/v1/admin/suppliers/{id}")
 
 	cv, err := s.res.orderA.GetContract(s.ctx)
