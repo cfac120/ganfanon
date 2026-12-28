@@ -452,6 +452,72 @@ func TestContract_AuthzMatrix(t *testing.T) {
 			}
 			s.bind(t, "E2E-CT-AUTHZ-ADMINREDIR", http.MethodGet, "/admin")
 		})
+
+		// 页面表 29 个路径模板中除 6 个公开页（/、/login、/register、/cart、/api/v1/products、
+		// /api/v1/products/{id}）外的全部 23 条受保护页面路径：匿名导航 → 200 HTML 登录引导占位
+		// （不跳转、不取数）；同路径 partial（HX-Request）与 JSON 请求 → 401 envelope（GW9 / GW12）。
+		t.Run("protected_pages_matrix", func(t *testing.T) {
+			s.ensureSourcing(t)
+			of := s.res.orderA
+			pages := []string{
+				"/api/v1/users/me",
+				"/api/v1/admin/certificates",
+				"/api/v1/admin/customers",
+				"/api/v1/admin/customers/" + s.fx.CustomerA.UserID,
+				"/api/v1/admin/employees",
+				"/api/v1/admin/suppliers",
+				"/api/v1/admin/suppliers/" + s.res.dispSupplier.UserID,
+				"/api/v1/admin/products",
+				"/api/v1/admin/products/" + s.res.product.ProductID,
+				"/api/v1/admin/coupon-templates",
+				"/api/v1/orders",
+				"/api/v1/orders/" + of.OrderID,
+				"/api/v1/orders/" + of.OrderID + "/contract",
+				"/api/v1/admin/ops/saga-compensations",
+				"/api/v1/sourcing",
+				"/api/v1/sourcing/" + s.res.sourcingID,
+				"/api/v1/sourcing/bids",
+				"/api/v1/notifications",
+				"/api/v1/conversations",
+				"/supplier",
+				"/api/v1/dashboard",
+				"/api/v1/admin/audit-logs",
+				"/api/v1/cashier/" + of.PaymentNo,
+			}
+			if len(pages) != 23 {
+				t.Fatalf("受保护页面路径应 23 条（29 模板 - 6 公开页）, got %d", len(pages))
+			}
+			for _, p := range pages {
+				t.Run(strings.ReplaceAll(strings.Trim(p, "/"), "/", "_"), func(t *testing.T) {
+					// 浏览器完整导航：按未登录渲染（不 401、不跳转、含登录引导占位）。用 NoFollow 保留 3xx 本身。
+					resp := s.doAnonNoFollow(t, http.MethodGet, p,
+						http.Header{"Accept": []string{"text/html"}})
+					if resp.Status == http.StatusUnauthorized {
+						t.Fatal("受保护页面浏览器导航不得返回 401（GW9 按未登录渲染）")
+					}
+					if resp.Status >= 300 && resp.Status < 400 {
+						t.Fatalf("受保护页面未登录不得跳转, status=%d", resp.Status)
+					}
+					testkit.ExpectStatus(t, resp, http.StatusOK)
+					if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+						t.Fatalf("未登录导航应 HTML, Content-Type=%q", ct)
+					}
+					if !strings.Contains(string(resp.Body), `data-testid="login-required"`) {
+						t.Fatal("未登录渲染应含登录引导占位（data-testid=login-required）")
+					}
+					// 同路径 HTMX partial 与 JSON 请求无身份 → 401 envelope。
+					part := s.doAnonHdr(t, http.MethodGet, p, nil, "",
+						http.Header{"HX-Request": []string{"true"}})
+					testkit.ExpectError(t, part, testkit.ErrorWant{
+						HTTP: http.StatusUnauthorized, Code: 40100, Message: "authorization token required",
+					})
+					js := s.doAnonHdr(t, http.MethodGet, p, nil, "", jsonAccept())
+					testkit.ExpectError(t, js, testkit.ErrorWant{
+						HTTP: http.StatusUnauthorized, Code: 40100, Message: "authorization token required",
+					})
+				})
+			}
+		})
 	})
 
 	// 归属用例需要截止后资源者：PR 线 BLOCKED，由 ./timetravel 回填。
@@ -468,6 +534,8 @@ func TestContract_AuthzMatrix(t *testing.T) {
 			"./timetravel", "GC8 出运归属：须 QC_PASSED 后验证非本订单销售不得出运，且状态与对象键不变")
 		s.bindBlocked(t, "E2E-CT-AUTHZ-BLK-BL", http.MethodPost, "/api/v1/orders/{id}/shipment/bl",
 			"./timetravel", "GC8 提单归属：须出运后验证非本订单销售不得提交提单，且不产生媒体与通知")
+		s.bindBlocked(t, "E2E-CT-AUTHZ-BLK-PAYTRIM", http.MethodGet, "/api/v1/orders/{id}/payments/latest",
+			"./timetravel", "§8.2 供应商视角剔除支付单金额：须 SUPPLIER_SELECTED 及之后以供应商身份断言 amount 等支付单金额字段不暴露")
 	})
 
 	_ = ctx

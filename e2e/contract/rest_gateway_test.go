@@ -2,6 +2,7 @@ package contract
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
@@ -51,9 +52,17 @@ func restGatewayOps(t *testing.T, s *contractSetup) {
 		resp := s.doHdr(t, s.fx.CustomerA, http.MethodGet, "/api/v1/cashier/"+pn, nil, pn, jsonAccept())
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		testkit.ExpectNoStore(t, resp)
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Fatalf("收银台 JSON 表示 Content-Type=%q，应不包 HTML", ct)
+		}
 		m := mapOf(t, resp)
+		// OR19 / PAY11 取数字段集（封闭清单）：缺键、多键均 FAIL。
+		testkit.ExpectExactKeys(t, m, "payment_no", "amount", "currency_code", "expire_at",
+			"status", "payment_type", "pay_token", "order_id")
+		testkit.ExpectUTCFields(t, m, "expire_at")
 		if m["payment_no"] != pn {
-			t.Fatalf("收银台 JSON 表示应为 OR19 取数字段集: %v", m)
+			// 失败只打印 payment_no：整张 map 含 pay_token（GC46 禁入日志字段）。
+			t.Fatalf("收银台 JSON 表示 payment_no = %v, want %s", m["payment_no"], pn)
 		}
 		s.bind(t, "E2E-CT-REST-CASHIER", http.MethodGet, "/api/v1/cashier/{payment_no}")
 	})

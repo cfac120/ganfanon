@@ -311,7 +311,7 @@ func TestContract_CoverageBinding(t *testing.T) {
 	kit := testkit.New(t)
 	rows := rpcEvidenceRows()
 
-	// 表须与 29 个 proto RPC 清单一一对应：漏行即新增/既有 RPC 被静默略过。
+	// 表须与 29 个 proto RPC 清单双向对应：漏行（静默略过）或多出未登记项（拼错/已改名）均拒绝。
 	seen := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		if seen[r.name] {
@@ -319,9 +319,16 @@ func TestContract_CoverageBinding(t *testing.T) {
 		}
 		seen[r.name] = true
 	}
+	registry := make(map[string]bool, len(testkit.RPCRegistry()))
 	for _, rpc := range testkit.RPCRegistry() {
+		registry[rpc] = true
 		if !seen[rpc] {
 			t.Fatalf("RPC 落账表漏登 %s", rpc)
+		}
+	}
+	for name := range seen {
+		if !registry[name] {
+			t.Fatalf("RPC 落账表含 29 个 proto RPC 清单之外的条目: %s", name)
 		}
 	}
 
@@ -371,6 +378,13 @@ func TestContract_CoverageBinding(t *testing.T) {
 	records, err := testkit.ReadCoverageRecords(kit.Cfg.EvidenceDir)
 	if err != nil {
 		t.Fatalf("读覆盖记录: %v", err)
+	}
+	// 记录须全部属于本轮 RunID：混入上一轮记录会让未绑定检查被旧记录虚满足（纪律 3 每轮唯一 RunID）。
+	for _, r := range records {
+		if r.RunID != kit.RunID {
+			t.Errorf("覆盖记录混入其他轮次: kind=%s %s%s run_id=%s want=%s",
+				r.Kind, r.Method, r.Path+r.RPC, r.RunID, kit.RunID)
+		}
 	}
 	// 覆盖记录文件只追加：同 RunID 重跑会把上一次尝试的记录混进来，未绑定检查会被旧记录虚满足。
 	if dups := testkit.DuplicateCoverageRecords(records); len(dups) != 0 {

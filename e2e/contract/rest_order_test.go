@@ -51,10 +51,13 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 			t.Fatalf("签章: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		// §9.3 签章响应（封闭清单）：{verified:true, signature_id, signed_at}。
 		m := mapOf(t, resp)
+		testkit.ExpectExactKeys(t, m, "verified", "signature_id", "signed_at")
 		if m["verified"] != true {
-			t.Fatalf("签章应 verified=true: %v", m)
+			t.Fatalf("签章应 verified=true: %v", m["verified"])
 		}
+		testkit.ExpectUTCFields(t, m, "signed_at")
 		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/orders/{id}/contract/signatures")
 	})
 
@@ -237,7 +240,8 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 	})
 
 	t.Run("ops_lists_envelope", func(t *testing.T) {
-		// PR 线只验信封与分页（命中行须回拨/注入，已标 BLOCKED）。
+		// PR 线验信封与分页；命中行：payment-reopen-exhausted 在本文件另一个子用例构造并断言
+		// OR20② 字段集；saga-compensations / stuck-orders 的命中行须注入/回拨（已登记 BLOCKED）。
 		for _, path := range []string{
 			"/api/v1/admin/ops/payment-reopen-exhausted",
 			"/api/v1/admin/ops/saga-compensations",
@@ -248,6 +252,67 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 			m := mapOf(t, resp)
 			testkit.ExpectExactKeys(t, m, "total", "page", "page_size", "items")
 			s.bind(t, "E2E-CT-REST-OPS", http.MethodGet, path)
+		}
+	})
+
+	t.Run("reopen_exhausted_hit_row", func(t *testing.T) {
+		// OR20 ② 命中行（PAY17：同 (order_id, payment_type) 已受理支付单 ≥5 张）：
+		// 新单首张定金单（seq=1）→ 关单 → 重开（seq=2）……重复至第 5 张已受理。
+		of := s.newOrder(t, fx.CustomerA, s.res.product)
+		payNo := of.PaymentNo
+		for seq := 1; seq <= 5; seq++ {
+			cancelResp, err := of.CashierCancel(s.ctx, payNo)
+			if err != nil {
+				t.Fatalf("第 %d 张支付单关单: %v", seq, err)
+			}
+			testkit.ExpectStatus(t, cancelResp, http.StatusOK)
+			cm := mapOf(t, cancelResp)
+			testkit.ExpectExactKeys(t, cm, "payment_no", "status")
+			if cm["status"] != "CLOSED" {
+				t.Fatalf("第 %d 张支付单关单后应 CLOSED, got %v", seq, cm["status"])
+			}
+			if seq == 5 {
+				break
+			}
+			reopenResp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/payments",
+				map[string]string{"payment_type": "DEPOSIT"}, of.OrderID)
+			testkit.ExpectStatus(t, reopenResp, http.StatusOK)
+			rm := mapOf(t, reopenResp)
+			next, _ := rm["payment_no"].(string)
+			if next == "" || next == payNo {
+				t.Fatalf("第 %d 次重开应产生新支付单: prev=%s next=%q", seq+1, payNo, next)
+			}
+			payNo = next
+		}
+		// 列表按 order_id ASC 稳定排序，分页定位本轮订单并断言 OR20② 条目字段集。
+		found := false
+		for page := 1; page <= 20 && !found; page++ {
+			resp := s.do(t, fx.SeniorAdmin, http.MethodGet,
+				fmt.Sprintf("/api/v1/admin/ops/payment-reopen-exhausted?page=%d&page_size=100", page), nil, "")
+			testkit.ExpectStatus(t, resp, http.StatusOK)
+			m := mapOf(t, resp)
+			testkit.ExpectExactKeys(t, m, "total", "page", "page_size", "items")
+			items := itemsOf(t, resp)
+			for _, it := range items {
+				row := it.(map[string]any)
+				// OR20 ② 响应项字段集（权威源）：{order_id, order_no, payment_type, payment_count}。
+				testkit.ExpectExactKeys(t, row, "order_id", "order_no", "payment_type", "payment_count")
+				if row["order_id"] == of.OrderID {
+					found = true
+					if row["payment_type"] != "DEPOSIT" {
+						t.Fatalf("payment_type = %v, want DEPOSIT", row["payment_type"])
+					}
+					if got := intValue(t, row["payment_count"]); got != 5 {
+						t.Fatalf("payment_count = %d, want 5", got)
+					}
+				}
+			}
+			if len(items) < 100 {
+				break
+			}
+		}
+		if !found {
+			t.Fatal("已受理 5 张定金单的订单未出现在 payment-reopen-exhausted 列表（OR20 ② 命中行）")
 		}
 	})
 }

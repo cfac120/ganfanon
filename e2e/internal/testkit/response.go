@@ -194,6 +194,8 @@ func CheckExactKeys(m map[string]any, keys ...string) error {
 }
 
 // CheckOffsetPage 断言 offset 分页响应 total/page/page_size（C.5②）。
+// total 由调用方传入（通常取自同一响应）：只验存在且为整数形态，不与 items 条数做独立比对；
+// page / page_size 为回显值与期望值的真断言。
 func CheckOffsetPage(m map[string]any, total, page, pageSize int) error {
 	for _, f := range []struct {
 		key  string

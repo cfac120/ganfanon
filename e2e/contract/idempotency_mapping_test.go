@@ -80,31 +80,38 @@ var idempotencyRules = map[string]idemRule{
 	"POST /api/v1/admin/products/{id}/status":    {idemOverwrite, "PR9：/status 覆盖语义"},
 	"POST /api/v1/sales/coupons/issue":           {idemDeclared, "⑧ 例外：无幂等键、按新发放处理（PR20）"},
 	// §9.3 order-svc
-	"POST /api/v1/admin/ops/saga-compensations/{id}/replay": {idemState, "OR20 ①：重放以补偿行状态为判据"},
+	"POST /api/v1/admin/ops/saga-compensations/{id}/replay": {idemUnique, "OR20 ①：重复重放同结果幂等（无条件 UPDATE 置 RETRYING，200）；{id} 不存在 404"},
 	"POST /api/v1/admin/ops/stuck-orders/{id}/finish":       {idemDeclared, "⑧ 例外：先 CAS 推进，affected=0 返 409 且不写事件（OR20 ③）"},
 	"POST /api/v1/cashier/{payment_no}/cancel":              {idemState, "PAY12 / PAY16：已 CLOSED 重复关单 no-op"},
-	"POST /api/v1/cashier/{payment_no}/confirm":             {idemUnique, "⑧⑤ / PAY5：pay:idem:{biz_no}:CONFIRM 占位承担幂等"},
-	"POST /api/v1/orders":                                   {idemDeclared, "⑧ 例外登记：Idempotency-Key → orders.idempotency_key（OR16，① 的显式键形态）"},
-	"POST /api/v1/orders/{id}/acceptance":                   {idemDeclared, "⑧ 例外：以 order_payments 台账为判据、不读 Idempotency-Key（FF9）"},
-	"PUT /api/v1/orders/{id}/assignment":                    {idemDeclared, "⑧ 例外：同值幂等成功不写审计、改派为显式覆盖并写审计（OR15）"},
-	"POST /api/v1/orders/{id}/cancel":                       {idemState, "OR7–OR9：取消状态迁移"},
-	"POST /api/v1/orders/{id}/contract/signatures":          {idemUnique, "⑧①：signatures.order_id 唯一（CT3 / CT8）"},
-	"POST /api/v1/orders/{id}/media/presign":                {idemDeclared, "⑧ 例外：天然非幂等，每次签发新 object_key（GC29a）"},
-	"POST /api/v1/orders/{id}/payments":                     {idemDeclared, "⑧ 例外：以 order_payments 台账为判据，PK (order_id, payment_type, seq) 兜底"},
-	"POST /api/v1/orders/{id}/production":                   {idemState, "FF1：状态迁移"},
-	"POST /api/v1/orders/{id}/progress":                     {idemDeclared, "⑧ 例外：追加式、天然非幂等（FF2）"},
-	"POST /api/v1/orders/{id}/qc":                           {idemDeclared, "⑧ 例外：追加式 + report_object_keys 同内容去重（FF5）"},
-	"POST /api/v1/orders/{id}/shipment":                     {idemDeclared, "⑧ 例外：QC_PASSED 下同内容幂等返回、异内容 409；SHIPPED 后重放 409"},
-	"POST /api/v1/orders/{id}/shipment/bl":                  {idemDeclared, "⑧ 例外：口径同 shipment（FF8）"},
+	// 口径出入（未改需求，供裁决；2026-12 裁决为 exception_unlisted）：该行自持口径「本端点无请求级幂等键——
+	// 并发互斥与幂等由 pay:idem:{biz_no}:CONFIRM 占位承担（PAY5 ① / PAY12）」但未列入 ⑧ 已声明者清单；
+	// 行为不落默认三类：重复 confirm 在 SUCCESS 返回原结果（200）、CLOSED/REFUNDED 409、FAILED 可重试、
+	// 非最新 seq 409、在飞 Aborted（PAY5 ② / PAY6）——既非 ① 的 DB 唯一约束冲突，也非 ③ 的重复迁移 409。
+	"POST /api/v1/cashier/{payment_no}/confirm":    {idemUnlisted, "口径出入：§9.3 该行自持——无请求级幂等键，幂等与并发互斥由 pay:idem:{biz_no}:CONFIRM 占位承担（PAY5 ①/②、PAY6）；SUCCESS 返原结果 200、CLOSED/REFUNDED 409、FAILED 可重试、非最新 seq 409、在飞 Aborted"},
+	"POST /api/v1/orders":                          {idemDeclared, "⑧ 例外登记：Idempotency-Key → orders.idempotency_key（OR16，① 的显式键形态）"},
+	"POST /api/v1/orders/{id}/acceptance":          {idemDeclared, "⑧ 例外：以 order_payments 台账为判据、不读 Idempotency-Key（FF9）"},
+	"PUT /api/v1/orders/{id}/assignment":           {idemDeclared, "⑧ 例外：同值幂等成功不写审计、改派为显式覆盖并写审计（OR15）"},
+	"POST /api/v1/orders/{id}/cancel":              {idemState, "OR7–OR9：取消状态迁移"},
+	"POST /api/v1/orders/{id}/contract/signatures": {idemUnique, "⑧①：signatures.order_id 唯一（CT3 / CT8）"},
+	"POST /api/v1/orders/{id}/media/presign":       {idemDeclared, "⑧ 例外：天然非幂等，每次签发新 object_key（GC29a）"},
+	"POST /api/v1/orders/{id}/payments":            {idemDeclared, "⑧ 例外：以 order_payments 台账为判据，PK (order_id, payment_type, seq) 兜底"},
+	"POST /api/v1/orders/{id}/production":          {idemState, "FF1：状态迁移"},
+	"POST /api/v1/orders/{id}/progress":            {idemDeclared, "⑧ 例外：追加式、天然非幂等（FF2）"},
+	"POST /api/v1/orders/{id}/qc":                  {idemDeclared, "⑧ 例外：追加式 + report_object_keys 同内容去重（FF5）"},
+	"POST /api/v1/orders/{id}/shipment":            {idemDeclared, "⑧ 例外：QC_PASSED 下同内容幂等返回、异内容 409；SHIPPED 后重放 409"},
+	"POST /api/v1/orders/{id}/shipment/bl":         {idemDeclared, "⑧ 例外：口径同 shipment（FF8）"},
 	// §9.4 sourcing-svc
 	"POST /api/v1/sourcing/{id}/bids":   {idemDeclared, "⑧ 例外：upsert（S6）"},
 	"POST /api/v1/sourcing/{id}/select": {idemState, "S14 / S12：状态机；已 SUPPLIER_SELECTED 同目标重复选定幂等成功"},
 	// §9.5 notify-svc（死信重放五服务各一行）
-	"POST /api/v1/admin/ops/notify-svc/dead-letters/{id}/replay":   {idemState, "OR20 ④：replayable=false 409"},
-	"POST /api/v1/admin/ops/order-svc/dead-letters/{id}/replay":    {idemState, "OR20 ④：replayable=false 409"},
-	"POST /api/v1/admin/ops/product-svc/dead-letters/{id}/replay":  {idemState, "OR20 ④：replayable=false 409"},
-	"POST /api/v1/admin/ops/sourcing-svc/dead-letters/{id}/replay": {idemState, "OR20 ④：replayable=false 409"},
-	"POST /api/v1/admin/ops/user-svc/dead-letters/{id}/replay":     {idemState, "OR20 ④：replayable=false 409"},
+	// 归类 ①（唯一约束/认领键兜底，2026-12 裁决 A1）：发布侧以原 original_id 作 outbox.id 重插，
+	// PK 冲突判幂等命中；消费侧以原 event_id 重跑 handler，ClaimProcessed(inbox) 已认领即幂等空操作；
+	// 重复重放 200（非 ③ 的 409）；replayable=false 409 是前置拒绝（当前各服务恒 true）。
+	"POST /api/v1/admin/ops/notify-svc/dead-letters/{id}/replay":   {idemUnique, "§9 该行：复用原事件 event_id 保证幂等（notify-svc inbox 去重）；重复重放 200，非 ③ 的 409"},
+	"POST /api/v1/admin/ops/order-svc/dead-letters/{id}/replay":    {idemUnique, "§9 该行：复用原事件 event_id 保证幂等（发布侧 outbox.id PK 冲突 / 消费侧 ClaimProcessed(event_id) 已认领即幂等命中）；重复重放 200"},
+	"POST /api/v1/admin/ops/product-svc/dead-letters/{id}/replay":  {idemUnique, "§9 该行：复用原事件 event_id 保证幂等（消费侧 ClaimProcessed(event_id) 已认领即幂等空操作）；重复重放 200"},
+	"POST /api/v1/admin/ops/sourcing-svc/dead-letters/{id}/replay": {idemUnique, "§9 该行：复用原事件 event_id 保证幂等（发布侧 outbox.id PK 冲突 / 消费侧 ClaimProcessed(event_id) 已认领即幂等命中）；重复重放 200"},
+	"POST /api/v1/admin/ops/user-svc/dead-letters/{id}/replay":     {idemUnique, "§9 该行：复用原事件 event_id 保证幂等（发布侧 outbox.id PK 冲突即幂等命中）；重复重放 200"},
 	"POST /api/v1/conversations/{id}/read":                         {idemDeclared, "⑧ 例外：last_read_seq 单调推进（N36 / N42）"},
 	"POST /api/v1/notifications/read-all":                          {idemDeclared, "N33：天然幂等——重复置位无副作用"},
 	"POST /api/v1/notifications/{id}/read":                         {idemDeclared, "N33：天然幂等——重复置已读无副作用"},
@@ -152,6 +159,7 @@ var declaredNaturalOps = []string{
 // 单独成表是为了让出入可见且可数：需求侧补入显式声明后，把端点移入上面两份清单并改类为 declared。
 var idempotencyDiscrepancyOps = []string{
 	"POST /api/v1/auth/refresh",
+	"POST /api/v1/cashier/{payment_no}/confirm",
 }
 
 type idemRow struct {

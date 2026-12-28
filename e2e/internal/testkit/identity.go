@@ -212,6 +212,7 @@ func registerIdentity(ctx context.Context, kit *Kit, f *Factory, role, label str
 		kit: kit, UserID: res.UserID, Email: email, Name: spec.Name, Role: role,
 		RegionID: spec.RegionID, Country: spec.Country, Language: spec.Language,
 		CertID: res.CertID, RSAKey: key, password: password,
+		RegisterTraceID: regResp.RequestTraceID,
 	}
 	return a, &res, nil
 }
