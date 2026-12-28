@@ -18,14 +18,15 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 	ctx, kit, fx := s.ctx, s.kit, s.fx
 	since := time.Now().Add(-10 * time.Minute)
 
-	// assertResult 按本轮请求注入的 trace ID 精确检索，断言登记 result 出现（不只 HTTP）。
-	assertResult := func(t *testing.T, what, traceID, want string) {
+	// assertResult 按本轮请求注入的 trace ID 精确检索，并钉 service+action+result（不只 HTTP；
+	// 同一 trace 可能落多条审计，如签章在 ca-svc 与 order-svc 各一条，故必须同时钉服务与动作）。
+	assertResult := func(t *testing.T, what, traceID, want, service, action string) {
 		t.Helper()
 		docs, err := kit.WaitAuditLog(ctx, what, traceID, map[string]string{
-			"trace_id": traceID, "result": want,
+			"trace_id": traceID, "result": want, "service": service, "action": action,
 		}, since, 1, testkit.AsyncConvergeBudget)
 		if err != nil {
-			t.Fatalf("L19 result=%s 未落审计（%s）: %v", want, what, err)
+			t.Fatalf("L19 %s/%s result=%s 未落审计（%s）: %v", service, action, want, what, err)
 		}
 		if err := testkit.CheckAuditL17(docs); err != nil {
 			t.Fatal(err)
@@ -41,7 +42,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			"target_scope":   "all_customer",
 		}, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		assertResult(t, "券模板创建", resp.RequestTraceID, "success")
+		assertResult(t, "券模板创建", resp.RequestTraceID, "success", "product-svc", "coupon_template_create")
 	})
 
 	t.Run("passed_media_submit", func(t *testing.T) {
@@ -57,14 +58,14 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		if !ok {
 			t.Fatal("无请求证据可定位回流 trace")
 		}
-		assertResult(t, "媒体回流校验通过", last, "passed")
+		assertResult(t, "媒体回流校验通过", last, "passed", "product-svc", "media_upload")
 	})
 
 	t.Run("approved_and_recovered_from_rejected", func(t *testing.T) {
 		pending := s.registerPendingSupplier(t)
 		resp := s.do(t, s.admin, http.MethodPost, "/api/v1/admin/suppliers/"+pending.userID+"/approve", nil, pending.userID)
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
-		assertResult(t, "供应商审核通过", resp.RequestTraceID, "approved")
+		assertResult(t, "供应商审核通过", resp.RequestTraceID, "approved", "user-svc", "supplier_review_approved")
 
 		// reject → 再 enable：recovered_from_rejected。
 		p2 := s.registerPendingSupplier(t)
@@ -74,7 +75,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		en := s.do(t, s.admin, http.MethodPost, "/api/v1/admin/suppliers/"+p2.userID+"/status",
 			map[string]string{"status": "active"}, p2.userID)
 		testkit.ExpectStatus(t, en, http.StatusNoContent)
-		assertResult(t, "拒绝后启用", en.RequestTraceID, "recovered_from_rejected")
+		assertResult(t, "拒绝后启用", en.RequestTraceID, "recovered_from_rejected", "user-svc", "supplier_enabled")
 	})
 
 	t.Run("signed", func(t *testing.T) {
@@ -88,7 +89,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("签章: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		assertResult(t, "合同签章", resp.RequestTraceID, "signed")
+		assertResult(t, "合同签章", resp.RequestTraceID, "signed", "ca-svc", "sign_contract")
 	})
 
 	t.Run("unassigned_sales_fallback", func(t *testing.T) {
@@ -99,11 +100,13 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatal("无效工号应回退自动分配")
 		}
 		// unassigned = 自动分配**未命中**：fixture 的客户 D 以未被任何 active 销售覆盖的语言注册，
-		// 该次 sales_assign 落 unassigned。其审计 user_id/resource 用掩码邮箱（注册时用户尚未落库），
-		// 故以本轮客户 D 的掩码邮箱作定位键（邮箱含 RunID，具本轮唯一性）。
+		// 该次 sales_assign 落 unassigned。注册时用户尚未落库，审计 user_id/resource 用掩码邮箱
+		// （掩码抹掉 RunID 与序号，非本轮唯一），故以该注册请求的 trace_id 作本轮精确定位键；
+		// resource 仅作辅助断言（前置：AUDIT_PSEUDO_PEPPER 为空时 resource=user:<掩码邮箱>，见 .env.example）。
 		masked := testkit.MaskEmailInString(fx.CustomerD.Email)
 		docs, err := kit.WaitAuditLog(ctx, "销售分配未命中", fx.CustomerD.UserID, map[string]string{
-			"resource": "user:" + masked, "result": "unassigned",
+			"trace_id": fx.CustomerD.RegisterTraceID, "result": "unassigned",
+			"service": "user-svc", "action": "sales_assign",
 		}, since, 1, testkit.AsyncConvergeBudget)
 		if err != nil {
 			t.Fatalf("L19 unassigned: %v", err)
@@ -111,22 +114,22 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		if err := testkit.CheckAuditL17(docs); err != nil {
 			t.Fatal(err)
 		}
-		if docs[0]["action"] != "sales_assign" {
-			t.Fatalf("unassigned 应落 sales_assign, got %v", docs[0]["action"])
+		if got, _ := docs[0]["resource"].(string); got != "user:"+masked {
+			t.Fatalf("unassigned resource = %q, want user:<掩码邮箱>（AUDIT_PSEUDO_PEPPER 为空前置）", got)
 		}
 	})
 
 	t.Run("rejected_gateway_role", func(t *testing.T) {
 		resp := s.doHdr(t, fx.CustomerA, http.MethodGet, "/supplier", nil, "", jsonAccept())
 		testkit.ExpectStatus(t, resp, http.StatusForbidden)
-		assertResult(t, "gateway 角色拒绝", resp.RequestTraceID, "rejected")
+		assertResult(t, "gateway 角色拒绝", resp.RequestTraceID, "rejected", "gateway", "auth_failed")
 	})
 
 	t.Run("revoked_certificate", func(t *testing.T) {
 		cust := s.res.dispCustomer
 		resp := s.do(t, s.admin, http.MethodPost, "/api/v1/admin/certificates/"+cust.CertID+"/revoke", nil, cust.CertID)
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
-		assertResult(t, "证书吊销", resp.RequestTraceID, "revoked")
+		assertResult(t, "证书吊销", resp.RequestTraceID, "revoked", "user-svc", "revoke_cert")
 	})
 
 	t.Run("price_mismatch", func(t *testing.T) {
@@ -137,7 +140,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("下单: %v", err)
 		}
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40002})
-		assertResult(t, "价格复核失败", resp.RequestTraceID, "price_mismatch")
+		assertResult(t, "价格复核失败", resp.RequestTraceID, "price_mismatch", "order-svc", "readonly_reject")
 	})
 
 	t.Run("coupon_invalid", func(t *testing.T) {
@@ -149,7 +152,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("下单: %v", err)
 		}
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40004})
-		assertResult(t, "券核验失败", resp.RequestTraceID, "coupon_invalid")
+		assertResult(t, "券核验失败", resp.RequestTraceID, "coupon_invalid", "order-svc", "readonly_reject")
 	})
 
 	t.Run("moq_not_met", func(t *testing.T) {
@@ -173,7 +176,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("下单: %v", err)
 		}
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40003})
-		assertResult(t, "起订量不足", resp.RequestTraceID, "moq_not_met")
+		assertResult(t, "起订量不足", resp.RequestTraceID, "moq_not_met", "order-svc", "readonly_reject")
 	})
 
 	t.Run("hash_mismatch", func(t *testing.T) {
@@ -189,7 +192,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("签章: %v", err)
 		}
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
-		assertResult(t, "合同 hash 比对失败", resp.RequestTraceID, "hash_mismatch")
+		assertResult(t, "合同 hash 比对失败", resp.RequestTraceID, "hash_mismatch", "ca-svc", "sign_contract")
 		_ = cv
 	})
 
@@ -209,7 +212,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("签章: %v", err)
 		}
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusForbidden, Code: 40300})
-		assertResult(t, "证书归属不符", resp.RequestTraceID, "cert_owner_mismatch")
+		assertResult(t, "证书归属不符", resp.RequestTraceID, "cert_owner_mismatch", "ca-svc", "sign_contract")
 	})
 
 	t.Run("signature_invalid", func(t *testing.T) {
@@ -230,10 +233,12 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		}
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		m := mapOf(t, resp)
+		// §9.3 签章未通过分支（封闭清单）：{verified:false, reason_code}。
+		testkit.ExpectExactKeys(t, m, "verified", "reason_code")
 		if m["verified"] != false {
-			t.Fatalf("应 verified=false: %v", m)
+			t.Fatalf("应 verified=false: %v", m["verified"])
 		}
-		assertResult(t, "验签不通过", resp.RequestTraceID, "signature_invalid")
+		assertResult(t, "验签不通过", resp.RequestTraceID, "signature_invalid", "order-svc", "submit_signature")
 	})
 
 	t.Run("cross_bound_rejected", func(t *testing.T) {
@@ -241,7 +246,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		resp := s.do(t, fx.SalesB, http.MethodPost, "/api/v1/sales/coupons/issue",
 			map[string]any{"template_id": tpl, "customer_id": fx.CustomerA.UserID}, fx.CustomerA.UserID)
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusForbidden, Code: 40300})
-		assertResult(t, "越权发券", resp.RequestTraceID, "cross_bound_rejected")
+		assertResult(t, "越权发券", resp.RequestTraceID, "cross_bound_rejected", "product-svc", "issue_coupon")
 	})
 
 	t.Run("pop_invalid", func(t *testing.T) {
@@ -272,14 +277,14 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			"public_key_pem": pem, "code": code, "nonce_id": nonceID, "pop_signature": sig,
 		}, "")
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
-		assertResult(t, "PoP 验签失败", resp.RequestTraceID, "pop_invalid")
+		assertResult(t, "PoP 验签失败", resp.RequestTraceID, "pop_invalid", "user-svc", "register")
 	})
 
 	t.Run("reset_by_admin", func(t *testing.T) {
 		empID := s.res.dispEmployee.UserID
 		resp := s.do(t, fx.SeniorAdmin, http.MethodPost, "/api/v1/admin/employees/"+empID+"/reset-password", nil, empID)
 		testkit.ExpectStatus(t, resp, http.StatusNoContent)
-		assertResult(t, "管理员重置口令", resp.RequestTraceID, "reset_by_admin")
+		assertResult(t, "管理员重置口令", resp.RequestTraceID, "reset_by_admin", "user-svc", "employee_password_reset")
 	})
 
 	t.Run("sales_unbound", func(t *testing.T) {
@@ -292,7 +297,7 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 			t.Fatalf("下单: %v", err)
 		}
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
-		assertResult(t, "无绑定销售下单阻断", resp.RequestTraceID, "sales_unbound")
+		assertResult(t, "无绑定销售下单阻断", resp.RequestTraceID, "sales_unbound", "order-svc", "readonly_reject")
 	})
 
 	// 其余取值的归属与原因（不在本用例伪造触发）。

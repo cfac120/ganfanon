@@ -3,8 +3,11 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -262,9 +265,32 @@ func (s *contractSetup) buildSourcingOrder(t *testing.T) (*testkit.OrderFlow, st
 	if _, err := of.PayDepositUntilSuccess(ctx, 20); err != nil {
 		t.Fatalf("定金: %v", err)
 	}
-	sourcing, err := testkit.WaitOrderStatus(ctx, kit, s.obs, of.OrderID, "SOURCING", testkit.AsyncConvergeBudget)
-	if err != nil {
-		t.Fatalf("订单未到 SOURCING: %v", err)
+	// 主链前两段（CONFIRMED → SOURCING）逐段观测：快速轮询记录中途经过的 CONFIRMED 节点；
+	// 两段可能在同一轮询间隔内连续到达，未捕获时由调用方以两个状态时间戳 + version 差值证明两段迁移。
+	var sourcing *testkit.OrderRow
+	seen := map[string]int{}
+	deadline := time.Now().Add(testkit.AsyncConvergeBudget)
+	for {
+		row, found, err := s.obs.OrderByID(ctx, of.OrderID)
+		if err != nil {
+			t.Fatalf("轮询订单状态: %v", err)
+		}
+		if found {
+			if _, ok := seen[row.Status]; !ok {
+				seen[row.Status] = row.Version
+			}
+			if row.Status == "SOURCING" {
+				sourcing = row
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("订单未到 SOURCING（观测到的状态 %v）", seen)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if v, ok := seen["CONFIRMED"]; ok {
+		s.res.sourcingVersions[of.OrderID]["confirmed"] = v
 	}
 	s.res.sourcingVersions[of.OrderID]["sourcing"] = sourcing.Version
 	var row *testkit.SourcingRequestRow
@@ -347,10 +373,16 @@ func (s *contractSetup) issueCoupon(t *testing.T, tplID, customerID string) stri
 	body, _ := json.Marshal(map[string]any{"template_id": tplID, "customer_ids": []string{customerID}})
 	resp := s.do(t, s.admin, http.MethodPost, "/api/v1/admin/coupons/issue", body, customerID)
 	testkit.ExpectStatus(t, resp, http.StatusOK)
+	// §9.2 发券响应（封闭清单）：{issued_count, coupon_ids[]}。
+	testkit.ExpectExactKeys(t, mapOf(t, resp), "issued_count", "coupon_ids")
 	var out struct {
-		CouponIDs []string `json:"coupon_ids"`
+		IssuedCount int      `json:"issued_count"`
+		CouponIDs   []string `json:"coupon_ids"`
 	}
 	testkit.DecodeJSON(t, resp, &out)
+	if out.IssuedCount != len(out.CouponIDs) {
+		t.Fatalf("issued_count=%d 与 coupon_ids 长度 %d 不一致", out.IssuedCount, len(out.CouponIDs))
+	}
 	if len(out.CouponIDs) != 1 {
 		t.Fatalf("发券应 1 张, got %d", len(out.CouponIDs))
 	}
@@ -958,9 +990,54 @@ func (s *contractSetup) expectNotificationEmail(t *testing.T, baseline map[strin
 	}
 }
 
+// assertNotifyRouteNoWS 取 notify-svc 路由表配置事实（N14）：指定事件的通道只含 inbox/email、不含 chanWS。
+func assertNotifyRouteNoWS(t *testing.T, kit *testkit.Kit, eventConst string) {
+	t.Helper()
+	path := filepath.Join(kit.Cfg.RepoRoot, "services", "notify-svc", "internal", "service", "event.go")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读 notify-svc 路由事实: %v", err)
+	}
+	for _, line := range strings.Split(string(src), "\n") {
+		if strings.Contains(line, "model."+eventConst+":") {
+			if strings.Contains(line, "chanWS") {
+				t.Fatalf("%s 路由含 chanWS（N14：邮件条目不得推 notification 帧）", eventConst)
+			}
+			if !strings.Contains(line, "chanInbox") || !strings.Contains(line, "chanEmail") {
+				t.Fatalf("%s 路由应含 inbox+email: %s", eventConst, strings.TrimSpace(line))
+			}
+			return
+		}
+	}
+	t.Fatalf("notify-svc 路由表未登记 %s", eventConst)
+}
+
+// assertNoInboxType 有界负向观察：窗口内轮询 inbox，出现指定 type 即失败
+// （纪律 3：负向结论须经有界观察证伪，不以单次首页扫描代替）。
+func assertNoInboxType(t *testing.T, ctx context.Context, actor *testkit.Actor, typeID string, window time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(window)
+	for {
+		items, err := listAllNotifications(ctx, actor, typeID)
+		if err != nil {
+			t.Fatalf("查 inbox(%s): %v", typeID, err)
+		}
+		for _, it := range items {
+			if it.Type == typeID {
+				t.Fatalf("%s 不得进 inbox（WS 直传）", typeID)
+			}
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
 // assertNoNotificationFrame 「仅 inbox 不推 WS」负向断言：
 // 先确认 inbox 行已到达（正向：事件确已投递），再以**被拒 send_message 的 error 帧**作连接活标记
-// （证明该连接仍在被服务端处理，不是「连接已死所以没帧」的假负向），最后断言无 notification 帧。
+// （证明该连接仍在被服务端处理，不是「连接已死所以没帧」的假负向），随后做一段有界负向读
+// （期间到达的任何帧进缓冲），最后断言无 notification 帧。
 // 不用 catchup_request 作标记：无法处理的补投请求回 error 帧后**随即关闭连接（1013）**，
 // 同一连接上第二次断言会拿到 close 而非 error 帧。被拒 send_message 只回 error 帧、不断连（N44）。
 func listAllNotifications(ctx context.Context, actor *testkit.Actor, typeID string) ([]testkit.InboxItem, error) {
@@ -1028,6 +1105,15 @@ func assertNoNotificationFrame(t *testing.T, ctx context.Context, ws *testkit.WS
 	if err := ws.ReadType(ctx, "error", &ef); err != nil {
 		t.Fatalf("活标记 error 帧未到达（连接不活，负向断言无意义）: %v", err)
 	}
+	// 有界负向等待：error 帧之后才写出的 notification 帧也能被读到（与 #33 负向同口径）。
+	negCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	var leaked testkit.NotificationFrame
+	if err := ws.ReadType(negCtx, "notification", &leaked); err == nil {
+		t.Fatalf("仅 inbox 的 %s 错误推送 notification 帧: type=%q", typeID, leaked.Type)
+	} else if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("仅 inbox 的 %s 负向等待异常结束: %v", typeID, err)
+	}
+	cancel()
 	for _, ft := range ws.BufferedTypes() {
 		if ft == "notification" {
 			t.Fatalf("仅 inbox 的 %s 错误推送 notification 帧", typeID)

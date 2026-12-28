@@ -26,7 +26,10 @@ type Actor struct {
 	Language   string
 	EmployeeNo string // 员工持有；客户/供应商为空
 	CertID     string // 客户/供应商持有；员工为空
-	RSAKey     *rsa.PrivateKey
+	// RegisterTraceID 是注册请求（POST /api/v1/auth/register）的 trace_id：注册期审计
+	// （如 sales_assign/unassigned）的 user_id/resource 可能是掩码邮箱、非本轮唯一，用它作定位键。
+	RegisterTraceID string
+	RSAKey          *rsa.PrivateKey
 
 	password           string
 	accessToken        string

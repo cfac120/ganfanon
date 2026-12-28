@@ -2,9 +2,11 @@ package contract
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -21,7 +23,11 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 	t.Run("coupons_available", func(t *testing.T) {
 		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/coupons/available", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range arrayOf(t, resp) {
+		rows := arrayOf(t, resp)
+		if len(rows) == 0 {
+			t.Fatal("本轮 CustomerA 已获发券，可用券列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range rows {
 			row := it.(map[string]any)
 			testkit.ExpectExactKeys(t, row,
 				"coupon_id", "template_id", "name", "discount_rate", "category_scope", "pattern",
@@ -39,7 +45,12 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 	t.Run("promotions", func(t *testing.T) {
 		resp := s.doAnon(t, http.MethodGet, "/api/v1/promotions", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		items := itemsOf(t, resp)
+		// buildResources / admin_media 已上传宣传位图，列表至少一行。
+		if len(items) == 0 {
+			t.Fatal("本轮已上传宣传位图，promotions 不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range items {
 			testkit.ExpectExactKeys(t, it.(map[string]any), "object_key", "public_url")
 		}
 	})
@@ -54,6 +65,7 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		testkit.ExpectStatus(t, raw, http.StatusOK)
 		m := mapOf(t, raw)
 		testkit.ExpectExactKeys(t, m, "order", "payment_no", "pay_token", "expire_at")
+		testkit.ExpectUTCFields(t, m, "expire_at")
 		orderMap, _ := m["order"].(map[string]any)
 		assertOrderDetailKeys(t, orderMap)
 		orderID, _ := orderMap["order_id"].(string)
@@ -69,7 +81,11 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		// OR11 列表项字段集（不含明细）。
 		resp = s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/orders?page=1&page_size=100", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		orderRows := itemsOf(t, resp)
+		if len(orderRows) == 0 {
+			t.Fatal("本轮 CustomerA 已下多单，订单列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range orderRows {
 			row := it.(map[string]any)
 			testkit.ExpectExactKeys(t, row, "order_id", "order_no", "status", "quality_standard",
 				"customer_id", "customer_name", "sales_id", "supplier_id", "supplier_lead_days",
@@ -104,7 +120,11 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		utcCols := []string{"deadline", "quote_deadline_notified_at", "selected_at", "cancelled_at", "created_at", "updated_at"}
 		resp := s.do(t, s.admin, http.MethodGet, "/api/v1/sourcing?page=1&page_size=100", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		srcRows := itemsOf(t, resp)
+		if len(srcRows) == 0 {
+			t.Fatal("本轮已有寻源单，管理端寻源列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range srcRows {
 			row := it.(map[string]any)
 			testkit.ExpectExactKeys(t, row, listKeys...)
 			testkit.ExpectUTCFields(t, row, utcCols...)
@@ -126,7 +146,11 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 	t.Run("notify_views", func(t *testing.T) {
 		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/notifications?limit=100", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		notifRows := itemsOf(t, resp)
+		if len(notifRows) == 0 {
+			t.Fatal("本轮 CustomerA 已有通知，inbox 不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range notifRows {
 			row := it.(map[string]any)
 			// N32 字段清单出库面：email_status 是内部投递状态，明确不出 REST 响应。
 			testkit.ExpectExactKeys(t, row, "id", "type", "title", "body", "read", "ref_type", "ref_id", "created_at")
@@ -137,7 +161,11 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		}
 		resp = s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/conversations/"+s.res.convID+"/messages?limit=100", nil, s.res.convID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		msgRows := itemsOf(t, resp)
+		if len(msgRows) == 0 {
+			t.Fatal("本轮会话已有消息，消息列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range msgRows {
 			row := it.(map[string]any)
 			testkit.ExpectExactKeys(t, row, "conversation_id", "seq", "kind",
 				"payload", "client_msg_id", "sender_id", "sent_at")
@@ -150,10 +178,25 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		resp := s.do(t, fx.SalesA, http.MethodGet, "/api/v1/dashboard", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		testkit.ExpectExactKeys(t, mapOf(t, resp), "order", "user", "product", "payment", "sourcing")
-		// GW5：审计查询信封。
-		resp = s.do(t, fx.SeniorAdmin, http.MethodGet, "/api/v1/admin/audit-logs?page=1&page_size=20", nil, "")
+		// GW5：审计查询信封 + 条目字段集（7 字段，§审计日志汇总唯一源；audit_id 不进响应）。
+		now := time.Now().UTC()
+		window := "&time_from=" + now.Add(-24*time.Hour).Format(time.RFC3339) + "&time_to=" + now.Format(time.RFC3339)
+		resp = s.do(t, fx.SeniorAdmin, http.MethodGet, "/api/v1/admin/audit-logs?page=1&page_size=20"+window, nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		testkit.ExpectExactKeys(t, mapOf(t, resp), "total", "page", "page_size", "items")
+		m := mapOf(t, resp)
+		testkit.ExpectExactKeys(t, m, "total", "page", "page_size", "items")
+		auditRows := itemsOf(t, resp)
+		if len(auditRows) == 0 {
+			t.Fatal("封闭时间窗内应已有本轮审计行（否则条目字段集断言空转）")
+		}
+		for _, it := range auditRows {
+			row := it.(map[string]any)
+			testkit.ExpectExactKeys(t, row, "timestamp", "service", "user_id", "action", "resource", "result", "trace_id")
+			if _, ok := row["audit_id"]; ok {
+				t.Fatal("audit_id 只用于排序，不进响应（GW5）")
+			}
+			testkit.ExpectUTCFields(t, row, "timestamp")
+		}
 	})
 
 	// 可选（?）键按有值时存在、可为 null 的键必须存在（§8.1 硬判据的键存在性分支）。
@@ -185,7 +228,9 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 			t.Fatal("voided_at 可为 null 但键必须存在")
 		}
 
-		// 报价 updated_at：首次报价为 null（键存在），值变化后有值且 UTC。
+		// 报价 updated_at：buildSourcingOrder 已由 SupplierB 报过价（85.00/15），本处是值变化更新，
+		// updated_at 必为有值且 UTC；「首次报价为 null」的键存在分支由「键存在」断言覆盖
+		// （不另建未报价供应商，避免破坏 #33 的「受邀未报价者收不到通知」负向前置）。
 		s.ensureSourcing(t)
 		sid := s.res.sourcingID
 		body := map[string]any{"quote_amount": "77.00", "quote_lead_days": 9}
@@ -195,6 +240,7 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 		if _, present := bm["updated_at"]; !present {
 			t.Fatal("报价 updated_at 键必须存在（首次可为 null）")
 		}
+		testkit.ExpectUTCFields(t, bm, "created_at", "updated_at")
 		body["quote_amount"] = "78.00"
 		resp = s.do(t, fx.SupplierB, http.MethodPost, "/api/v1/sourcing/"+sid+"/bids", body, sid)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
@@ -290,6 +336,7 @@ func restPagination(t *testing.T, s *contractSetup) {
 		{"/api/v1/admin/suppliers", s.admin},
 		{"/api/v1/admin/products", s.admin},
 		{"/api/v1/admin/coupon-templates", s.admin},
+		{"/api/v1/admin/coupons/stats", s.admin},
 		{"/api/v1/admin/coupons/usages", s.admin},
 		{"/api/v1/sales/coupon-templates", fx.SalesA},
 		{"/api/v1/orders", fx.CustomerA},
@@ -317,16 +364,26 @@ func restPagination(t *testing.T, s *contractSetup) {
 				}
 				return s.do(t, l.actor, http.MethodGet, path, nil, "")
 			}
-			// 默认页：page=1 / page_size=20。
+			// 默认页：page=1 / page_size=20；返回条数不得超过页大小。
 			resp := get(l.path)
 			testkit.ExpectStatus(t, resp, http.StatusOK)
 			m := mapOf(t, resp)
 			if err := testkit.CheckOffsetPage(m, intValue(t, m["total"]), 1, 20); err != nil {
 				t.Fatal(err)
 			}
-			// 边界：page_size=100 合法。
+			if n := len(itemsOf(t, resp)); n > 20 {
+				t.Fatalf("默认页 items 条数 = %d, 不得超过 page_size=20", n)
+			}
+			// 边界：page_size=100 合法，回显 page/page_size 且条数 ≤100。
 			resp = get(l.path + "?page=1&page_size=100")
 			testkit.ExpectStatus(t, resp, http.StatusOK)
+			m100 := mapOf(t, resp)
+			if err := testkit.CheckOffsetPage(m100, intValue(t, m100["total"]), 1, 100); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(itemsOf(t, resp)); n > 100 {
+				t.Fatalf("page_size=100 时 items 条数 = %d, 不得超过 100", n)
+			}
 			// 超限：page_size=101 → 400。
 			resp = get(l.path + "?page=1&page_size=101")
 			testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusBadRequest, Code: 40001})
@@ -372,6 +429,20 @@ func restPagination(t *testing.T, s *contractSetup) {
 
 	// 游标翻页：next_cursor 存在时须能取到下一页且不重复首页行；缺省=无更多。
 	t.Run("cursor_next_page", func(t *testing.T) {
+		// 「缺省=无更多」：本轮 CustomerA 已有本轮通知但总数远小于页大小 100，
+		// 取 limit=100 时不得再返回非空 next_cursor（有更多才给游标）。
+		all := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/notifications?limit=100", nil, "")
+		testkit.ExpectStatus(t, all, http.StatusOK)
+		allItems := itemsOf(t, all)
+		if len(allItems) == 0 {
+			t.Fatal("本轮 CustomerA 已有通知（#26 等），inbox 不应为空（前置失败）")
+		}
+		if len(allItems) < 100 {
+			if c, ok := mapOf(t, all)["next_cursor"].(string); ok && c != "" {
+				t.Fatalf("items=%d < limit=100 仍返回 next_cursor（缺省应=无更多）", len(allItems))
+			}
+		}
+		// 翻页：limit=1 时 CustomerA 有 ≥2 条本轮通知（#26 与 #30），next_cursor 必须存在并指向不同行。
 		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/notifications?limit=1", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		m := mapOf(t, resp)
@@ -381,13 +452,7 @@ func restPagination(t *testing.T, s *contractSetup) {
 		}
 		cursor, _ := m["next_cursor"].(string)
 		if cursor == "" {
-			// 缺省=无更多：以全量拉取正向证伪「还有下一页」——本轮 inbox 恰 1 行才合法。
-			all := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/notifications?limit=100", nil, "")
-			testkit.ExpectStatus(t, all, http.StatusOK)
-			if got := len(itemsOf(t, all)); got != 1 {
-				t.Fatalf("next_cursor 缺省应=无更多，但全量有 %d 行", got)
-			}
-			return
+			t.Fatal("CustomerA 本轮已有 #26/#30 两条以上通知，limit=1 时 next_cursor 不得缺省")
 		}
 		resp = s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/notifications?limit=1&cursor="+cursor, nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
@@ -405,13 +470,52 @@ func restPagination(t *testing.T, s *contractSetup) {
 		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/coupons/available", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		// 全量扁平数组：无分页信封。
-		_ = arrayOf(t, resp)
+		base := couponIDSet(t, arrayOf(t, resp))
+		// 带分页参数仍应返回同一全集（本轮身份自身集合，不用全局计数）。
+		paged := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/coupons/available?page=1&page_size=1", nil, "")
+		testkit.ExpectStatus(t, paged, http.StatusOK)
+		got := couponIDSet(t, arrayOf(t, paged))
+		if !sameStringSlice(base, got) {
+			t.Fatalf("coupons/available 不分页：page_size=1 改变了返回集合（%d vs %d 行）", len(base), len(got))
+		}
 		resp = s.do(t, s.admin, http.MethodGet, "/api/v1/sourcing/suppliers/stats", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		if _, ok := mapOf(t, resp)["page"]; ok {
 			t.Fatal("sourcing/suppliers/stats 为全量例外，不应有分页字段")
 		}
+		paged = s.do(t, s.admin, http.MethodGet, "/api/v1/sourcing/suppliers/stats?page=1&page_size=1", nil, "")
+		testkit.ExpectStatus(t, paged, http.StatusOK)
+		if string(paged.Body) != string(resp.Body) {
+			t.Fatal("sourcing/suppliers/stats 不分页：page_size=1 改变了返回内容")
+		}
 	})
+}
+
+// couponIDSet 取可用券列表的 coupon_id 集合（排序后用于两次请求的集合相等比较）。
+func couponIDSet(t *testing.T, rows []any) []string {
+	t.Helper()
+	out := make([]string, 0, len(rows))
+	for _, it := range rows {
+		id, _ := it.(map[string]any)["coupon_id"].(string)
+		if id == "" {
+			t.Fatal("可用券行缺 coupon_id")
+		}
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // intValue 读计数字段：REST 分页 total/page/page_size 为 JSON 数值，
@@ -558,9 +662,11 @@ func restNoStoreAndIdempotency(t *testing.T, s *contractSetup) {
 		resp := s.do(t, s.admin, http.MethodDelete, "/api/v1/admin/suppliers/"+supID+"/tags/"+glass.Category, nil, supID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 
-		// ③ 状态机兜底：重复取消已取消订单 → 409。
-		oid := s.res.orderCancel.OrderID
-		resp = s.do(t, s.fx.CustomerA, http.MethodPost, "/api/v1/orders/"+oid+"/cancel", nil, oid)
+		// ③ 状态机兜底：重复取消已取消订单 → 409（自建一次性订单，不依赖其他子用例的执行顺序）。
+		of := s.newOrder(t, s.fx.CustomerA, s.res.product)
+		firstCancel := s.do(t, s.fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/cancel", nil, of.OrderID)
+		testkit.ExpectStatus(t, firstCancel, http.StatusOK)
+		resp = s.do(t, s.fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/cancel", nil, of.OrderID)
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
 
 		// 行为结论（重放/并发终态、② 同值不写审计、例外按声明行为、口径出入按其登记口径）

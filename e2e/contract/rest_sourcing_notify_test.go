@@ -41,6 +41,7 @@ func restSourcingNotifyOps(t *testing.T, s *contractSetup) {
 			row := it.(map[string]any)
 			testkit.ExpectExactKeys(t, row, "sourcing_id", "status", "quote_amount", "quote_lead_days",
 				"created_at", "updated_at", "win")
+			testkit.ExpectUTCFields(t, row, "created_at", "updated_at")
 			if row["sourcing_id"] == sid {
 				found = true
 			}
@@ -53,7 +54,11 @@ func restSourcingNotifyOps(t *testing.T, s *contractSetup) {
 		// 供应商主数据副本列表（SA）。
 		resp = s.do(t, fx.SeniorAdmin, http.MethodGet, "/api/v1/sourcing/suppliers?page=1&page_size=20", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		supRows := itemsOf(t, resp)
+		if len(supRows) == 0 {
+			t.Fatal("本轮已有供应商副本，列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range supRows {
 			testkit.ExpectExactKeys(t, it.(map[string]any), "supplier_id", "supplier_name", "status")
 		}
 		s.bind(t, "E2E-CT-REST-SRC", http.MethodGet, "/api/v1/sourcing/suppliers")
@@ -61,7 +66,11 @@ func restSourcingNotifyOps(t *testing.T, s *contractSetup) {
 		// 供应商统计（全量，不分页）；wins>0 分支须截止后选定 → BLOCKED。
 		resp = s.do(t, s.admin, http.MethodGet, "/api/v1/sourcing/suppliers/stats", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
-		for _, it := range itemsOf(t, resp) {
+		statRows := itemsOf(t, resp)
+		if len(statRows) == 0 {
+			t.Fatal("本轮已有供应商报价，统计列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range statRows {
 			testkit.ExpectExactKeys(t, it.(map[string]any),
 				"supplier_id", "supplier_name", "total_bids", "wins", "win_rate")
 		}
@@ -75,6 +84,7 @@ func restSourcingNotifyOps(t *testing.T, s *contractSetup) {
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		m := mapOf(t, resp)
 		testkit.ExpectExactKeys(t, m, "sourcing_id", "quote_amount", "quote_lead_days", "created_at", "updated_at")
+		testkit.ExpectUTCFields(t, m, "created_at", "updated_at")
 		testkit.ExpectDecimalEqual(t, m["quote_amount"].(string), "88.00")
 		firstUpdated := m["updated_at"]
 
@@ -105,7 +115,11 @@ func restSourcingNotifyOps(t *testing.T, s *contractSetup) {
 		resp := s.do(t, fx.CustomerA, http.MethodGet, "/api/v1/conversations?limit=20", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		expectCursorPage(t, resp)
-		for _, it := range itemsOf(t, resp) {
+		convRows := itemsOf(t, resp)
+		if len(convRows) == 0 {
+			t.Fatal("本轮 CustomerA 已建会话，会话列表不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range convRows {
 			testkit.ExpectExactKeys(t, it.(map[string]any), "conversation_id", "peer_user_id", "peer_name",
 				"peer_role", "last_message", "last_message_at", "unread_count")
 		}

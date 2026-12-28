@@ -38,10 +38,15 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 
 	// #7 匹配后发布采购需求 → 受邀供应商 inbox + 邮件。
 	t.Run("n7_inbox_and_email", func(t *testing.T) {
+		// 配置事实（N14）：#7 路由只含 inbox+email，无 chanWS——邮件条目不推 notification 帧。
+		assertNotifyRouteNoWS(t, kit, "EventSourcingPublished")
+		var lastItems []testkit.InboxItem
 		for _, sup := range []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC} {
-			if _, err := testkit.WaitInbox(ctx, kit, sup, "#7", sid, 1, testkit.AsyncConvergeBudget); err != nil {
+			items, err := testkit.WaitInbox(ctx, kit, sup, "#7", sid, 1, testkit.AsyncConvergeBudget)
+			if err != nil {
 				t.Fatalf("#7 未到受邀供应商 inbox: %v", err)
 			}
+			lastItems = items
 			// 邮件通道经 ES notify_deliver 审计核对（Mailpit 容量例外见 02 §7.6 追记）。
 			if _, err := kit.WaitAuditLog(ctx, "#7 邮件通道", sup.UserID, map[string]string{
 				"service": "notify-svc", "action": "notify_deliver", "result": "success",
@@ -50,10 +55,24 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 				t.Fatalf("#7 邮件通道审计未命中: %v", err)
 			}
 		}
+		// 运行时负向：连接仍在服务时不得推送 notification 帧（#7 触发点在 setup 阶段，
+		// 连接只能建在投递后——配置事实已证明该路由不含 chanWS，此处再证连接侧无迟到帧）。
+		ws, err := fx.SupplierA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("供应商 WS: %v", err)
+		}
+		defer func() { _ = ws.Close() }()
+		assertNoNotificationFrame(t, ctx, ws, lastItems, "#7")
 	})
 
 	// #26 发券 → 获券客户 inbox + 邮件（Mailpit 核对收件人/主题/与 inbox 一致的正文）。
 	t.Run("n26_inbox_and_email", func(t *testing.T) {
+		assertNotifyRouteNoWS(t, kit, "EventCouponIssued")
+		custWS, err := fx.CustomerA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("客户 WS: %v", err)
+		}
+		defer func() { _ = custWS.Close() }()
 		mail := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
 		baseline, err := mail.SnapshotMessageIDs(ctx)
 		if err != nil {
@@ -66,14 +85,35 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 			t.Fatalf("#26 未到获券客户 inbox: %v", err)
 		}
 		s.expectNotificationEmail(t, baseline, fx.CustomerA, items[0])
+		assertNoNotificationFrame(t, ctx, custWS, items, "#26")
 	})
 
 	// #31 供应商自助注册 → 事件发生时全部 active admin/SA 仅 inbox；#32 → 供应商本人。
 	t.Run("n31_n32_inbox_only", func(t *testing.T) {
 		supID := fx.SupplierA.UserID
+		// 夹具注册 SupplierA 时的事件：#31 接收方 = 当时已存在的 active admin/SA
+		// （dispEmployee 在 buildResources 才创建，晚于该事件，不在此列）。
 		for _, recipient := range []*testkit.Actor{fx.Bootstrap, fx.SeniorAdmin, fx.DestructiveSA, fx.Admin} {
 			if _, err := testkit.WaitInbox(ctx, kit, recipient, "#31", supID, 1, testkit.AsyncConvergeBudget); err != nil {
 				t.Fatalf("#31 未到 %s inbox: %v", recipient.Role, err)
+			}
+		}
+		// 新触发一次供应商自助注册：此时本轮一次性 active admin dispEmployee 已存在，
+		// 接收方须为全部 active admin / senior_admin（含 dispEmployee），均仅 inbox。
+		pending := s.registerPendingSupplier(t)
+		for _, recipient := range []*testkit.Actor{fx.Bootstrap, fx.SeniorAdmin, fx.DestructiveSA, fx.Admin, s.res.dispEmployee} {
+			if _, err := testkit.WaitInbox(ctx, kit, recipient, "#31", pending.userID, 1, testkit.AsyncConvergeBudget); err != nil {
+				t.Fatalf("#31 未到 %s inbox: %v", recipient.Role, err)
+			}
+		}
+		// 负向：非 admin/SA 角色（sales）不得收到 #31（本轮新注册事件）。
+		salesItems, err := listAllNotifications(ctx, fx.SalesA, "#31")
+		if err != nil {
+			t.Fatalf("查 sales #31: %v", err)
+		}
+		for _, item := range salesItems {
+			if item.RefID != nil && *item.RefID == pending.userID {
+				t.Fatal("#31 不得投递给非 admin/SA 角色")
 			}
 		}
 		if _, err := testkit.WaitInbox(ctx, kit, fx.SupplierA, "#32", supID, 1, testkit.AsyncConvergeBudget); err != nil {
@@ -107,20 +147,13 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 		if chat.ClientMsgID != msgID {
 			t.Fatalf("chat_message client_msg_id 不符: %+v", chat)
 		}
-		// 会话消息不进 inbox（N26）。
-		items, _, err := testkit.ListNotifications(ctx, fx.SalesA, "", "", 100)
-		if err != nil {
-			t.Fatalf("查销售 inbox: %v", err)
-		}
-		for _, it := range items {
-			if it.Type == "#1" {
-				t.Fatal("#1 不得进 inbox（WS 直传）")
-			}
-		}
+		// 会话消息不进 inbox（N26）：有界负向观察窗内轮询，不以单次首页扫描代替。
+		assertNoInboxType(t, ctx, fx.SalesA, "#1", 3*time.Second)
 	})
 
 	// #30 订单取消（单一投递）+ #33 寻源取消（OPEN 段全部已报价供应商，inbox + notification 帧）。
 	t.Run("n30_n33_cancel", func(t *testing.T) {
+		assertNotifyRouteNoWS(t, kit, "EventOrderCancelledNotified")
 		quoted := []*testkit.Actor{fx.SupplierA, fx.SupplierB, fx.SupplierC}
 		supWS := map[string]*testkit.WSClient{}
 		for _, sup := range quoted {
@@ -131,6 +164,17 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 			defer func() { _ = ws.Close() }()
 			supWS[sup.UserID] = ws
 		}
+		// #30 的接收者（客户 + 绑定销售）建连在取消前：事件触发后做「不推 notification 帧」负向。
+		custWS, err := fx.CustomerA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("客户 WS: %v", err)
+		}
+		defer func() { _ = custWS.Close() }()
+		salesWS, err := fx.SalesA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("销售 WS: %v", err)
+		}
+		defer func() { _ = salesWS.Close() }()
 		mail := testkit.NewMailpitClient(kit.Cfg.MailpitURL)
 		baseline, err := mail.SnapshotMessageIDs(ctx)
 		if err != nil {
@@ -141,12 +185,16 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 
 		// #30 → 客户 + 绑定销售（supplier_id 为空，不含供应商）；每个接收者精确一条。
-		for _, a := range []*testkit.Actor{fx.CustomerA, fx.SalesA} {
-			items, err := waitInboxExact(ctx, kit, a, "#30", oid, 1, testkit.AsyncConvergeBudget)
+		for _, a := range []struct {
+			actor *testkit.Actor
+			ws    *testkit.WSClient
+		}{{fx.CustomerA, custWS}, {fx.SalesA, salesWS}} {
+			items, err := waitInboxExact(ctx, kit, a.actor, "#30", oid, 1, testkit.AsyncConvergeBudget)
 			if err != nil {
-				t.Fatalf("#30 未精确投递一条到 %s inbox: %v", a.Role, err)
+				t.Fatalf("#30 未精确投递一条到 %s inbox: %v", a.actor.Role, err)
 			}
-			s.expectNotificationEmail(t, baseline, a, items[0])
+			s.expectNotificationEmail(t, baseline, a.actor, items[0])
+			assertNoNotificationFrame(t, ctx, a.ws, items, "#30")
 		}
 		// #33 → 全部已报价供应商各一条 inbox + notification 帧。
 		for _, sup := range quoted {
@@ -240,12 +288,22 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 
 	// 仅 inbox 不推 WS 的负向（PR 线可达的 #4/#6/#31/#32），各带连接活标记。
 	t.Run("inbox_only_no_frame_per_type", func(t *testing.T) {
-		// #4/#6：销售连接。新建一张订单并签章+定金，触发两条仅 inbox 通知。
-		salesWS, err := fx.SalesA.DialWS(t, ctx, kit.Cfg.WSURL, true)
-		if err != nil {
-			t.Fatalf("销售 WS: %v", err)
+		// #4/#6：销售连接。有界负向读超时会使 gorilla 连接不可再用，故每种类型各用一条
+		// 在事件触发前建好的连接（一次 assertNoNotificationFrame 只用一条连接）。
+		wsByType := map[string]*testkit.WSClient{}
+		for _, typ := range []string{"#4", "#6"} {
+			ws, err := fx.SalesA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+			if err != nil {
+				t.Fatalf("销售 WS(%s): %v", typ, err)
+			}
+			wsByType[typ] = ws
 		}
-		defer func() { _ = salesWS.Close() }()
+		t.Cleanup(func() {
+			for _, ws := range wsByType {
+				_ = ws.Close()
+			}
+		})
+		// 新建一张订单并签章+定金，触发两条仅 inbox 通知。
 		of := s.newOrder(t, fx.CustomerA, s.res.product)
 		cv, err := of.GetContract(ctx)
 		if err != nil {
@@ -264,7 +322,7 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s 未到销售 inbox: %v", typ, err)
 			}
-			assertNoNotificationFrame(t, ctx, salesWS, items, typ)
+			assertNoNotificationFrame(t, ctx, wsByType[typ], items, typ)
 		}
 
 		// #31：供应商自助注册 → 全部 active admin/SA 仅 inbox。用 SA 连接。
@@ -350,17 +408,32 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 			"#12": true, "#13": true, "#16": true, "#17": true, "#19": true, "#22": true,
 			"#25": true, "#26": true, "#30": true, "#31": true, "#32": true, "#33": true,
 		}
-		for _, a := range []*testkit.Actor{fx.CustomerA, fx.SalesA, fx.SupplierA, fx.SeniorAdmin} {
-			items, _, err := testkit.ListNotifications(ctx, a, "", "", 100)
-			if err != nil {
-				t.Fatalf("查 inbox: %v", err)
-			}
+		check := func(actor *testkit.Actor, items []testkit.InboxItem) {
 			for _, it := range items {
 				if !registered[it.Type] {
-					t.Fatalf("出现未登记通知类型 %q（封闭集）", it.Type)
+					t.Fatalf("出现未登记通知类型 %q（封闭集，身份 %s）", it.Type, actor.Role)
 				}
 			}
 		}
+		// 本轮身份全量翻页（本轮新建身份的历史容量可控），跨轮共享的 Bootstrap 取最新首页 100 条。
+		roundActors := []*testkit.Actor{
+			fx.SeniorAdmin, fx.DestructiveSA, fx.Admin, fx.SalesA, fx.SalesB, fx.Inspector,
+			fx.CustomerA, fx.CustomerB, fx.CustomerC, fx.CustomerD,
+			fx.SupplierA, fx.SupplierB, fx.SupplierC, fx.SupplierD, fx.SupplierE, fx.SupplierF,
+			s.res.dispCustomer, s.res.dispCustomer2, s.res.dispEmployee, s.res.dispSupplier,
+		}
+		for _, a := range roundActors {
+			items, err := listAllNotifications(ctx, a, "")
+			if err != nil {
+				t.Fatalf("查 %s inbox: %v", a.Role, err)
+			}
+			check(a, items)
+		}
+		bootItems, _, err := testkit.ListNotifications(ctx, fx.Bootstrap, "", "", 100)
+		if err != nil {
+			t.Fatalf("查 bootstrap inbox: %v", err)
+		}
+		check(fx.Bootstrap, bootItems)
 	})
 
 	// ./timetravel 9 条与 ./disruptive #25：PR 线不可达，逐条 BLOCKED。
@@ -374,6 +447,11 @@ func TestContract_HorizontalNotifications(t *testing.T) {
 		}
 		if err := kit.BindBlocked("E2E-CT-H-N25", http.MethodGet, "/api/v1/notifications", "./disruptive",
 			"通知 #25 须 PR10 每日快速路径（上海时间 ≥00:30 重启 product-svc，阶段 12）"); err != nil {
+			t.Fatalf("BindBlocked: %v", err)
+		}
+		// #33 的 SUPPLIER_SELECTED 段（中标方 + 释放原供应商、保留 supplier_id，S17）须截止后取消。
+		if err := kit.BindBlocked("E2E-CT-H-N33-SELECTED", http.MethodGet, "/api/v1/notifications",
+			"./timetravel", "通知 #33 的 SUPPLIER_SELECTED 段（中标方 + 释放供应商、保留 supplier_id，S17）须寻源截止后选定再取消（阶段 12）"); err != nil {
 			t.Fatalf("BindBlocked: %v", err)
 		}
 	})
@@ -391,11 +469,20 @@ func TestContract_HorizontalKafkaTopology(t *testing.T) {
 		if _, err := testkit.WaitInbox(ctx, kit, fx.SalesA, "#4", s.res.sourcingOf.OrderID, 1, testkit.AsyncConvergeBudget); err != nil {
 			t.Fatalf("order-events → notify: %v", err)
 		}
-		if s.res.sourcingID == "" {
+		// order-events → sourcing：寻源单由本轮订单生成（按订单反查，不只看 sourcingID 非空）。
+		srcRow, found, err := s.obs.SourcingByOrderID(ctx, s.res.sourcingOf.OrderID)
+		if err != nil {
+			t.Fatalf("order-events → sourcing 反查寻源单: %v", err)
+		}
+		if !found {
 			t.Fatal("order-events → sourcing 未生成寻源单")
 		}
-		// user-events → sourcing（供应商副本）与 notify（#31/#32）。
-		if _, _, err := s.obs.SourcingReplica(ctx, fx.SupplierA.UserID); err != nil {
+		if srcRow.ID != s.res.sourcingID || srcRow.OrderID != s.res.sourcingOf.OrderID {
+			t.Fatalf("寻源单与订单关联不符: sourcing=%s order=%s", srcRow.ID, srcRow.OrderID)
+		}
+		// user-events → sourcing（供应商副本）：等待副本落库且标签一致（行不存在不算同步成功）。
+		if err := testkit.WaitSupplierReplicaSync(ctx, kit, s.obs, fx.SupplierA.UserID,
+			fx.SupplierTags[fx.SupplierA.UserID], testkit.AsyncConvergeBudget); err != nil {
 			t.Fatalf("user-events → sourcing 副本: %v", err)
 		}
 		if _, err := testkit.WaitInbox(ctx, kit, fx.SupplierA, "#32", fx.SupplierA.UserID, 1, testkit.AsyncConvergeBudget); err != nil {
@@ -426,6 +513,13 @@ func TestContract_HorizontalKafkaTopology(t *testing.T) {
 		if err := kit.BindBlocked("E2E-CT-H-KAFKA-PRODUCT-COUPON", http.MethodPost, "/api/v1/admin/coupons/issue",
 			"./timetravel", "order-events → product 行为发券须订单 COMPLETED 后触发 order_completed，并核对本轮券实例与 #26（阶段 12）"); err != nil {
 			t.Fatalf("登记 product 行为发券 BLOCKED: %v", err)
+		}
+	})
+
+	t.Run("sourcing_events_notify_review_bid_blocked", func(t *testing.T) {
+		if err := kit.BindBlocked("E2E-CT-H-KAFKA-SOURCING-NOTIFY", http.MethodGet, "/api/v1/notifications",
+			"./timetravel", "sourcing-events → notify 评审/报价（#10 截止未中标集合 / #22 角色通知）须寻源截止后链路（阶段 12）"); err != nil {
+			t.Fatalf("登记 sourcing-events → notify BLOCKED: %v", err)
 		}
 	})
 
@@ -508,6 +602,16 @@ func TestContract_HorizontalOrderStateMachine(t *testing.T) {
 		if row.Version != final {
 			t.Fatalf("SOURCING 最终 version = %d, want 节点记录 %d", row.Version, final)
 		}
+		// CONFIRMED 段：构建期快速轮询捕获到时逐段核对 version 严格递增（signed < CONFIRMED < SOURCING）；
+		// 未捕获（两段同轮询间隔内连续到达）时以 confirmed_at / sourcing_at 两列时间戳 + version 差值证明。
+		if confirmed, ok := versions["confirmed"]; ok {
+			if confirmed <= signed || confirmed >= final {
+				t.Fatalf("CONFIRMED 节点 version 须在签章与 SOURCING 之间: signed=%d confirmed=%d sourcing=%d",
+					signed, confirmed, final)
+			}
+		} else {
+			t.Logf("CONFIRMED 与 SOURCING 在同一轮询间隔内连续到达（未单独捕获 CONFIRMED 节点），以两列时间戳与 version 差值证明两段迁移")
+		}
 	})
 
 	t.Run("illegal_transitions_409", func(t *testing.T) {
@@ -556,6 +660,77 @@ func TestContract_HorizontalOrderStateMachine(t *testing.T) {
 		m := mapOf(t, resp)
 		ts, _ := m["cancelled_at"].(string)
 		testkit.ExpectISO8601UTC(t, ts)
+	})
+
+	// C.3 取消四段之第二段（CONFIRMED~SUPPLIER_SELECTED）：退款 + 券回滚 + VoidContract。
+	t.Run("sourcing_segment_cancel_refund_rollback_void", func(t *testing.T) {
+		tpl := s.createCouponTemplate(t, "ct-h-cancel-"+s.f.ClientMsgID())
+		couponID := s.issueCoupon(t, tpl, fx.CustomerA.UserID)
+		of2, err := testkit.NewOrderFlow(s.ctx, s.kit, fx.CustomerA,
+			s.itemsFor(t, s.res.product, fx.CustomerA.RegionID), &couponID, nil,
+			"e2e h cancel segment "+s.kit.RunID, s.f.IdempotencyKey())
+		if err != nil {
+			t.Fatalf("用券下单: %v", err)
+		}
+		cv, err := of2.GetContract(ctx)
+		if err != nil {
+			t.Fatalf("取用券合同: %v", err)
+		}
+		signResp, err := of2.SignContract(ctx, fx.CustomerA.CertID, cv.DocumentHash)
+		if err != nil {
+			t.Fatalf("用券合同签章: %v", err)
+		}
+		testkit.ExpectStatus(t, signResp, http.StatusOK)
+		if _, err := of2.PayDepositUntilSuccess(ctx, 20); err != nil {
+			t.Fatalf("用券订单定金: %v", err)
+		}
+		if _, err := testkit.WaitOrderStatus(ctx, kit, s.obs, of2.OrderID, "SOURCING", testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("用券订单未到 SOURCING: %v", err)
+		}
+		// 前置：券已核销、定金已成功（否则不能证明取消后是「回滚」与「退款」）。
+		redeemed, found, err := s.obs.CouponInstanceByID(ctx, couponID)
+		if err != nil || !found || redeemed.Status != "used" || redeemed.UsedAt == nil {
+			t.Fatalf("取消前券应已核销: found=%t status=%v err=%v", found, redeemed, err)
+		}
+		us, ls, err := s.obs.PaymentStatusesByNo(ctx, of2.OrderID, of2.PaymentNo)
+		if err != nil || us != "SUCCESS" || ls != "SUCCESS" {
+			t.Fatalf("取消前定金应 SUCCESS: upstream=%s ledger=%s err=%v", us, ls, err)
+		}
+		since := time.Now().Add(-10 * time.Minute)
+		resp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of2.OrderID+"/cancel", nil, of2.OrderID)
+		testkit.ExpectStatus(t, resp, http.StatusOK)
+		m := mapOf(t, resp)
+		assertOrderDetailKeys(t, m)
+		if m["status"] != "CANCELLED" {
+			t.Fatalf("SOURCING 段取消应返回 CANCELLED 快照, got %v", m["status"])
+		}
+		ts, _ := m["cancelled_at"].(string)
+		testkit.ExpectISO8601UTC(t, ts)
+		if err := kit.Eventually(ctx, "SOURCING 段取消的退款/券回滚/合同作废", of2.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+			contract, err := of2.GetContract(ctx)
+			if err != nil {
+				return false, "", err
+			}
+			coupon, found, err := s.obs.CouponInstanceByID(ctx, couponID)
+			if err != nil || !found {
+				return false, "", err
+			}
+			upstream, ledger, err := s.obs.PaymentStatusesByNo(ctx, of2.OrderID, of2.PaymentNo)
+			if err != nil {
+				return false, "", err
+			}
+			return contract.Status == "voided" && coupon.Status == "unused" && coupon.UsedAt == nil &&
+					upstream == "REFUNDED" && ledger == "REFUNDED",
+				"contract=" + contract.Status + " coupon=" + coupon.Status + " upstream=" + upstream + " ledger=" + ledger, nil
+		}); err != nil {
+			t.Fatalf("SOURCING 段取消后语义未收敛: %v", err)
+		}
+		if _, err := kit.WaitAuditLog(ctx, "SOURCING 段取消退款审计", of2.OrderID, map[string]string{
+			"resource": "payment:" + of2.PaymentNo, "service": "payment-svc",
+			"action": "refund_payment", "result": "success",
+		}, since, 1, testkit.AsyncConvergeBudget); err != nil {
+			t.Fatalf("SOURCING 段取消退款审计未落: %v", err)
+		}
 	})
 
 	t.Run("post_deadline_blocked", func(t *testing.T) {
@@ -694,6 +869,37 @@ func TestContract_HorizontalWSFrames(t *testing.T) {
 		if ef.Code == 0 || ef.Message == "" || ef.TraceID == "" {
 			t.Fatalf("error 帧须含 code/message/trace_id: %+v", ef)
 		}
+		// 无法处理的 catchup_request 同样回 error 帧，随后服务端关闭连接（1013，N44）。
+		badWS, err := fx.CustomerA.DialWS(t, ctx, kit.Cfg.WSURL, true)
+		if err != nil {
+			t.Fatalf("第二连接 WS: %v", err)
+		}
+		defer func() { _ = badWS.Close() }()
+		if err := badWS.Send(ctx, "catchup_request", map[string]any{
+			"conversation_id": "00000000-0000-4000-8000-000000000000", "last_seq": 0,
+		}); err != nil {
+			t.Fatalf("发无法处理的 catchup_request: %v", err)
+		}
+		var ef2 testkit.ErrorFrame
+		if err := badWS.ReadType(ctx, "error", &ef2); err != nil {
+			t.Fatalf("无法处理的 catchup_request 应回 error 帧: %v", err)
+		}
+		if ef2.Code == 0 || ef2.Message == "" || ef2.TraceID == "" {
+			t.Fatalf("catchup_request error 帧须含 code/message/trace_id: code=%d msg_len=%d trace_len=%d",
+				ef2.Code, len(ef2.Message), len(ef2.TraceID))
+		}
+		// 随后连接被关闭：读至关闭错误，须为 1013。
+		closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var closeErr error
+		for {
+			if _, closeErr = badWS.ReadFrame(closeCtx); closeErr != nil {
+				break
+			}
+		}
+		if !testkit.IsCloseCode(closeErr, 1013) {
+			t.Fatalf("无法处理的 catchup_request 后应以 1013 关闭连接, got %v", closeErr)
+		}
 	})
 
 	t.Run("catchup_request_and_messages", func(t *testing.T) {
@@ -789,6 +995,32 @@ func TestContract_HorizontalWSFrames(t *testing.T) {
 				t.Fatalf("notification/unread_count 不得推 notification 或触发额外 %s", ft)
 			}
 		}
+		// 同连接负向对照：notification/unread_count 实际到达的是供应商连接 supWS（上一子用例已收齐
+		// 两帧并按精确键集断言不携 seq）。在该连接上以被拒 send_message 作活标记，再做有界负向读：
+		// 不得出现 catchup_messages 或多余的 notification/unread_count 帧。
+		if err := supWS.Send(ctx, "send_message", map[string]any{
+			"conversation_id": "00000000-0000-4000-8000-000000000000",
+			"client_msg_id":   s.f.ClientMsgID(), "kind": "text", "payload": "supplier liveness",
+		}); err != nil {
+			t.Fatalf("供应商活标记 send_message: %v", err)
+		}
+		var supEF testkit.ErrorFrame
+		if err := supWS.ReadType(ctx, "error", &supEF); err != nil {
+			t.Fatalf("供应商活标记 error 帧: %v", err)
+		}
+		negCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		var unexpected testkit.CatchupMessagesFrame
+		if err := supWS.ReadType(negCtx, "catchup_messages", &unexpected); err == nil {
+			t.Fatal("notification/unread_count 不参与 seq 连续性：不得因缺 seq 触发 catchup_messages")
+		} else if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("供应商负向等待异常结束: %v", err)
+		}
+		cancel()
+		for _, ft := range supWS.BufferedTypes() {
+			if ft == "catchup_messages" || ft == "notification" || ft == "unread_count" {
+				t.Fatalf("notification/unread_count 之后供应商连接出现多余帧 %s", ft)
+			}
+		}
 	})
 
 	t.Run("catchup_batch_limit_200", func(t *testing.T) {
@@ -835,6 +1067,9 @@ func TestContract_HorizontalWSFrames(t *testing.T) {
 		}
 		if len(remaining.Messages) == 0 {
 			t.Fatal("超过 200 条历史后仍应有下一批消息")
+		}
+		if len(remaining.Messages) > 200 {
+			t.Fatalf("下一批 catchup_messages 单批须 ≤200, got %d", len(remaining.Messages))
 		}
 		for _, msg := range remaining.Messages {
 			if msg.Seq <= lastSeq {

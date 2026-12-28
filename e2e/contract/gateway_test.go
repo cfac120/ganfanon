@@ -158,11 +158,13 @@ func TestContract_GatewayProxyAndSSR(t *testing.T) {
 func TestContract_Dashboard(t *testing.T) {
 	// 四维排序的时间窗下界：只统计本轮订单，共享库里历史轮次的订单不参与分组。
 	windowStart := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	// 五卡统计的时间窗下界：早于本轮 fixture 构建起点，排除历史轮次数据（各卡不再靠历史行满足 ≥1）。
+	roundStart := time.Now().UTC().Add(-1 * time.Second).Format(time.RFC3339)
 	s := setupContract(t)
 	s.ensureSourcing(t)
 
 	t.Run("five_cards_and_external_states", func(t *testing.T) {
-		resp := s.get(t, s.fx.SeniorAdmin, "/api/v1/dashboard")
+		resp := s.get(t, s.fx.SeniorAdmin, "/api/v1/dashboard?start_time="+roundStart)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
 		m := mapOf(t, resp)
 		testkit.ExpectExactKeys(t, m, "order", "user", "product", "payment", "sourcing")
@@ -178,9 +180,12 @@ func TestContract_Dashboard(t *testing.T) {
 		} {
 			view := m[card].(map[string]any)
 			if got := intValue(t, view[field]); got < 1 {
-				t.Fatalf("%s.%s 须含本轮真实业务数据, got %d", card, field, got)
+				t.Fatalf("%s.%s 须含本轮真实业务数据（时间窗内）, got %d", card, field, got)
 			}
 		}
+		// 各卡内部一致性 + 本轮必有的分项（避免只看 ≥1 被历史行满足）：
+		// 订单卡 6 态计数之和 = total_orders，且本轮新建订单均 PENDING；产品卡本轮有 on_sale 产品；
+		// 用户卡 role_distribution 非空；支付卡本轮已创建支付单；寻源卡本轮有 OPEN 寻源单。
 		order := m["order"].(map[string]any)
 		dist, _ := order["status_distribution"].([]any)
 		if len(dist) != 6 {
@@ -191,15 +196,35 @@ func TestContract_Dashboard(t *testing.T) {
 			"ORDER_EXTERNAL_STATUS_IN_PRODUCTION": true, "ORDER_EXTERNAL_STATUS_SHIPPED": true,
 			"ORDER_EXTERNAL_STATUS_COMPLETED": true, "ORDER_EXTERNAL_STATUS_CANCELLED": true,
 		}
+		sumStatus := 0
+		pendingCount := 0
 		for _, row := range dist {
-			st := row.(map[string]any)["status"].(string)
+			rm := row.(map[string]any)
+			st := rm["status"].(string)
 			if !want[st] {
 				t.Fatalf("订单卡泄露内部细分态: %s", st)
 			}
 			delete(want, st)
+			cnt := intValue(t, rm["count"])
+			sumStatus += cnt
+			if st == "ORDER_EXTERNAL_STATUS_PENDING" {
+				pendingCount = cnt
+			}
 		}
 		if len(want) != 0 {
 			t.Fatalf("外部六态缺行: %v", want)
+		}
+		if totalOrders := intValue(t, order["total_orders"]); sumStatus != totalOrders {
+			t.Fatalf("外部六态计数之和 %d != total_orders %d", sumStatus, totalOrders)
+		}
+		if pendingCount < 1 {
+			t.Fatal("本轮新建订单应至少 1 张 PENDING（时间窗内统计）")
+		}
+		if roles, ok := m["user"].(map[string]any)["role_distribution"].(map[string]any); !ok || len(roles) == 0 {
+			t.Fatal("用户卡 role_distribution 不应为空")
+		}
+		if onSale := intValue(t, m["product"].(map[string]any)["on_sale_products"]); onSale < 1 {
+			t.Fatal("产品卡 on_sale_products 应 ≥1（本轮已上架产品）")
 		}
 		s.bind(t, "E2E-CT-GW-DASH", http.MethodGet, "/api/v1/dashboard")
 	})
@@ -401,6 +426,12 @@ func TestContract_AuditQuery(t *testing.T) {
 			if row["action"] != "login" || row["result"] != "success" {
 				t.Fatalf("审计筛选须精确匹配: action=%v result=%v", row["action"], row["result"])
 			}
+			// 条目字段集（GW5 唯一源 7 键，audit_id 不进响应）与 timestamp UTC。
+			testkit.ExpectExactKeys(t, row, "timestamp", "service", "user_id", "action", "resource", "result", "trace_id")
+			if _, ok := row["audit_id"]; ok {
+				t.Fatal("audit_id 只用于排序，不进响应（GW5）")
+			}
+			testkit.ExpectUTCFields(t, row, "timestamp")
 		}
 		s.bind(t, "E2E-CT-GW-AUDIT", http.MethodGet, "/api/v1/admin/audit-logs")
 	})
@@ -471,20 +502,37 @@ func TestContract_PublicOptionalIdentity(t *testing.T) {
 
 	t.Run("valid_token_region_and_language", func(t *testing.T) {
 		// 有效 token：公开价按 JWT region_id 计价、分类名按用户 language。
-		cust := s.fx.CustomerA
+		// 匿名价按默认区域（DEFAULT_REGION_ID=1）计价：若探测客户 region_id 恰为 1，登录价与匿名价
+		// 相同，「忽略 token 按默认区域计价」的实现也会通过——故专用客户取与区域 1 系数不同的区域。
+		regionID := 0
+		for id := 2; id <= 9; id++ {
+			if s.region[id] != s.region[1] {
+				regionID = id
+				break
+			}
+		}
+		if regionID == 0 {
+			t.Fatal("区域系数表中无与区域 1 系数不同的区域（前置失败）")
+		}
+		cust, _, err := testkit.RegisterCustomer(s.ctx, s.kit, s.f, "ctregionprice",
+			testkit.IdentitySpec{RegionID: regionID, Language: "zh"}, "")
+		if err != nil {
+			t.Fatalf("创建区域计价客户: %v", err)
+		}
 		anonResp := s.doAnon(t, http.MethodGet, "/api/v1/products/"+s.res.product.ProductID, nil, "")
 		testkit.ExpectStatus(t, anonResp, http.StatusOK)
 		authResp := s.do(t, cust, http.MethodGet, "/api/v1/products/"+s.res.product.ProductID, nil, "")
 		testkit.ExpectStatus(t, authResp, http.StatusOK)
 		anonPrice := publicPrice(t, anonResp)
 		authPrice := publicPrice(t, authResp)
-		want, err := testkit.RoundPrice2(s.res.product.Skus[0].BasePrice, s.region[cust.RegionID], s.quality[1])
+		want, err := testkit.RoundPrice2(s.res.product.Skus[0].BasePrice, s.region[regionID], s.quality[1])
 		if err != nil {
 			t.Fatalf("重算展示价: %v", err)
 		}
 		testkit.ExpectDecimalEqual(t, authPrice, want)
-		if anonPrice == authPrice && cust.RegionID != 1 {
-			t.Logf("匿名与登录价相同（区域系数恰同）：anon=%s auth=%s", anonPrice, authPrice)
+		if anonPrice == authPrice {
+			t.Fatalf("匿名价与登录价相同（region=%d 系数应异于默认区域 1）：anon=%s auth=%s",
+				regionID, anonPrice, authPrice)
 		}
 		// 分类名按迁移种子的 en/zh 文案独立核对；不能仅检查条数或与另一响应自比。
 		expectedNames := map[string]map[string]string{

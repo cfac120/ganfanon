@@ -34,12 +34,11 @@ func TestContract_RESTContract(t *testing.T) {
 // restSuccessCodes 逐端点断言 §九⑦ 的成功码：创建 201 仅 POST /auth/register；
 // 无体 204 共 15 个（逐条验无响应体）；其余登记端点默认 200 由各功能用例断言。
 func restSuccessCodes(t *testing.T, s *contractSetup) {
-	// 201：注册（经真实 PoP + OTP）。
+	// 201：注册（经真实 PoP + OTP）。响应字段集封闭清单由 journey IDN-008 承担（02 §7.1），
+	// 本套件只绑定 operation、不重复实现该维度（§8.1）。
 	t.Run("register_201", func(t *testing.T) {
 		resp := s.registerDisposableCustomer(t, "ct201")
 		testkit.ExpectStatus(t, resp, http.StatusCreated)
-		m := mapOf(t, resp)
-		testkit.ExpectExactKeys(t, m, "user_id", "role", "status", "cert_id", "sales_id", "sales_bind_fallback")
 		s.bind(t, "E2E-CT-REST-201", http.MethodPost, "/api/v1/auth/register")
 	})
 
@@ -129,6 +128,22 @@ func restSuccessCodes(t *testing.T, s *contractSetup) {
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				body := c.body
+				// 两个 OTP 发送端点与注册 OTP 共用同一邮箱的 60s 冷却/日 10 次闸门（纪律 2）：
+				// 发送前经 kit.Budget 取预算并等冷却，发送后登记完成时刻。
+				budgetEmail := ""
+				switch c.name {
+				case "otp_send":
+					budgetEmail = otpEmail2
+					if err := s.kit.Budget.AcquireOTP(budgetEmail, s.kit.RunID, testkit.OTPRegistration); err != nil {
+						t.Fatalf("注册 OTP 预算: %v", err)
+					}
+				case "password_reset_otp_send":
+					budgetEmail = resetEmail2
+					s.waitOTPCooldown(t, budgetEmail)
+					if err := s.kit.Budget.AcquireOTP(budgetEmail, s.kit.RunID, testkit.OTPReset); err != nil {
+						t.Fatalf("重置 OTP 预算: %v", err)
+					}
+				}
 				switch c.name {
 				case "change_password":
 					body = map[string]string{"old_password": cust2.PasswordValue(), "new_password": newPwd}
@@ -143,6 +158,11 @@ func restSuccessCodes(t *testing.T, s *contractSetup) {
 				}
 				testkit.ExpectStatus(t, resp, http.StatusNoContent)
 				testkit.ExpectNoBody(t, resp)
+				if budgetEmail != "" {
+					if err := s.kit.Budget.RecordOTPSendCompleted(budgetEmail); err != nil {
+						t.Fatalf("登记 OTP 完成时刻: %v", err)
+					}
+				}
 				if c.name == "supplier_status" {
 					// 恢复 active，供后续用例复用该一次性供应商。
 					back := s.do(t, s.admin, http.MethodPost, c.path, map[string]string{"status": "active"}, "")
@@ -160,6 +180,14 @@ func restSuccessCodes(t *testing.T, s *contractSetup) {
 func restPRUnreachableBlocked(t *testing.T, s *contractSetup) {
 	const tt = "./timetravel"
 	const dep = "依赖寻源截止后状态（阶段 12 回拨 deadline 并等真实 leader）"
+	// 截止前分支已在 PR 线执行的端点用默认文案；以下 4 个端点无截止前可达分支
+	// （前置分别为 QC_PASSED / SHIPPED / UNDER_REVIEW），绑定记录里只有 BLOCKED，文案须区分。
+	noPreDeadlineBranch := map[string]bool{
+		"/api/v1/orders/{id}/shipment":    true,
+		"/api/v1/orders/{id}/shipment/bl": true,
+		"/api/v1/orders/{id}/acceptance":  true,
+		"/api/v1/sourcing/{id}/select":    true,
+	}
 	postDeadline := []struct{ method, tmpl string }{
 		{http.MethodPost, "/api/v1/sourcing/{id}/bids"},
 		{http.MethodPost, "/api/v1/sourcing/{id}/select"},
@@ -187,12 +215,16 @@ func restPRUnreachableBlocked(t *testing.T, s *contractSetup) {
 		{http.MethodPost, "/api/v1/cashier/{payment_no}/cancel"},
 	}
 	for _, op := range postDeadline {
-		s.bindBlocked(t, "E2E-CT-REST-BLK-TT", op.method, op.tmpl, tt,
-			dep+"；本 operation 的截止前分支已在 PR 线执行")
+		reason := dep + "；本 operation 的截止前分支已在 PR 线执行"
+		if noPreDeadlineBranch[op.tmpl] {
+			reason = dep + "；本 operation 无截止前可达分支（前置 QC_PASSED / SHIPPED / UNDER_REVIEW），全部结论由 ./timetravel 回填"
+		}
+		s.bindBlocked(t, "E2E-CT-REST-BLK-TT", op.method, op.tmpl, tt, reason)
 	}
 	// 截止后才可达端点的**响应字段集**同样随操作一并待回填（§8.1 封闭清单硬判据）。
 	for _, op := range []struct{ method, tmpl, fields string }{
 		{http.MethodPost, "/api/v1/orders/{id}/shipment", "{order_id,status,vessel_name,voyage_no,container_no,etd,bl_object_key}"},
+		{http.MethodPost, "/api/v1/orders/{id}/shipment/bl", "{order_id,status,bl_object_key}"},
 		{http.MethodPost, "/api/v1/orders/{id}/production", "OR11 详情字段集"},
 		{http.MethodPost, "/api/v1/orders/{id}/progress", "OR11 详情字段集"},
 		{http.MethodPost, "/api/v1/orders/{id}/qc", "OR11 详情字段集"},
@@ -201,6 +233,23 @@ func restPRUnreachableBlocked(t *testing.T, s *contractSetup) {
 	} {
 		s.bindBlocked(t, "E2E-CT-REST-FIELDS-TT", op.method, op.tmpl, tt,
 			"响应字段集 "+op.fields+" 的精确键集合断言须截止后状态（阶段 12 回填）")
+	}
+	// OR20 ①②③④ 四类运维端点的响应字段集（命中行与写响应须注入/回拨后回填）。
+	s.bindBlocked(t, "E2E-CT-REST-FIELDS-DIS", http.MethodGet, "/api/v1/admin/ops/saga-compensations",
+		"./disruptive", "OR20 ① 列表项字段集 {id,order_no,action,payment_biz_no,reason,attempts,status} 须注入补偿失败命中行（阶段 12）；PR 线只验信封与分页")
+	s.bindBlocked(t, "E2E-CT-REST-FIELDS-DIS", http.MethodPost, "/api/v1/admin/ops/saga-compensations/{id}/replay",
+		"./disruptive", "OR20 ① replay 响应 {replayed,id} 须注入补偿失败命中行（阶段 12）")
+	s.bindBlocked(t, "E2E-CT-REST-FIELDS-TT", http.MethodGet, "/api/v1/admin/ops/stuck-orders",
+		"./timetravel", "OR20 ③ 列表项字段集 {order_id,order_no,status,created_at,stuck_since} 须按 EV8 回拨构造命中行（阶段 12）；PR 线只验信封与分页")
+	s.bindBlocked(t, "E2E-CT-REST-FIELDS-TT", http.MethodPost, "/api/v1/admin/ops/stuck-orders/{id}/finish",
+		"./timetravel", "OR20 ③ finish 响应 {order_id,status} 须回拨 shipped_at >30d 后构造（阶段 12）")
+	for _, svc := range deadLetterServices {
+		s.bindBlocked(t, "E2E-CT-REST-FIELDS-DIS", http.MethodGet,
+			"/api/v1/admin/ops/"+svc+"/dead-letters", "./disruptive",
+			"OR20 ④ 列表项字段集 {id,source,event_id,event_type,topic,consumer_group,payload,error_message,delivery_attempts,trace_context,created_at,moved_at,replayable} 须注入真实死信命中行（阶段 12）；PR 线只验信封与分页")
+		s.bindBlocked(t, "E2E-CT-REST-FIELDS-DIS", http.MethodPost,
+			"/api/v1/admin/ops/"+svc+"/dead-letters/{id}/replay", "./disruptive",
+			"OR20 ④ replay 响应 {replayed,id,source,degraded} 须注入真实死信命中行（阶段 12）")
 	}
 	// ② 需时间回拨：卡单命中行与人工完结。
 	s.bindBlocked(t, "E2E-CT-REST-BLK-TT", http.MethodGet, "/api/v1/admin/ops/stuck-orders", tt,
@@ -221,5 +270,5 @@ func restPRUnreachableBlocked(t *testing.T, s *contractSetup) {
 	s.bindBlocked(t, "E2E-CT-REST-BLK-DIS", http.MethodPost, "/api/v1/admin/ops/saga-compensations/{id}/replay",
 		"./disruptive", "命中行与重放须注入补偿失败（阶段 12）；列表信封与分页已在 PR 线执行")
 	s.bindBlocked(t, "E2E-CT-REST-BLK-DIS", http.MethodGet, "/api/v1/admin/coupons/stats", "./disruptive",
-		"expired_count>0 须 PR10 每日快速路径产生 status='expired' 实例后回填；PR 线只验信封与其余计数")
+		"expired_count>0 须 PR10 每日快速路径产生 status='expired' 实例后回填（阶段 12）；PR 线已验封闭清单字段集、信封与分页三态、issued/used 计数")
 }

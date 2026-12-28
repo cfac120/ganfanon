@@ -207,7 +207,7 @@ func TestTimetravel_SourcingReminder8(t *testing.T) {
 		t.Fatalf("计算 snapshot_price: %v", err)
 	}
 	items := []testkit.OrderItemInput{{SkuID: pf.Skus[0].SKUID, Qty: 1, SnapshotPrice: price}}
-	f, err := testkit.NewFactory(kit.RunID)
+	f, err := testkit.NewFactoryForKit(kit)
 	if err != nil {
 		t.Fatalf("构造工厂: %v", err)
 	}

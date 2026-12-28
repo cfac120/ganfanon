@@ -140,6 +140,12 @@ func restProductOps(t *testing.T, s *contractSetup) {
 			t.Fatalf("回流: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		// §9.2 回流响应（封闭清单，按 kind 二选一）：gallery → 4 键；promotion-media 仅 gallery。
+		mr := mapOf(t, resp)
+		testkit.ExpectExactKeys(t, mr, "object_key", "thumbnail_object_key", "thumbnail_url", "usable")
+		if mr["usable"] != true {
+			t.Fatalf("合规回流应 usable=true: %v", mr["usable"])
+		}
 		if err := testkit.ReleasePresign(s.kit.Budget, s.admin.UserID); err != nil {
 			t.Fatalf("释放预签名预算: %v", err)
 		}
@@ -194,10 +200,17 @@ func restProductOps(t *testing.T, s *contractSetup) {
 			"template_id": regionTpl,
 		}, s.fx.CustomerA.UserID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		// §9.2 发券响应（封闭清单）：{issued_count, coupon_ids[]}。
+		regionMap := mapOf(t, resp)
+		testkit.ExpectExactKeys(t, regionMap, "issued_count", "coupon_ids")
 		var regionReceipt struct {
-			CouponIDs []string `json:"coupon_ids"`
+			IssuedCount int      `json:"issued_count"`
+			CouponIDs   []string `json:"coupon_ids"`
 		}
 		testkit.DecodeJSON(t, resp, &regionReceipt)
+		if regionReceipt.IssuedCount != len(regionReceipt.CouponIDs) {
+			t.Fatalf("issued_count=%d 与 coupon_ids 长度 %d 不一致", regionReceipt.IssuedCount, len(regionReceipt.CouponIDs))
+		}
 		issued := map[string]bool{}
 		for _, id := range regionReceipt.CouponIDs {
 			issued[id] = true
@@ -219,6 +232,17 @@ func restProductOps(t *testing.T, s *contractSetup) {
 
 		resp = s.do(t, s.admin, http.MethodGet, "/api/v1/admin/coupons/stats", nil, "")
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		// §9.2 coupons/stats 响应（封闭清单）：{items:[{template_id, issued_count, used_count, expired_count}], total, page, page_size}。
+		statsMap := mapOf(t, resp)
+		testkit.ExpectExactKeys(t, statsMap, "items", "total", "page", "page_size")
+		statItems := itemsOf(t, resp)
+		if len(statItems) == 0 {
+			t.Fatal("本轮已建券模板并发放，券统计 items 不应为空（否则精确键集合断言空转）")
+		}
+		for _, it := range statItems {
+			testkit.ExpectExactKeys(t, it.(map[string]any),
+				"template_id", "issued_count", "used_count", "expired_count")
+		}
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodGet, "/api/v1/admin/coupons/stats")
 
 		resp = s.do(t, s.admin, http.MethodGet, "/api/v1/admin/coupons/usages?page=1&page_size=20", nil, "")

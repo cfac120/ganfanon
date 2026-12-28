@@ -22,6 +22,9 @@
   struct_field_leak       Go 结构体 %+v / %#v 形态的敏感字段（键名以 Token / Password / Secret / OTP /
                           Signature / PrivateKey / Credential 结尾）值未脱敏——断言失败处 t.Fatalf("%+v", v)
                           会把带 pay_token / access_token 的结构体原样打进测试输出，JSON 键值规则识别不了。
+  map_value_leak          Go map %v 形态的敏感键（snake_case：pay_token / access_token / password 等）
+                          无引号 key:value 值未脱敏（如 map[... pay_token:64hex ...]）——与 token_key 同为
+                          引号规则的盲区。
   otp_code_beside_email   与 email 同行的 6 位数字 code（OTP 在请求体里的键名是 code）。
   unmasked_email          本地部分未掩码的邮箱（掩码形态为 x***@）。
   canary                  --canary 文件列出的精确值（可选；值不回显）。
@@ -84,6 +87,15 @@ PATTERNS: dict[str, re.Pattern[str]] = {
         r"(?<![A-Za-z0-9_])[A-Za-z]*(?:Token|Password|Passwd|Pwd|Secret|Otp|OTP|Signature|PrivateKey|Credential)"
         r"""["']?\s*[:=]\s*["']?(?!\[REDACTED])(?![A-Za-z0-9_]+["']?\s*[:=])[A-Za-z0-9+/=_.\-]{8,}"""
     ),
+    # Go map %v 形态：无引号 snake_case 键 + 冒号 + 非空值（如 map[amount:31.50 pay_token:64hex]）。
+    # 键名限定为敏感凭据词（不匹配普通字段）；引号包裹的 JSON 形态由 token_key/secret_key 负责。
+    "map_value_leak": re.compile(
+        r"(?<![A-Za-z0-9_\"])(?:access_token|refresh_token|id_token|pay_token|"
+        r"new_password|old_password|password|passwd|otp_code|verification_code|"
+        r"pop_signature|private_key|secret_key|api_key|client_secret|smtp_password|"
+        r"authorization|set-cookie|cookie)"
+        r"\s*:\s*(?!\[REDACTED])([A-Za-z0-9+/=_.\-]{8,})"
+    ),
 }
 CHECKS = list(PATTERNS) + ["otp_code_beside_email", "unmasked_email", "canary"]
 
@@ -118,6 +130,10 @@ SELFTEST_DIRTY = [
     ("struct_field_leak", "order_pay_test.go:34: 收银台字段不符: {PaymentNo:PAY1 Amount:100.00 PayToken:0123456789abcdef0123 OrderID:6f1c}"),
     ("struct_field_leak", 'login_test.go:9: token 不符: main.loginTokens{AccessToken:"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.c2lnbmF0dXJlIn0", RefreshToken:"rtn-0123456789"}'),
     ("struct_field_leak", "staff.go: Password:Xk9aBc2dEf3gH4i5 Role:sales"),
+    # Go map %v 形态（无引号 key:value）。
+    ("map_value_leak", "order_pay_test.go:34: 收银台字段不符: map[amount:31.50 pay_token:0123456789abcdef0123 payment_no:PAY1]"),
+    ("map_value_leak", "login_test.go:9: map[access_token:eyJhbGciOiJIUzI1NiJ9 refresh_token:rtn-0123456789]"),
+    ("map_value_leak", "credit_test.go:3: map[password:Xk9aBc2dEf3gH4i5]"),
 ]
 SELFTEST_CLEAN = [
     r'{"method":"POST","path":"/api/v1/auth/login","status":200,"body":"{\"access_token\":\"[REDACTED]\",\"expires_in\":900,\"must_change_password\":true,\"refresh_token\":\"[REDACTED]\"}"}',
@@ -135,6 +151,9 @@ SELFTEST_CLEAN = [
     "order_pay_test.go:34: 收银台字段不符: {PaymentNo:PAY1 Amount:100.00 PayToken:[REDACTED] OrderID:6f1c MustChangePassword:true TokenCount:2}",
     'staff.go:12: {Email:c***@e2e.invalid MustChangePassword:false OldPassword: NewPassword: Status:active}',
     'order_create.go:40: {"must_change_password":false,"sales_bind_fallback":false,"message":"authorization token required"}',
+    "map[payment_no:PAY1 status:INIT pay_token:[REDACTED]]",
+    "map[amount:31.50 currency_code:USD status:SUCCESS]",
+    "map[password_policy:length_10 message:authorization token required]",
 ]
 
 

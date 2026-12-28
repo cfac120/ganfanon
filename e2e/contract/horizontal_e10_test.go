@@ -417,7 +417,22 @@ func TestContract_HorizontalE10(t *testing.T) {
 			t.Fatalf("BindBlocked: %v", err)
 		}
 		// ⑩ 黑盒无法稳定构造（须 ConfirmPay 在飞时取消）→ 证据来源 INTEGRATION，
-		// 由 order 集成版 TestCancel_PaymentRace 承接；同 commit 证据回填前该行结论 NOT_RUN（台账 C.6）。
+		// 由 order 集成版 TestCancel_PaymentRace 承接（断言 409、E10⑩ 精确 message 与订单不落终态）。
+		// 随轮落证据登记：commit 与「services/ 未改」由 CoverageBinding 的对账核验，此处登记承接用例与
+		// 证据位置供阶段 12/14 追溯；当前登记证据为 commit 96a3eea 本地运行（workspace_clean=false，
+		// 纪律 9 记为偏离；96a3eea..当前 HEAD 的 services/ pkg/ proto/ 无差异）。
+		if err := kit.SaveState(testkit.StateCurrent, "e10_10_integration", "E10⑩", map[string]any{
+			"result":          "cancel blocked while payment in flight (409)",
+			"source":          "INTEGRATION",
+			"test":            "TestCancel_PaymentRace",
+			"group":           "services/order-svc/internal/integration",
+			"evidence":        "tmp/e2e/s8-integration-evidence.json",
+			"evidence_commit": "96a3eea16532d42ce86d9b6fea3ba69777e1c3ab",
+			"workspace_clean": false,
+			"note":            "同 commit CI/本地证据按纪律 9 登记；services/ pkg/ proto/ 在 96a3eea..当前 HEAD 无差异",
+		}); err != nil {
+			t.Fatalf("登记 E10⑩ 集成证据: %v", err)
+		}
 	})
 
 	// ① 每日上限：取后台序列结果（前 10 次 204，第 11 次 429 + 登记文案）。

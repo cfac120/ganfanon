@@ -102,6 +102,9 @@ func NewFactory(runID string) (*Factory, error) {
 // NewFactoryForKit 在保留完整 RunID 的同时，按测试进程分配独立的序号起点。
 // journey/contract 等包在不同 go test 进程中运行时，进程内共享计数无法避免跨包重号；
 // 包级偏移让邮箱、工号、消息 ID 与幂等键仍含完整 RunID 且跨包唯一。
+// 「不同进程不撞块」是概率性保证（1e6 个块、块长 1e6；k 个进程碰撞概率约 k²/2e6，
+// 撞块表现为建员工/邮箱/幂等键的唯一键冲突或超长——响亮失败，不静默通过），
+// 且隐含每进程序号消耗 <1e6。
 func NewFactoryForKit(kit *Kit) (*Factory, error) {
 	if kit == nil || kit.RunID == "" {
 		return nil, fmt.Errorf("工厂 Kit/RunID 不能为空")

@@ -215,6 +215,16 @@ func PresignMedia(ctx context.Context, kit *Kit, admin *Actor, bucket, productID
 		_ = ReleasePresign(kit.Budget, admin.UserID)
 		return nil, fmt.Errorf("解码预签名响应: %w", err)
 	}
+	// 封闭清单（§9.2）：{object_key, upload_url, expires_at}（缺键/多键均拒绝；只报键名不打印 body）。
+	var presignMap map[string]any
+	if err := json.Unmarshal(resp.Body, &presignMap); err != nil {
+		_ = ReleasePresign(kit.Budget, admin.UserID)
+		return nil, fmt.Errorf("解码预签名字段集: %w", err)
+	}
+	if err := CheckExactKeys(presignMap, "object_key", "upload_url", "expires_at"); err != nil {
+		_ = ReleasePresign(kit.Budget, admin.UserID)
+		return nil, fmt.Errorf("预签名响应: %w", err)
+	}
 	if err := CheckISO8601UTC(pr.ExpiresAt); err != nil {
 		_ = ReleasePresign(kit.Budget, admin.UserID)
 		return nil, fmt.Errorf("预签名 expires_at: %w", err)
@@ -265,6 +275,21 @@ func UploadMediaOK(ctx context.Context, kit *Kit, admin *Actor, bucket, productI
 	}
 	if err := CheckStatus(resp, http.StatusOK); err != nil {
 		return nil, fmt.Errorf("回流: %w", err)
+	}
+	// 封闭清单（§9.2）：按 kind 二选一——gallery → {object_key, thumbnail_object_key,
+	// thumbnail_url, usable}；detail → {object_key, detail_object_key, detail_url, usable}。
+	var rawMap map[string]any
+	if err := json.Unmarshal(resp.Body, &rawMap); err != nil {
+		return nil, fmt.Errorf("解码回流字段集: %w", err)
+	}
+	if kind == "detail" {
+		if err := CheckExactKeys(rawMap, "object_key", "detail_object_key", "detail_url", "usable"); err != nil {
+			return nil, fmt.Errorf("回流响应: %w", err)
+		}
+	} else {
+		if err := CheckExactKeys(rawMap, "object_key", "thumbnail_object_key", "thumbnail_url", "usable"); err != nil {
+			return nil, fmt.Errorf("回流响应: %w", err)
+		}
 	}
 	var out struct {
 		ObjectKey    string  `json:"object_key"`
