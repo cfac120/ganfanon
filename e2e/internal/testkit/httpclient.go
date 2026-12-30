@@ -64,7 +64,8 @@ type Business429Case struct {
 }
 
 var allowedBusiness429Tests = map[string]struct{}{
-	"TestContract_HorizontalE10": {},
+	"TestContract_HorizontalE10":         {},
+	"TestResilience_IdempotencyBehavior": {},
 }
 
 func (c Business429Case) validate(actualTestName string) error {
@@ -258,6 +259,11 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 			}
 		} else if err := c.rl.Wait(ctx, c.userID); err != nil {
 			return nil, fmt.Errorf("限速等待: %w", err)
+		}
+	}
+	if gate, ok := ctx.Value(salvoGateKey{}).(*salvoGate); ok && gate != nil {
+		if err := gate.wait(ctx); err != nil {
+			return nil, fmt.Errorf("齐射起跑闸: %w", err)
 		}
 	}
 

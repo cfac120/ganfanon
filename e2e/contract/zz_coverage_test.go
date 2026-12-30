@@ -33,17 +33,21 @@ const directEvidenceIndexRel = "tmp/e2e/s8-direct/evidence.json"
 // directGroupCmd 是每组直接证据必须执行的命令（与 tools/rpc_evidence.py 的 RUNS 一致）。
 // 索引里的 cmd 与此不符即拒绝：防止「跑过别的命令」的日志被当作该组的同 commit 直接证据。
 var directGroupCmd = map[string]string{
-	"user":     "cd services/user-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
-	"product":  "cd services/product-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
-	"order":    "cd services/order-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
-	"sourcing": "cd services/sourcing-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
-	"ca":       "cd services/ca-svc && GOPROXY=off go test -json -race -count=1 ./internal/certificate ./internal/contract",
-	"payment":  "cd services/payment-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m ./internal/integration",
+	"user":    "cd services/user-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
+	"product": "cd services/product-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
+	// 阶段 9 第 6 类：支付随机性使外部 RedeemCoupon 可能先后发生，确定性并发由 product 集成承接。
+	"product-integration": "cd services/product-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m -run '^TestIntegration_ConcurrentRedeem$' ./internal/integration",
+	"order":               "cd services/order-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
+	"sourcing":            "cd services/sourcing-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
+	"ca":                  "cd services/ca-svc && GOPROXY=off go test -json -race -count=1 ./internal/certificate ./internal/contract",
+	"payment":             "cd services/payment-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m ./internal/integration",
 	// 仅集成覆盖的 RPC（见 rpcEvidenceRows）与 E10⑩（03 §8.4）：点名承接的集成测试函数，逐轮重取。
 	"ca-integration":    "cd services/ca-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m -run '^TestIntegration_GetCertificate$' ./internal/certificate",
 	"order-integration": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m -run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$' ./internal/integration",
 	// GW2④（03 §8.3）：上游截断 / 502/504 确定性故障的 gateway 集成证据，逐轮重取。
 	"gateway": "cd services/gateway && GOPROXY=off go test -json -short -race -count=1 -run '^TestProxy_UpstreamFailures$' ./internal/integration",
+	// 阶段 9 第 8 类：并发首条 WS 消息的 notify 集成证据（WS 帧无逐帧 tracing，并发语义由此承接），逐轮重取。
+	"notify": "cd services/notify-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m -run '^TestMust_ConversationConcurrentCreate$' ./internal/integration",
 }
 
 type directEvidenceRun struct {
@@ -292,9 +296,10 @@ func rpcServiceGroup(rpc string) string {
 
 // e2eTestPackages 是 evidence_tests 可引用的套件包：顶层用例名前缀 → e2e 下的包目录。
 var e2eTestPackages = map[string]string{
-	"TestContract_": "contract",
-	"TestJourney_":  "journey",
-	"TestSmoke_":    "smoke",
+	"TestContract_":   "contract",
+	"TestJourney_":    "journey",
+	"TestSmoke_":      "smoke",
+	"TestResilience_": "resilience",
 }
 
 // declaredTestNames 解析 e2e 各包的 _test.go，返回「包目录 → 顶层用例名与字面量子用例名集合」。

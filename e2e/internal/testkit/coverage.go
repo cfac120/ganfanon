@@ -116,6 +116,30 @@ func (k *Kit) BindBlocked(caseID, method, path, profile, dependency string) erro
 	})
 }
 
+// BindBehavior 登记某 operation 的「重放/并发行为结论」绑定（阶段 9 第 11 类）：证据来源 E2E，
+// 结论留空，由覆盖报告把 evidenceTests 列出的 resilience 子用例本轮 go test 结果对账得出
+// （与 BindRPCExternal 同口径——不得在绑定时预写 PASS）。映射表仍单一事实源于阶段 8
+// contract/idempotency_mapping_test.go，本绑定只把每个写端点指向承接其行为结论的 resilience 子用例。
+func (k *Kit) BindBehavior(caseID, method, path string, evidenceTests []string, evidenceRef string) error {
+	if caseID == "" {
+		return fmt.Errorf("coverage.BindBehavior: 用例 ID 不能为空")
+	}
+	if !isRegisteredOperation(method, path) {
+		return fmt.Errorf("coverage.BindBehavior: %s %s 不在阶段 0 operation 清单内", method, path)
+	}
+	tests, err := normalizeEvidenceTests(evidenceTests)
+	if err != nil {
+		return fmt.Errorf("coverage.BindBehavior: %w", err)
+	}
+	if evidenceRef == "" {
+		return fmt.Errorf("coverage.BindBehavior: 须附行为结论依据（需求编号）")
+	}
+	return k.appendCoverage(CoverageRecord{
+		Kind: coverageKindOperation, CaseID: caseID, Method: method, Path: path,
+		EvidenceLevel: EvidenceE2E, EvidenceTests: tests, EvidenceRef: evidenceRef,
+	})
+}
+
 // BindRPCExternal 按覆盖台账 F 落账「有真实外部观察路径」的 RPC（全名 package.service/method，
 // 证据来源 BOTH）。E2E 半侧由 evidenceTests 列出的用例/子用例在本轮通过来证明：**结论留空**，
 // 由覆盖报告把本记录与 `go test -json` 结果对账得出（与 operation 同口径——不得在 Bind 时预先

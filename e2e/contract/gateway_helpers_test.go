@@ -244,7 +244,7 @@ func (s *contractSetup) buildDashboardGroups(t *testing.T) {
 		s.newOrder(t, cust, s.res.product)
 	}
 	s.newOrder(t, fx.CustomerC, s.res.product)
-	sales3, err := testkit.CreateEmployee(ctx, kit, fx.SeniorAdmin, s.f, roleSales, "ctdash-s3", testkit.IdentitySpec{})
+	sales3, err := testkit.CreateEmployee(ctx, kit, fx.SeniorAdmin, s.f, roleSales, "ctdash-s3", testkit.IdentitySpec{Language: "en"})
 	if err != nil {
 		t.Fatalf("新建销售: %v", err)
 	}

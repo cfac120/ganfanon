@@ -139,6 +139,10 @@ func (of *OrderFlow) MatchesPaymentCredentials(paymentNo, payToken, expireAt str
 	return of.PaymentNo == paymentNo && of.payToken == payToken && of.ExpireAt == expireAt
 }
 
+// PayTokenValue 返回当前 pay_token（仅内存持有）。仅供并发 confirm / 重开负向用例构造请求；
+// 绝不入证据/日志（GC46）。
+func (of *OrderFlow) PayTokenValue() string { return of.payToken }
+
 // GetContract 取合同（CR5）。
 func (of *OrderFlow) GetContract(ctx context.Context) (*ContractView, error) {
 	resp, err := of.Customer.Do(ctx, RequestSpec{Method: http.MethodGet, Path: "/api/v1/orders/" + of.OrderID + "/contract", BusinessID: of.OrderID})

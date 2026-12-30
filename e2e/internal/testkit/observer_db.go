@@ -331,6 +331,16 @@ func (o *Observers) OrderByID(ctx context.Context, orderID string) (*OrderRow, b
 	return &r, true, nil
 }
 
+// OrderNoByID 只读读取订单号（OR18 并发不重号断言用）。行不存在返回错误。
+func (o *Observers) OrderNoByID(ctx context.Context, orderID string) (string, error) {
+	var no string
+	err := o.dbs["order"].QueryRowContext(ctx, "SELECT order_no FROM orders WHERE id = ?", orderID).Scan(&no)
+	if err != nil {
+		return "", fmt.Errorf("查订单号: %w", err)
+	}
+	return no, nil
+}
+
 // CouponInstanceRow 只读读取券实例状态/有效期快照（PR16/PR19 断言用）。
 type CouponInstanceRow struct {
 	Status       string
@@ -354,6 +364,45 @@ func (o *Observers) CouponInstanceByID(ctx context.Context, couponID string) (*C
 		return nil, false, fmt.Errorf("查券实例: %w", err)
 	}
 	return &r, true, nil
+}
+
+// CouponUsageRow 只读读取核销记录（PR17/PR18/PR19 断言用）。
+type CouponUsageRow struct {
+	ID               string
+	CouponInstanceID string
+	OrderID          string
+	CustomerID       string
+	IdempotencyKey   string
+	CouponAmount     string
+}
+
+// CouponUsagesByCoupon 按券实例只读查核销记录（used 时恰 1 行；回滚后删除）。
+func (o *Observers) CouponUsagesByCoupon(ctx context.Context, couponInstanceID string) ([]CouponUsageRow, error) {
+	rows, err := o.dbs["product"].QueryContext(ctx,
+		`SELECT id, coupon_instance_id, order_id, customer_id, idempotency_key, coupon_amount FROM coupon_usages WHERE coupon_instance_id = ?`, couponInstanceID)
+	if err != nil {
+		return nil, fmt.Errorf("查核销记录: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CouponUsageRow
+	for rows.Next() {
+		var r CouponUsageRow
+		if err := rows.Scan(&r.ID, &r.CouponInstanceID, &r.OrderID, &r.CustomerID, &r.IdempotencyKey, &r.CouponAmount); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CouponInstanceCountByTemplate 只读统计某模板已发放实例数（PR14 配额不超发断言用）。
+func (o *Observers) CouponInstanceCountByTemplate(ctx context.Context, templateID string) (int, error) {
+	var n int
+	err := o.dbs["product"].QueryRowContext(ctx, "SELECT COUNT(*) FROM coupon_instances WHERE template_id = ?", templateID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("统计模板实例: %w", err)
+	}
+	return n, nil
 }
 
 // SourcingRequestRow 只读读取寻源单状态/截止/受邀集合（S1/S2/S4 断言用）。
@@ -439,6 +488,36 @@ func (o *Observers) SignatureSignedIP(ctx context.Context, orderID string) (stri
 	return signedIP.String, true, nil
 }
 
+// SignatureCountByOrder 只读统计某订单签章行数（CT8 order_id UNIQUE，重放不新增）。
+func (o *Observers) SignatureCountByOrder(ctx context.Context, orderID string) (int, error) {
+	var n int
+	err := o.dbs["ca"].QueryRowContext(ctx, "SELECT COUNT(*) FROM signatures WHERE order_id = ?", orderID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("统计签章行: %w", err)
+	}
+	return n, nil
+}
+
+// UserStatusByID 只读读取用户状态（U20 审核终态断言用）。行不存在返回错误。
+func (o *Observers) UserStatusByID(ctx context.Context, userID string) (string, error) {
+	var status string
+	err := o.dbs["user"].QueryRowContext(ctx, "SELECT status FROM users WHERE id = ?", userID).Scan(&status)
+	if err != nil {
+		return "", fmt.Errorf("查用户状态: %w", err)
+	}
+	return status, nil
+}
+
+// UserCountByEmail 只读统计某邮箱的 users 行数（① email 唯一约束重放不新增断言用）。
+func (o *Observers) UserCountByEmail(ctx context.Context, email string) (int, error) {
+	var n int
+	err := o.dbs["user"].QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email = ?", email).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("统计邮箱用户行: %w", err)
+	}
+	return n, nil
+}
+
 // UserExistsByEmail 只读判断 user_db 是否存在该邮箱的 users 行（PoP 负向「不落 users 行」断言）。
 func (o *Observers) UserExistsByEmail(ctx context.Context, email string) (bool, error) {
 	db := o.dbs["user"]
@@ -485,6 +564,110 @@ func (o *Observers) UserEmailByID(ctx context.Context, userID string) (string, e
 		return "", fmt.Errorf("查用户邮箱: %w", err)
 	}
 	return email, nil
+}
+
+func (o *Observers) CouponTemplateCountByName(ctx context.Context, name string) (int, error) {
+	var n int
+	err := o.dbs["product"].QueryRowContext(ctx, "SELECT COUNT(*) FROM coupon_templates WHERE name = ?", name).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("统计券模板名称行数: %w", err)
+	}
+	return n, nil
+}
+
+func (o *Observers) CouponTemplateNameByID(ctx context.Context, id string) (string, error) {
+	var name string
+	err := o.dbs["product"].QueryRowContext(ctx, "SELECT name FROM coupon_templates WHERE id = ?", id).Scan(&name)
+	if err != nil {
+		return "", fmt.Errorf("读券模板名称: %w", err)
+	}
+	return name, nil
+}
+
+func (o *Observers) ProductCountByPattern(ctx context.Context, pattern string) (int, error) {
+	var n int
+	err := o.dbs["product"].QueryRowContext(ctx, "SELECT COUNT(*) FROM products WHERE pattern = ?", pattern).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("统计产品花色行数: %w", err)
+	}
+	return n, nil
+}
+
+type SourcingBidRow struct {
+	QuoteAmount   string
+	QuoteLeadDays int
+}
+
+func (o *Observers) SourcingBidBySupplier(ctx context.Context, sourcingID, supplierID string) (SourcingBidRow, int, error) {
+	var row SourcingBidRow
+	err := o.dbs["sourcing"].QueryRowContext(ctx,
+		"SELECT quote_amount, quote_lead_days FROM bids WHERE sourcing_id = ? AND supplier_id = ?", sourcingID, supplierID).
+		Scan(&row.QuoteAmount, &row.QuoteLeadDays)
+	if err != nil {
+		return SourcingBidRow{}, 0, fmt.Errorf("查供应商报价: %w", err)
+	}
+	var count int
+	if err := o.dbs["sourcing"].QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM bids WHERE sourcing_id = ? AND supplier_id = ?", sourcingID, supplierID).Scan(&count); err != nil {
+		return SourcingBidRow{}, 0, fmt.Errorf("统计供应商报价行数: %w", err)
+	}
+	return row, count, nil
+}
+
+// TransactionRow 只读读取上游支付单（PAY5 幂等/重开断言用）。
+type TransactionRow struct {
+	PaymentNo   string
+	BizNo       string
+	Seq         int
+	PaymentType string
+	Status      string
+}
+
+// TransactionsByOrder 按 order_id 只读查全部上游支付单（seq 升序）。
+func (o *Observers) TransactionsByOrder(ctx context.Context, orderID string) ([]TransactionRow, error) {
+	rows, err := o.dbs["payment"].QueryContext(ctx,
+		`SELECT payment_no, biz_no, seq, payment_type, status FROM transactions WHERE order_id = ? ORDER BY payment_type, seq`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("查上游支付单: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []TransactionRow
+	for rows.Next() {
+		var r TransactionRow
+		if err := rows.Scan(&r.PaymentNo, &r.BizNo, &r.Seq, &r.PaymentType, &r.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// OrderPaymentRow 只读读取订单支付台账行（PAY17 重开 seq 断言用）。
+type OrderPaymentRow struct {
+	PaymentType string
+	Seq         int
+	BizNo       string
+	PaymentNo   *string
+	Status      string
+}
+
+// OrderPaymentsByOrder 按 order_id 只读查支付台账（seq 升序）。
+func (o *Observers) OrderPaymentsByOrder(ctx context.Context, orderID string) ([]OrderPaymentRow, error) {
+	rows, err := o.dbs["order"].QueryContext(ctx,
+		`SELECT payment_type, seq, biz_no, payment_no, status FROM order_payments WHERE order_id = ? ORDER BY payment_type, seq`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("查支付台账: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OrderPaymentRow
+	for rows.Next() {
+		var r OrderPaymentRow
+		if err := rows.Scan(&r.PaymentType, &r.Seq, &r.BizNo, &r.PaymentNo, &r.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 type OrderSideEffects struct {
@@ -570,7 +753,12 @@ type OutboxEvent struct {
 }
 
 func (o *Observers) OutboxEventsByType(ctx context.Context, aggregateID, eventType string) ([]OutboxEvent, error) {
-	rows, err := o.dbs["order"].QueryContext(ctx, `SELECT id, event_type, payload, published_at FROM outbox
+	return o.OutboxEventsByTypeIn(ctx, "order", aggregateID, eventType)
+}
+
+// OutboxEventsByTypeIn 按指定服务库（order/user/sourcing 三服务持 outbox）查某聚合某类型事件。
+func (o *Observers) OutboxEventsByTypeIn(ctx context.Context, dbSvc, aggregateID, eventType string) ([]OutboxEvent, error) {
+	rows, err := o.dbs[dbSvc].QueryContext(ctx, `SELECT id, event_type, payload, published_at FROM outbox
 		WHERE aggregate_id = ? AND event_type = ? ORDER BY created_at, id`, aggregateID, eventType)
 	if err != nil {
 		return nil, fmt.Errorf("查 Outbox 事件: %w", err)
@@ -608,6 +796,15 @@ func (o *Observers) ProductCreatedAt(ctx context.Context, productID string) (tim
 		return time.Time{}, fmt.Errorf("查产品创建时刻: %w", err)
 	}
 	return ts, nil
+}
+
+func (o *Observers) MediaCountByObjectKey(ctx context.Context, objectKey string) (int, error) {
+	var n int
+	err := o.dbs["product"].QueryRowContext(ctx, "SELECT COUNT(*) FROM media WHERE object_key = ?", objectKey).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("统计媒体对象键行数: %w", err)
+	}
+	return n, nil
 }
 
 func (o *Observers) MediaByObjectKey(ctx context.Context, objectKey string) (MediaRow, bool, error) {

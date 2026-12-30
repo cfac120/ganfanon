@@ -132,11 +132,14 @@ func (k *Kit) WaitAuditLog(ctx context.Context, what, businessID string, must ma
 	return last, nil
 }
 
-// JaegerSpan 是 Jaeger span 的只读断言视图。
+// JaegerSpan 是 Jaeger span 的只读断言视图。StartTime/Duration 供阶段 9 竞态重叠证据
+// （批内请求 server span 的时间区间相交）；Jaeger 以微秒记 startTime（epoch）与 duration。
 type JaegerSpan struct {
 	ServiceName   string
 	OperationName string
 	Kind          string
+	StartTime     time.Time
+	Duration      time.Duration
 	Tags          map[string]any
 }
 
@@ -161,6 +164,8 @@ func (k *Kit) JaegerTraceSpans(ctx context.Context, traceID string) ([]JaegerSpa
 			Spans []struct {
 				OperationName string `json:"operationName"`
 				ProcessID     string `json:"processID"`
+				StartTime     int64  `json:"startTime"`
+				Duration      int64  `json:"duration"`
 				Tags          []struct {
 					Key   string `json:"key"`
 					Value any    `json:"value"`
@@ -177,7 +182,12 @@ func (k *Kit) JaegerTraceSpans(ctx context.Context, traceID string) ([]JaegerSpa
 	var spans []JaegerSpan
 	for _, tr := range out.Data {
 		for _, sp := range tr.Spans {
-			span := JaegerSpan{OperationName: sp.OperationName, Tags: map[string]any{}}
+			span := JaegerSpan{
+				OperationName: sp.OperationName,
+				StartTime:     time.UnixMicro(sp.StartTime).UTC(),
+				Duration:      time.Duration(sp.Duration) * time.Microsecond,
+				Tags:          map[string]any{},
+			}
 			if p, ok := tr.Processes[sp.ProcessID]; ok {
 				span.ServiceName = p.ServiceName
 			}
