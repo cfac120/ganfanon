@@ -21,6 +21,7 @@ type IdentitySpec struct {
 }
 
 // RegisterResult 是注册响应（§9.1 注册 6 键）。Status 为 HTTP 状态（手动赋值，不参与 JSON）。
+// RawBody 是注册请求原始体（仅内存持有，含口令/OTP/PoP，绝不入证据/日志，GC46）；供重放负向用例构造同体请求。
 type RegisterResult struct {
 	Status            int    `json:"-"` // HTTP 201
 	UserID            string `json:"user_id"`
@@ -29,6 +30,7 @@ type RegisterResult struct {
 	CertID            string `json:"cert_id"`
 	SalesID           string `json:"sales_id"`
 	SalesBindFallback bool   `json:"sales_bind_fallback"`
+	RawBody           []byte `json:"-"`
 }
 
 // AcceptanceEvidence 是 helper 验收闸门证据（只含本轮业务 ID 与布尔/状态，不含 OTP/私钥/token）。
@@ -208,6 +210,7 @@ func registerIdentity(ctx context.Context, kit *Kit, f *Factory, role, label str
 		return nil, nil, fmt.Errorf("解码注册响应: %w", err)
 	}
 	res.Status = regResp.Status
+	res.RawBody = regBody
 	a := &Actor{
 		kit: kit, UserID: res.UserID, Email: email, Name: spec.Name, Role: role,
 		RegionID: spec.RegionID, Country: spec.Country, Language: spec.Language,
@@ -305,6 +308,19 @@ func SetupSupplier(ctx context.Context, kit *Kit, admin *Actor, f *Factory, labe
 	return a, nil
 }
 
+// RegisterPendingSupplier 注册供应商（pending_review，不登录——待审登录 403），返回未登录 Actor。
+// 供并发 approve/reject 等以供应商 user_id 为作用对象的用例；审核经 admin 入口。
+func RegisterPendingSupplier(ctx context.Context, kit *Kit, f *Factory, label string, spec IdentitySpec) (*Actor, error) {
+	a, res, err := registerIdentity(ctx, kit, f, "supplier", label, spec, "")
+	if err != nil {
+		return nil, err
+	}
+	if res.UserID == "" || res.Role != "supplier" || res.AccountStatus != "pending_review" {
+		return nil, fmt.Errorf("供应商注册响应身份/状态不符: user_id=%q role=%q status=%q", res.UserID, res.Role, res.AccountStatus)
+	}
+	return a, nil
+}
+
 // CreateEmployee 经 SA 创建员工（U18，200，must_change_password=1）→ 首登 → 改初始密码 → 重登（§5.1.4）。
 func CreateEmployee(ctx context.Context, kit *Kit, sa *Actor, f *Factory, role, label string, spec IdentitySpec) (*Actor, error) {
 	spec = fillSpec(f, label, spec)
@@ -343,6 +359,9 @@ func CreateEmployee(ctx context.Context, kit *Kit, sa *Actor, f *Factory, role, 
 	// 统一置 disabled，避免跨轮累积把扇出量推到等待预算之外（纪律 3：不删数据，只置状态）。
 	if role == "admin" || role == "senior_admin" {
 		kit.RegisterRoundAdmin(item.UserID)
+	}
+	if role == "sales" && spec.Language == "en" {
+		kit.RegisterRoundEnglishSales(item.UserID)
 	}
 	a := &Actor{
 		kit: kit, UserID: item.UserID, Email: email, Name: spec.Name, Role: role,

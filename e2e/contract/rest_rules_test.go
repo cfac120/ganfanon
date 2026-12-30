@@ -577,7 +577,7 @@ func restContentNegotiation(t *testing.T, s *contractSetup) {
 	})
 }
 
-// restNoStoreAndIdempotency 验 §九⑧ 三 GET 例外 no-store，并逐端点登记幂等三类 + 例外 + 口径出入映射。
+// restNoStoreAndIdempotency 验 §九⑧ 三 GET 例外 no-store，并逐端点登记幂等三类 + 例外映射。
 func restNoStoreAndIdempotency(t *testing.T, s *contractSetup) {
 	t.Run("three_get_no_store", func(t *testing.T) {
 		of := s.res.orderA
@@ -669,11 +669,24 @@ func restNoStoreAndIdempotency(t *testing.T, s *contractSetup) {
 		resp = s.do(t, s.fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/cancel", nil, of.OrderID)
 		testkit.ExpectError(t, resp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
 
-		// 行为结论（重放/并发终态、② 同值不写审计、例外按声明行为、口径出入按其登记口径）
-		// 逐端点归阶段 9 第 11 类。
+		// 行为结论（重放/并发终态、② 同值不写审计、例外按声明行为）逐端点归阶段 9 第 11 类：
+		// PR 可达端点以 BindBehavior 指向 resilience 子用例（结论由覆盖报告对账 go test 结果派生）；
+		// 截止后/故障注入端点保留 BLOCKED 并写明落位 profile 与解锁依赖（阶段 12 回填）。
 		for _, r := range rows {
-			s.bindBlocked(t, "E2E-CT-H-IDEM", r.Method, r.Path, "./resilience",
-				"阶段 9 第 11 类：§九⑧ "+r.Class+" 类的重放/并发终态结论（"+r.Ref+"）")
+			key := r.Method + " " + r.Path
+			switch {
+			case idemBehaviorBlocked[key].profile != "":
+				blk := idemBehaviorBlocked[key]
+				s.bindBlocked(t, "E2E-CT-H-IDEM", r.Method, r.Path, blk.profile, "阶段 9 第 11 类："+blk.dependency)
+			case idemBehaviorSubtest[key] != "":
+				if err := s.kit.BindBehavior("E2E-CT-H-IDEM", r.Method, r.Path,
+					[]string{"TestResilience_IdempotencyBehavior/" + idemBehaviorSubtest[key]},
+					"阶段 9 第 11 类 §九⑧ "+r.Class+"（"+r.Ref+"）"); err != nil {
+					t.Fatalf("coverage.BindBehavior %s: %v", key, err)
+				}
+			default:
+				t.Fatalf("写端点未登记行为结论落位（PR subtest 或 BLOCKED）: %s", key)
+			}
 		}
 	})
 }

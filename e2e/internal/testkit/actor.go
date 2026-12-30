@@ -148,6 +148,14 @@ func (a *Actor) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error) 
 	return a.http.Do(ctx, spec)
 }
 
+// WaitBucketRecovery 等该账号的服务端角色桶恢复，供齐射前同时校准全局与账号并发预算。
+func (a *Actor) WaitBucketRecovery(ctx context.Context, spec RequestSpec) error {
+	if a.http == nil {
+		return fmt.Errorf("actor %s 未登录，无法等待账号桶恢复", MaskEmailInString(a.Email))
+	}
+	return a.http.WaitBucketRecovery(ctx, spec)
+}
+
 // Me 取当前用户信息（U23）。
 func (a *Actor) Me(ctx context.Context) (*MeView, error) {
 	resp, err := a.Do(ctx, RequestSpec{Method: http.MethodGet, Path: "/api/v1/users/me", BusinessID: a.UserID})

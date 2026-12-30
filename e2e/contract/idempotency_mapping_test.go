@@ -59,11 +59,10 @@ var idempotencyRules = map[string]idemRule{
 	"POST /api/v1/auth/otp/send":                          {idemDeclared, "U2：限流非幂等——60s 冷却 / 每日 10 次闸门拦为 429"},
 	"POST /api/v1/auth/password-reset":                    {idemDeclared, "⑧ 例外：OTP 单次消费（U23）"},
 	"POST /api/v1/auth/password-reset/otp/send":           {idemDeclared, "U2：限流非幂等——同 otp/send"},
-	// 口径出入：refresh 行未标注「幂等：」、也不在 ⑧「已声明者」清单里，按 ⑧ 本应落默认三类；但其重复提交
-	// 语义由 U24 / J9 / J10 自持——60s 内视为客户端重试，返回 replaced_by 指向的同一条 token（不新发）；
-	// 超过 60s 判定凭据泄露，401 并首次即 RevokeAll；replaced_by 缺失或链断裂则降级新发并审计 reuse_detected。
-	// 三种重复都不是 ⑧③ 的 409，故单列一类、不归 ③；阶段 9 按 U24 口径断言（03 阶段 9 登记）。
-	"POST /api/v1/auth/refresh":                 {idemUnlisted, "口径出入：未列入 ⑧ 已声明清单；按 U24 / J9 / J10——≤60s 返回同一条 token、>60s 判泄露 401 并 RevokeAll，均非 409"},
+	// ⑧ 显式声明例外（2026-12-29 按原执行口径收口）：60s 内视为客户端重试，沿 replaced_by 链返回
+	// 当前 active 的同一条 token（不新发）；超过 60s 判定凭据泄露，401 并首次即 RevokeAll；
+	// replaced_by 缺失或链断裂则降级新发并审计 reuse_detected。三种重复都不是 ⑧③ 的 409。
+	"POST /api/v1/auth/refresh":                 {idemDeclared, "⑧ 例外：U24 / J9 / J10——≤60s 返回同一条 token、>60s 判泄露 401 并 RevokeAll，链异常降级新发并审计，均非 ③ 的 409"},
 	"POST /api/v1/auth/register":                {idemUnique, "U2 / U4：users.email 唯一；code 与 nonce_id 单次消费"},
 	"POST /api/v1/users/me/certificate/reissue": {idemDeclared, "⑧ 例外：nonce_id 幂等（U4）"},
 	"PUT /api/v1/users/me/name":                 {idemOverwrite, "U16：PUT 覆盖语义"},
@@ -83,11 +82,10 @@ var idempotencyRules = map[string]idemRule{
 	"POST /api/v1/admin/ops/saga-compensations/{id}/replay": {idemUnique, "OR20 ①：重复重放同结果幂等（无条件 UPDATE 置 RETRYING，200）；{id} 不存在 404"},
 	"POST /api/v1/admin/ops/stuck-orders/{id}/finish":       {idemDeclared, "⑧ 例外：先 CAS 推进，affected=0 返 409 且不写事件（OR20 ③）"},
 	"POST /api/v1/cashier/{payment_no}/cancel":              {idemState, "PAY12 / PAY16：已 CLOSED 重复关单 no-op"},
-	// 口径出入（未改需求，供裁决；2026-12 裁决为 exception_unlisted）：该行自持口径「本端点无请求级幂等键——
-	// 并发互斥与幂等由 pay:idem:{biz_no}:CONFIRM 占位承担（PAY5 ① / PAY12）」但未列入 ⑧ 已声明者清单；
-	// 行为不落默认三类：重复 confirm 在 SUCCESS 返回原结果（200）、CLOSED/REFUNDED 409、FAILED 可重试、
-	// 非最新 seq 409、在飞 Aborted（PAY5 ② / PAY6）——既非 ① 的 DB 唯一约束冲突，也非 ③ 的重复迁移 409。
-	"POST /api/v1/cashier/{payment_no}/confirm":    {idemUnlisted, "口径出入：§9.3 该行自持——无请求级幂等键，幂等与并发互斥由 pay:idem:{biz_no}:CONFIRM 占位承担（PAY5 ①/②、PAY6）；SUCCESS 返原结果 200、CLOSED/REFUNDED 409、FAILED 可重试、非最新 seq 409、在飞 Aborted"},
+	// ⑧ 显式声明例外（2026-12-29 按原执行口径收口）：无请求级幂等键，并发互斥与幂等由
+	// pay:idem:{biz_no}:CONFIRM 占位承担（PAY5 ① / PAY12）；重复 confirm 在 SUCCESS 返回原结果（200）、
+	// CLOSED/REFUNDED 409、FAILED 可重试、非最新 seq 409、在飞 Aborted（PAY5 ② / PAY6），不归默认①或③。
+	"POST /api/v1/cashier/{payment_no}/confirm":    {idemDeclared, "⑧ 例外：无请求级幂等键，幂等与并发互斥由 pay:idem:{biz_no}:CONFIRM 占位承担（PAY5 ①/②、PAY6）；SUCCESS 返原结果 200 且事件只发一次、CLOSED/REFUNDED 409、FAILED 可重试、非最新 seq 409、在飞 Aborted"},
 	"POST /api/v1/orders":                          {idemDeclared, "⑧ 例外登记：Idempotency-Key → orders.idempotency_key（OR16，① 的显式键形态）"},
 	"POST /api/v1/orders/{id}/acceptance":          {idemDeclared, "⑧ 例外：以 order_payments 台账为判据、不读 Idempotency-Key（FF9）"},
 	"PUT /api/v1/orders/{id}/assignment":           {idemDeclared, "⑧ 例外：同值幂等成功不写审计、改派为显式覆盖并写审计（OR15）"},
@@ -132,12 +130,14 @@ var declaredExceptionOps = []string{
 	"POST /api/v1/orders/{id}/shipment/bl",
 	"POST /api/v1/users/me/certificate/reissue",
 	"POST /api/v1/auth/password-reset",
+	"POST /api/v1/auth/refresh",
 	"POST /api/v1/sourcing/{id}/bids",
 	"POST /api/v1/conversations/{id}/read",
 	"POST /api/v1/orders/{id}/qc",
 	"POST /api/v1/orders/{id}/progress",
 	"POST /api/v1/orders/{id}/payments",
 	"POST /api/v1/orders/{id}/acceptance",
+	"POST /api/v1/cashier/{payment_no}/confirm",
 	"POST /api/v1/admin/ops/stuck-orders/{id}/finish",
 }
 
@@ -156,11 +156,9 @@ var declaredNaturalOps = []string{
 }
 
 // idempotencyDiscrepancyOps 是行为由需求行自持、却未列入 ⑧「已声明者」清单的端点（口径出入）。
-// 单独成表是为了让出入可见且可数：需求侧补入显式声明后，把端点移入上面两份清单并改类为 declared。
-var idempotencyDiscrepancyOps = []string{
-	"POST /api/v1/auth/refresh",
-	"POST /api/v1/cashier/{payment_no}/confirm",
-}
+// 当前为空：refresh 与 cashier confirm 已于 2026-12-29 按执行口径补入 ⑧ 并改类为 declared。
+// 后续若再发现出入，单列于此以便对账；需求侧补入显式声明后移入上面两份清单并改类为 declared。
+var idempotencyDiscrepancyOps []string
 
 type idemRow struct {
 	Method string `json:"method"`
@@ -246,6 +244,26 @@ func checkIdempotencyMapping(t *testing.T) []idemRow {
 			}
 		}
 	}
+	// 行为结论落位机械分区：每个写端点恰在 idemBehaviorSubtest（PR）或 idemBehaviorBlocked（不可达）之一，
+	// 不得遗漏、不得重叠、不得引用清单外端点（阶段 9 第 11 类回填对账）。
+	for _, op := range writes {
+		key := op.Method + " " + op.Path
+		_, inPR := idemBehaviorSubtest[key]
+		_, inBlk := idemBehaviorBlocked[key]
+		if inPR == inBlk {
+			t.Errorf("写端点行为落位须恰属 PR/BLOCKED 之一（inPR=%v inBlk=%v）: %s", inPR, inBlk, key)
+		}
+	}
+	for key := range idemBehaviorSubtest {
+		if !registered[key] {
+			t.Errorf("idemBehaviorSubtest 含阶段 0 清单外端点: %s", key)
+		}
+	}
+	for key := range idemBehaviorBlocked {
+		if !registered[key] {
+			t.Errorf("idemBehaviorBlocked 含阶段 0 清单外端点: %s", key)
+		}
+	}
 	rows := make([]idemRow, 0, len(writes))
 	for _, op := range writes {
 		rule := idempotencyRules[op.Method+" "+op.Path]
@@ -273,4 +291,75 @@ func idempotencyClassCounts(rows []idemRow) string {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, counts[k]))
 	}
 	return strings.Join(parts, " ")
+}
+
+// idemBehaviorSubtest 把 PR 可达写端点指向承接其重放/并发行为结论的 resilience 子用例
+// （TestResilience_IdempotencyBehavior/<slug>，字面量名）。阶段 9 第 11 类回填：rest_rules 据此
+// 以 BindBehavior 登记（结论由覆盖报告对账 resilience 子用例 go test 结果派生）。
+var idemBehaviorSubtest = map[string]string{
+	"POST /api/v1/admin/certificates/verify":              "post_admin_certificates_verify",
+	"POST /api/v1/admin/certificates/{cert_id}/revoke":    "post_admin_certificates_cert_id_revoke",
+	"PUT /api/v1/admin/customers/{id}/sales":              "put_admin_customers_id_sales",
+	"POST /api/v1/admin/employees":                        "post_admin_employees",
+	"PUT /api/v1/admin/employees/{id}":                    "put_admin_employees_id",
+	"POST /api/v1/admin/employees/{id}/reset-password":    "post_admin_employees_id_reset_password",
+	"POST /api/v1/admin/employees/{id}/status":            "post_admin_employees_id_status",
+	"PUT /api/v1/admin/suppliers/{id}":                    "put_admin_suppliers_id",
+	"POST /api/v1/admin/suppliers/{id}/approve":           "post_admin_suppliers_id_approve",
+	"POST /api/v1/admin/suppliers/{id}/reject":            "post_admin_suppliers_id_reject",
+	"POST /api/v1/admin/suppliers/{id}/status":            "post_admin_suppliers_id_status",
+	"PUT /api/v1/admin/suppliers/{id}/tags":               "put_admin_suppliers_id_tags",
+	"DELETE /api/v1/admin/suppliers/{id}/tags/{category}": "delete_admin_suppliers_id_tags_category",
+	"POST /api/v1/auth/change-password":                   "post_auth_change_password",
+	"POST /api/v1/auth/login":                             "post_auth_login",
+	"POST /api/v1/auth/logout":                            "post_auth_logout",
+	"POST /api/v1/auth/otp/send":                          "post_auth_otp_send",
+	"POST /api/v1/auth/password-reset":                    "post_auth_password_reset",
+	"POST /api/v1/auth/password-reset/otp/send":           "post_auth_password_reset_otp_send",
+	"POST /api/v1/auth/refresh":                           "post_auth_refresh",
+	"POST /api/v1/auth/register":                          "post_auth_register",
+	"POST /api/v1/users/me/certificate/reissue":           "post_users_me_certificate_reissue",
+	"PUT /api/v1/users/me/name":                           "put_users_me_name",
+	"POST /api/v1/admin/coupon-templates":                 "post_admin_coupon_templates",
+	"PUT /api/v1/admin/coupon-templates/{id}":             "put_admin_coupon_templates_id",
+	"DELETE /api/v1/admin/coupon-templates/{id}":          "delete_admin_coupon_templates_id",
+	"POST /api/v1/admin/coupons/issue":                    "post_admin_coupons_issue",
+	"POST /api/v1/admin/media":                            "post_admin_media",
+	"POST /api/v1/admin/media/presign":                    "post_admin_media_presign",
+	"POST /api/v1/admin/products":                         "post_admin_products",
+	"PUT /api/v1/admin/products/{id}":                     "put_admin_products_id",
+	"DELETE /api/v1/admin/products/{id}":                  "delete_admin_products_id",
+	"POST /api/v1/admin/products/{id}/status":             "post_admin_products_id_status",
+	"POST /api/v1/sales/coupons/issue":                    "post_sales_coupons_issue",
+	"POST /api/v1/cashier/{payment_no}/cancel":            "post_cashier_payment_no_cancel",
+	"POST /api/v1/cashier/{payment_no}/confirm":           "post_cashier_payment_no_confirm",
+	"POST /api/v1/orders":                                 "post_orders",
+	"PUT /api/v1/orders/{id}/assignment":                  "put_orders_id_assignment",
+	"POST /api/v1/orders/{id}/cancel":                     "post_orders_id_cancel",
+	"POST /api/v1/orders/{id}/contract/signatures":        "post_orders_id_contract_signatures",
+	"POST /api/v1/orders/{id}/payments":                   "post_orders_id_payments",
+	"POST /api/v1/sourcing/{id}/bids":                     "post_sourcing_id_bids",
+	"POST /api/v1/conversations/{id}/read":                "post_conversations_id_read",
+	"POST /api/v1/notifications/read-all":                 "post_notifications_read_all",
+	"POST /api/v1/notifications/{id}/read":                "post_notifications_id_read",
+}
+
+// idemBehaviorBlocked 是行为结论需截止后状态/故障注入的写端点（PR 线不可达）：落位 profile + 解锁依赖。
+// 阶段 12 ./timetravel 与 ./disruptive 执行后回填。
+var idemBehaviorBlocked = map[string]struct{ profile, dependency string }{
+	"POST /api/v1/orders/{id}/production":  {"./timetravel", "需 SUPPLIER_SELECTED 截止后状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/orders/{id}/progress":    {"./timetravel", "需 IN_PRODUCTION 截止后状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/orders/{id}/qc":          {"./timetravel", "需 IN_PRODUCTION 截止后状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/orders/{id}/shipment":    {"./timetravel", "需 QC_PASSED 截止后状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/orders/{id}/shipment/bl": {"./timetravel", "需 QC_PASSED 截止后状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/orders/{id}/acceptance":  {"./timetravel", "需 SHIPPED 截止后状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/orders/{id}/media/presign": {"./timetravel", "qc_report 须 IN_PRODUCTION、bl 须 QC_PASSED；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/admin/ops/stuck-orders/{id}/finish": {"./timetravel", "命中行须 shipped_at 回拨 >30d；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/sourcing/{id}/select":               {"./timetravel", "需寻源截止后 UNDER_REVIEW 状态；阶段 12 ./timetravel 执行后回填"},
+	"POST /api/v1/admin/ops/saga-compensations/{id}/replay": {"./disruptive", "须注入 Saga 补偿失败死信；阶段 12 ./disruptive 执行后回填"},
+	"POST /api/v1/admin/ops/notify-svc/dead-letters/{id}/replay":   {"./disruptive", "须注入真实消费死信；阶段 12 ./disruptive 执行后回填"},
+	"POST /api/v1/admin/ops/order-svc/dead-letters/{id}/replay":    {"./disruptive", "须注入真实消费死信；阶段 12 ./disruptive 执行后回填"},
+	"POST /api/v1/admin/ops/product-svc/dead-letters/{id}/replay":  {"./disruptive", "须注入真实消费死信；阶段 12 ./disruptive 执行后回填"},
+	"POST /api/v1/admin/ops/sourcing-svc/dead-letters/{id}/replay": {"./disruptive", "须注入真实消费死信；阶段 12 ./disruptive 执行后回填"},
+	"POST /api/v1/admin/ops/user-svc/dead-letters/{id}/replay":     {"./disruptive", "须注入真实发布死信；阶段 12 ./disruptive 执行后回填"},
 }

@@ -18,6 +18,7 @@
 
 ## 代码事实 / 根因
 
+
 以下任务的 ctx 来自启动 ctx 或 `context.Background()`，没有远端父 span；任务实现自身未调用 tracer：
 
 - `services/sourcing-svc/internal/service/cron.go`：`DeadlineCron`，`lock:cron-leader-sourcing`，60s 周期，负责 `#8` 提醒与截止转评审。

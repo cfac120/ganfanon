@@ -33,6 +33,18 @@ RUNS = [
         "log": "product-grpc.json",
         "cmd": "cd services/product-svc && GOPROXY=off go test -json -race -count=1 ./internal/grpc",
     },
+    # 阶段 9 第 6 类：支付随机性使外部 RedeemCoupon 可能先后发生，确定性并发由真实 product 集成承接。
+    {
+        "group": "product-integration",
+        "cwd": "services/product-svc",
+        "args": ["go", "test", "-json", "-tags=integration", "-count=1", "-timeout=8m",
+                 "-run", "^TestIntegration_ConcurrentRedeem$", "./internal/integration"],
+        "packages": ["integration"],
+        "require": {"integration": ["TestIntegration_ConcurrentRedeem"]},
+        "log": "product-redeem-concurrent.json",
+        "cmd": "cd services/product-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m "
+               "-run '^TestIntegration_ConcurrentRedeem$' ./internal/integration",
+    },
     {
         "group": "order",
         "cwd": "services/order-svc",
@@ -87,6 +99,19 @@ RUNS = [
         "log": "order-integration.json",
         "cmd": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m "
                "-run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$' ./internal/integration",
+    },
+    # 阶段 9 第 8 类（并发首条 WS 消息）：notify WS 帧处理无逐帧 tracing，Jaeger 区间重叠不适用，
+    # 并发语义由本组同 commit 集成证据承接（20 goroutine 并发首条消息 → 会话恰 1 行 / seq 1..20 排列）。
+    {
+        "group": "notify",
+        "cwd": "services/notify-svc",
+        "args": ["go", "test", "-json", "-tags=integration", "-count=1", "-timeout=8m",
+                 "-run", "^TestMust_ConversationConcurrentCreate$", "./internal/integration"],
+        "packages": ["integration"],
+        "require": {"integration": ["TestMust_ConversationConcurrentCreate"]},
+        "log": "notify-ws-concurrent.json",
+        "cmd": "cd services/notify-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m "
+               "-run '^TestMust_ConversationConcurrentCreate$' ./internal/integration",
     },
     # GW2④：上游「响应头写出后断开 / 超时 / 连接失败」的截断响应与 502/504 确定性故障（03 §8.3）。
     # 真实下游停止仍归阶段 12 ./disruptive；本组只承接 gateway 集成测试的同 commit 证据。

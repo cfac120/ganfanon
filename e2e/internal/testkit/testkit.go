@@ -59,8 +59,9 @@ type Kit struct {
 	// roundAdmins 是本测试创建的 admin / senior_admin 员工（#31 等按「全部 active admin/SA」
 	// 扇出的通知收件人）；用例结束统一置 disabled，避免跨轮累积把扇出量推到等待预算之外
 	// （纪律 3：不删数据，只经真实外部入口置状态）。bootstrapSA 是轮末执行该清理的入口身份。
-	roundAdmins []string
-	bootstrapSA *Actor
+	roundAdmins       []string
+	roundEnglishSales []string
+	bootstrapSA       *Actor
 }
 
 // RegisterRoundAdmin 登记本测试创建的管理/高级管理员工（CreateEmployee 内部调用）。
@@ -71,11 +72,47 @@ func (k *Kit) RegisterRoundAdmin(userID string) {
 	k.roundAdmins = append(k.roundAdmins, userID)
 }
 
+// RegisterRoundEnglishSales 登记本轮 language=en 的销售，轮末禁用以免客户 D 的英语回退绑定误中历史身份。
+func (k *Kit) RegisterRoundEnglishSales(userID string) {
+	if k == nil || userID == "" {
+		return
+	}
+	k.roundEnglishSales = append(k.roundEnglishSales, userID)
+}
+
+func (k *Kit) disableRoundEnglishSales() {
+	if len(k.roundEnglishSales) == 0 {
+		return
+	}
+	ctx := context.Background()
+	body, _ := json.Marshal(map[string]string{"status": "disabled"})
+	disabled := 0
+	for _, id := range k.roundEnglishSales {
+		resp, err := k.bootstrapSA.Do(ctx, RequestSpec{
+			Method: http.MethodPost, Path: "/api/v1/admin/employees/" + id + "/status",
+			Body: body, Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: id,
+		})
+		switch {
+		case err != nil:
+			k.T.Logf("轮末禁用本轮英语销售 %s 失败（请求错误）：%v", id, err)
+		case resp.Status != http.StatusOK:
+			k.T.Logf("轮末禁用本轮英语销售 %s 未成功：status=%d", id, resp.Status)
+		default:
+			disabled++
+		}
+	}
+	k.T.Logf("轮末禁用本轮英语销售 %d/%d（避免客户 D 的英语回退绑定误中历史身份）", disabled, len(k.roundEnglishSales))
+}
+
 // disableRoundAdmins 把本测试创建的 admin/SA 员工经 `POST /admin/employees/{id}/status` 置 disabled
 // （U18，SA 专属；覆盖语义，同值重复提交 200）。失败只记日志不判失败：清理失败不得把已通过的用例
 // 判红（纪律 7），残留会在日志里可见并继续累积。
 func (k *Kit) disableRoundAdmins() {
-	if k == nil || k.bootstrapSA == nil || len(k.roundAdmins) == 0 {
+	if k == nil || k.bootstrapSA == nil {
+		return
+	}
+	k.disableRoundEnglishSales()
+	if len(k.roundAdmins) == 0 {
 		return
 	}
 	ctx := context.Background()
@@ -223,7 +260,7 @@ func New(t *testing.T) *Kit {
 	})
 	// 后注册的 Cleanup 先执行：失败现场（基线 vs 当前值）写完再关证据文件。
 	t.Cleanup(kit.dumpBaselinesOnFailure)
-	// 轮末把本测试创建的 admin/SA 员工置 disabled（登记在证据写入器关闭之前 → LIFO 先执行）。
+	// 轮末把本测试创建的 admin/SA 与英语销售置 disabled（登记在证据写入器关闭之前 → LIFO 先执行）。
 	t.Cleanup(kit.disableRoundAdmins)
 	return kit
 }

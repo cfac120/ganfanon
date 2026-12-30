@@ -329,3 +329,36 @@ func TestCoverageRecords_RedactSensitiveDependency(t *testing.T) {
 		t.Fatal("覆盖记录泄漏禁入值（GC46）")
 	}
 }
+
+func TestBindBehavior_ReferencesEvidenceTests(t *testing.T) {
+	kit, dir := newTestKit(t)
+	err := kit.BindBehavior("E2E-RS-IDEM", "POST", "/api/v1/auth/register",
+		[]string{"TestResilience_IdempotencyBehavior/auth_register"}, "阶段 9 第 11 类行为结论")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := ReadCoverageRecords(dir)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("应 1 条记录: recs=%d err=%v", len(recs), err)
+	}
+	r := recs[0]
+	if r.Kind != coverageKindOperation || r.Method != "POST" || r.Path != "/api/v1/auth/register" {
+		t.Errorf("operation 定位不符: %+v", r)
+	}
+	if r.EvidenceLevel != EvidenceE2E || r.Conclusion != "" {
+		t.Errorf("行为绑定结论须留空待对账、证据来源 E2E: %+v", r)
+	}
+	if len(r.EvidenceTests) != 1 || r.EvidenceTests[0] != "TestResilience_IdempotencyBehavior/auth_register" {
+		t.Errorf("EvidenceTests 不符: %+v", r.EvidenceTests)
+	}
+	// 空 evidenceTests / 空 caseID / 未登记 operation 均拒绝。
+	if err := kit.BindBehavior("C", "POST", "/api/v1/auth/register", nil, "r"); err == nil {
+		t.Error("空 evidenceTests 应拒绝")
+	}
+	if err := kit.BindBehavior("", "POST", "/api/v1/auth/register", []string{"X"}, "r"); err == nil {
+		t.Error("空 caseID 应拒绝")
+	}
+	if err := kit.BindBehavior("C", "POST", "/api/v1/not/registered", []string{"X"}, "r"); err == nil {
+		t.Error("未登记 operation 应拒绝")
+	}
+}

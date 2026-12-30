@@ -143,10 +143,16 @@ e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 # R2 新增断言（写操作回读、页面表 31 次导航、签章对照、Dashboard 分组构造、负向有界等待）≈ 60s
 # → 合计 ≈ 2440s（41 分钟），50m 留 ~9 分钟调度与重试余量（上一轮实测 contract 1766.2s）。
 # 加时不是为消红：等待下界由需求构造方式决定。
+# resilience 预算推导（阶段 9，串行、无 t.Parallel；-timeout 按包计）：11 类并发/重放用例各含身份 fixture
+# 与齐射（每类 ~5–15s）≈ 120s；第 11 类 45 个 PR 端点探针共享底座 ≈ 130s + 两处 OTP 60s 冷却真实等待
+# （reset-password 一次性口令、password-reset 单次消费）≈ 120s + 寻源链路懒建 ≈ 10s → 基础合计 ≈ 380s。
+# ② 类与指派另有 12 组「改值产生正向审计 marker → 还原 → 查重放 trace」步骤，单组等待上界 45s，
+# 极端串行上界另加 540s，合计按 ≈920s（~15.5 分钟）预留；修复后定向整包实测 384s，50m 上限留足余量。
+# 截止后/故障注入端点标 BLOCKED（./timetravel、./disruptive，阶段 12 回填），不在本套件构造。
 # 依赖 e2e-verify-assets 与 e2e-rpc-evidence（后者逐轮重取 RPC 直接证据，防陈旧引用）。
-# 当前已建成的包为 internal / smoke / journey / contract；resilience / observability 由各自阶段建成后追加。
+# 当前已建成的包为 internal / smoke / journey / contract / resilience；observability 由阶段 10 建成后追加。
 e2e: e2e-verify-assets e2e-rpc-evidence ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
-	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=50m ./internal/... ./smoke ./journey ./contract
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=50m ./internal/... ./smoke ./journey ./contract ./resilience
 
 # 时间推进 profile（总述 §5.2）：仅数据回拨并等真实 leader/cron，须 E2E_ALLOW_TIME_FIXTURES=true、
 # E2E_TIME_DSN_SOURCING（仅 sourcing_requests SELECT+UPDATE 的时间账号）与可丢弃环境。
