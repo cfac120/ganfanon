@@ -38,6 +38,9 @@ func behaviorProduct(t *testing.T, s *rsSetup) {
 	}
 
 	// ① 券模板 name 唯一：重名 409，不新增行。
+	// 「不重复发事件与通知」为空要求：product-svc 无任何 outbox 发布调用点（internal/event/publisher.go
+	// 的 EventPublisher 未被业务代码调用），建模板也不发通知——核对：
+	// grep -rn "event\.[A-Z][A-Za-z]*(" services/product-svc/internal/ --include=*.go（无业务调用点）。
 	t.Run("post_admin_coupon_templates", func(t *testing.T) {
 		name := "rsb-tpl-" + s.f.ClientMsgID()
 		createTpl(name)
@@ -175,7 +178,9 @@ func behaviorProduct(t *testing.T, s *rsSetup) {
 				t.Fatal(err)
 			}
 			keys[pr.ObjectKey] = true
-			_ = testkit.ReleasePresign(kit.Budget, admin.UserID)
+			if err := testkit.ReleasePresign(kit.Budget, admin.UserID); err != nil {
+				t.Fatalf("释放预签名在飞配额: %v", err)
+			}
 		}
 		if len(keys) != 2 {
 			t.Fatalf("两次预签名应不同 object_key（天然非幂等）: %d", len(keys))
@@ -183,6 +188,7 @@ func behaviorProduct(t *testing.T, s *rsSetup) {
 	})
 
 	// ① media object_key PK：同 key 重复回流不新增行。
+	// 「不重复发事件与通知」为空要求：product-svc 无任何 outbox 发布调用点（同上）。
 	t.Run("post_admin_media", func(t *testing.T) {
 		pf := s.newProduct(t, "100.00", 1)
 		mr, err := testkit.UploadMediaOK(ctx, kit, admin, "product-media", pf.ProductID, "gallery", "gallery-ok-1.jpg", "image/jpeg")

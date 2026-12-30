@@ -226,6 +226,10 @@ func CheckCursorPage(m map[string]any) error {
 	return nil
 }
 
+// TruncateBody 返回脱敏且截断的响应体副本（GC46：经 redactBody，禁入值不入错误输出）。
+// 供各套件在自建断言失败时安全地附带响应体定位问题。
+func TruncateBody(b []byte) string { return truncateBody(b) }
+
 func truncateBody(b []byte) string {
 	const max = 256
 	redacted := redactBody(b)

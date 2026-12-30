@@ -42,9 +42,11 @@ func TestResilience_SupplierReviewRace(t *testing.T) {
 		case http.StatusNoContent:
 			ok204++
 		case http.StatusConflict:
+			// 纪律 4：错误体必查 HTTP 状态 / code / trace_id / details 排他边界（40900 恒三字段）。
+			testkit.ExpectError(t, r, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
 			conflict409++
 		default:
-			t.Fatalf("齐射[%d] 非预期状态 %d: %s", i, r.Status, string(r.Body))
+			t.Fatalf("齐射[%d] 非预期状态 %d: %s", i, r.Status, testkit.TruncateBody(r.Body))
 		}
 	}
 	if ok204 != 1 || conflict409 != n-1 {

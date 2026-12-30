@@ -22,10 +22,7 @@ func behaviorSourcingNotify(t *testing.T, s *rsSetup) {
 		// 供应商须在订单到 SOURCING 前建好并同步副本——邀约快照在寻源单生成时落定（S1/S4）。
 		fullTags := []testkit.Tag{{Category: "bone-china", QualityStandard: 1}, {Category: "porcelain", QualityStandard: 1},
 			{Category: "stoneware", QualityStandard: 1}, {Category: "earthenware", QualityStandard: 1}, {Category: "glass", QualityStandard: 1}}
-		sup, err := testkit.SetupSupplier(ctx, kit, s.bootstrap, s.f, "rsbs-sup", testkit.IdentitySpec{}, fullTags)
-		if err != nil {
-			t.Fatal(err)
-		}
+		sup := s.supplier(t, "rsbs-sup", fullTags)
 		if err := testkit.WaitSupplierReplicaSync(ctx, kit, obs, sup.UserID, fullTags, testkit.AsyncConvergeBudget); err != nil {
 			t.Fatal(err)
 		}

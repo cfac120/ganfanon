@@ -149,10 +149,16 @@ func (a *Actor) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error) 
 }
 
 // WaitBucketRecovery 等该账号的服务端角色桶恢复，供齐射前同时校准全局与账号并发预算。
+// 探针须带本账号 Authorization：角色桶按 user_id 计（pkg/middleware roleLimiter），匿名请求
+// 既不消耗也不探测角色桶（`role == "" || userID == ""` 时跳过），只等得到 IP 桶恢复。
 func (a *Actor) WaitBucketRecovery(ctx context.Context, spec RequestSpec) error {
-	if a.http == nil {
+	if a.http == nil || a.accessToken == "" {
 		return fmt.Errorf("actor %s 未登录，无法等待账号桶恢复", MaskEmailInString(a.Email))
 	}
+	if spec.Header == nil {
+		spec.Header = http.Header{}
+	}
+	spec.Header.Set("Authorization", "Bearer "+a.accessToken)
 	return a.http.WaitBucketRecovery(ctx, spec)
 }
 

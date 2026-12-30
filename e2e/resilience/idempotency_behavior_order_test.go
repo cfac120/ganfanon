@@ -35,7 +35,7 @@ func behaviorOrder(t *testing.T, s *rsSetup) {
 		var m map[string]any
 		testkit.DecodeJSON(t, r2, &m)
 		if m["status"] != "CLOSED" {
-			t.Fatalf("重复关单应 no-op CLOSED: %v", m)
+			t.Fatalf("重复关单应 no-op CLOSED: status=%v", m["status"])
 		}
 	})
 
@@ -66,13 +66,19 @@ func behaviorOrder(t *testing.T, s *rsSetup) {
 			t.Fatal(err)
 		}
 		testkit.ExpectStatus(t, r1, http.StatusOK)
-		o1, _ := testkit.DecodeCreateOrder(r1)
+		o1, err := testkit.DecodeCreateOrder(r1)
+		if err != nil {
+			t.Fatalf("解码首次下单响应: %v", err)
+		}
 		r2, err := testkit.CreateOrderRaw(ctx, cust, items, nil, nil, addr, key)
 		if err != nil {
 			t.Fatal(err)
 		}
 		testkit.ExpectStatus(t, r2, http.StatusOK)
-		o2, _ := testkit.DecodeCreateOrder(r2)
+		o2, err := testkit.DecodeCreateOrder(r2)
+		if err != nil {
+			t.Fatalf("解码重放下单响应: %v", err)
+		}
 		if o1.Order.OrderID != o2.Order.OrderID {
 			t.Fatalf("同键重放应同订单: %s vs %s", o1.Order.OrderID, o2.Order.OrderID)
 		}
@@ -180,6 +186,9 @@ func behaviorOrder(t *testing.T, s *rsSetup) {
 	})
 
 	// 声明：payments 重开台账 PK 兜底——关单后重开新 seq，旧单 confirm 409（详见第 3 类）。
+	// 「不重复发事件与通知」为空要求：order-svc 的 insertEvent 调用点（contract.go / payment_finish.go /
+	// cancel.go / advance.go / payment_reconcile.go）不含 payment.go 的 ReopenPayment，重开支付单不发事件——
+	// 核对：grep -rn "insertEvent(" services/order-svc/internal/ --include=*.go | grep -v _test。
 	t.Run("post_orders_id_payments", func(t *testing.T) {
 		of := s.signedOrder(t, cust, pf, nil)
 		oldToken := of.PayTokenValue()

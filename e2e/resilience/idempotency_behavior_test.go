@@ -28,7 +28,11 @@ func TestResilience_IdempotencyBehavior(t *testing.T) {
 	sales := s.sales(t, "rsb-sales")
 	cust := s.customer(t, "rsb-cust", sales.EmployeeNo)
 
-	// ① 唯一约束：建员工，重放同 email → 409，不新增行。
+	// ① 唯一约束：建员工，重放同 email → 409，不新增行；换 email 保 employee_no → 409，不新增行。
+	// 「不重复发事件与通知」为空要求：user-svc 的 5 个 outbox 事件（UserNameChanged / UserSupplierTagChanged /
+	// UserSupplierChanged / UserSupplierRegistrationSubmitted / UserSupplierReviewCompleted）均无「员工创建」事件，
+	// 建员工也不发通知（初始口令由请求体传入，一次性口令邮件只由 reset-password 端点下发）——
+	// 核对：services/user-svc/internal/service/event.go:16-22、staff.go:242-246、store.go:227-229。
 	t.Run("post_admin_employees", func(t *testing.T) {
 		email := "rsb-emp-" + s.f.ClientMsgID() + "@e2e.invalid"
 		empNo := s.f.EmployeeNo()
@@ -50,6 +54,21 @@ func TestResilience_IdempotencyBehavior(t *testing.T) {
 		testkit.ExpectError(t, r2, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
 		if cnt, err := obs.UserCountByEmail(ctx, email); err != nil || cnt != 1 {
 			t.Fatalf("重放同 email 不得新增行: cnt=%d err=%v", cnt, err)
+		}
+		// users.employee_no 唯一：换 email 保 employee_no → 409（staff.go:245-246 ErrEmployeeNoDuplicate）。
+		email2 := "rsb-emp2-" + s.f.ClientMsgID() + "@e2e.invalid"
+		body2, _ := json.Marshal(map[string]any{
+			"email": email2, "password": s.f.Password(), "name": "rsb emp2", "employee_no": empNo,
+			"role": "inspector", "language": "en", "region_id": 1, "country": "CN",
+		})
+		r3, err := bootstrap.Do(ctx, testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/admin/employees", Body: body2,
+			Header: http.Header{"Content-Type": []string{"application/json"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		testkit.ExpectError(t, r3, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+		if cnt, err := obs.UserCountByEmail(ctx, email2); err != nil || cnt != 0 {
+			t.Fatalf("employee_no 冲突不得新增行: cnt=%d err=%v", cnt, err)
 		}
 	})
 
@@ -86,8 +105,12 @@ func TestResilience_IdempotencyBehavior(t *testing.T) {
 		testkit.ExpectStatus(t, restored, http.StatusOK)
 		s.expectNoAuditForReplay(t, emp.UserID, replay, positive)
 		got, err := testkit.GetEmployee(ctx, bootstrap, emp.UserID)
-		if err != nil || got.Name != "rsb renamed" || got.RegionID != 2 {
-			t.Fatalf("同值重放后读回不符: %+v err=%v", got, err)
+		if err != nil {
+			t.Fatalf("读回员工: %v", err)
+		}
+		if got.Name != "rsb renamed" || got.RegionID != 2 {
+			// 不打整结构体（%+v 会带出未掩码邮箱，GC46 / L21）：只报判定字段。
+			t.Fatalf("同值重放后读回不符: name=%q region_id=%d", got.Name, got.RegionID)
 		}
 	})
 
@@ -208,7 +231,8 @@ func TestResilience_IdempotencyBehavior(t *testing.T) {
 			t.Fatal(err)
 		}
 		if after.SalesID == nil || *after.SalesID != sales.UserID {
-			t.Fatalf("换绑后 sales_id 不符: %+v", after)
+			// 不打整结构体（%+v 会带出未掩码邮箱，GC46 / L21）：只报判定字段。
+			t.Fatalf("换绑后 sales_id 不符: sales_id=%v", after.SalesID)
 		}
 		if before.SalesBoundAt != nil && after.SalesBoundAt != nil && *before.SalesBoundAt != *after.SalesBoundAt {
 			t.Fatalf("同值换绑不得刷新 sales_bound_at: before=%v after=%v", *before.SalesBoundAt, *after.SalesBoundAt)
@@ -257,8 +281,12 @@ func TestResilience_IdempotencyBehavior(t *testing.T) {
 		testkit.ExpectStatus(t, restored, http.StatusOK)
 		s.expectNoAuditForReplay(t, cust.UserID, replay, positive)
 		me, err := cust.Me(ctx)
-		if err != nil || me.Name != "rsb new name" {
-			t.Fatalf("同值改名重放后读回不符: %+v err=%v", me, err)
+		if err != nil {
+			t.Fatalf("读回本人: %v", err)
+		}
+		if me.Name != "rsb new name" {
+			// 不打整结构体（%+v 会带出未掩码邮箱，GC46 / L21）：只报判定字段。
+			t.Fatalf("同值改名重放后读回不符: name=%q", me.Name)
 		}
 	})
 
@@ -346,6 +374,9 @@ func TestResilience_IdempotencyBehavior(t *testing.T) {
 	})
 
 	// ① register：users.email 唯一 + code/nonce 单次消费——同体重放不新增行。
+	// 「不重复发事件与通知」为空要求（customer 注册）：user-svc 5 事件中仅供应商注册发
+	// UserSupplierRegistrationSubmitted（#31），customer 注册不发事件也不发通知——
+	// 核对：services/user-svc/internal/service/event.go:16-22、register.go:345-353。
 	t.Run("post_auth_register", func(t *testing.T) {
 		_, res, err := testkit.RegisterCustomer(ctx, kit, s.f, "rsb-reg", testkit.IdentitySpec{}, sales.EmployeeNo)
 		if err != nil {
