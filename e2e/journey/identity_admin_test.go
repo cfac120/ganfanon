@@ -89,6 +89,7 @@ func registerPendingSupplier(t *testing.T, ctx context.Context, kit *testkit.Kit
 	if out.Status != "pending_review" {
 		t.Fatalf("供应商注册状态 = %q, want pending_review", out.Status)
 	}
+	kit.RegisterRoundSupplier(out.UserID) // 本地裸注册路径不经 testkit 登记点；轮末置 disabled
 	return email, password, out.UserID
 }
 

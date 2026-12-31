@@ -260,6 +260,7 @@ func SetupSupplier(ctx context.Context, kit *Kit, admin *Actor, f *Factory, labe
 	if res.AccountStatus != "pending_review" {
 		return nil, fmt.Errorf("供应商注册状态 = %q, want pending_review", res.AccountStatus)
 	}
+	kit.RegisterRoundSupplier(a.UserID) // 轮末置 disabled；本函数后续任一步失败时仍待审则 409 跳过
 	// 待审登录 403（状态拒绝，不计负向登录预算）。
 	pendingResp, err := a.login(ctx, a.password)
 	if err != nil {
@@ -318,6 +319,7 @@ func RegisterPendingSupplier(ctx context.Context, kit *Kit, f *Factory, label st
 	if res.UserID == "" || res.Role != "supplier" || res.AccountStatus != "pending_review" {
 		return nil, fmt.Errorf("供应商注册响应身份/状态不符: user_id=%q role=%q status=%q", res.UserID, res.Role, res.AccountStatus)
 	}
+	kit.RegisterRoundSupplier(a.UserID) // 审核经任意 admin 入口，故在注册时登记轮末收尾
 	return a, nil
 }
 
@@ -360,8 +362,12 @@ func CreateEmployee(ctx context.Context, kit *Kit, sa *Actor, f *Factory, role, 
 	if role == "admin" || role == "senior_admin" {
 		kit.RegisterRoundAdmin(item.UserID)
 	}
-	if role == "sales" && spec.Language == "en" {
-		kit.RegisterRoundEnglishSales(item.UserID)
+	// 销售同属轮末收尾（在岗销售占语言位，阶段 7 N2/N3）；英语销售另登记，供客户 D 回退绑定单独核对。
+	if role == "sales" {
+		kit.RegisterRoundSales(item.UserID)
+		if spec.Language == "en" {
+			kit.RegisterRoundEnglishSales(item.UserID)
+		}
 	}
 	a := &Actor{
 		kit: kit, UserID: item.UserID, Email: email, Name: spec.Name, Role: role,
