@@ -27,10 +27,8 @@ type rsSetup struct {
 	admin     *testkit.Actor
 	region    map[int]string
 	quality   map[int]string
-	// roundSales / roundSuppliers 是本用例创建的在岗销售与在岗供应商，轮末统一置 disabled
-	// （纪律 3：不删数据，只经真实外部入口置状态），避免跨轮累积占满语言位、推高寻源邀约与通知扇出。
-	roundSales     []string
-	roundSuppliers []string
+	// 本用例创建的在岗销售与供应商由 testkit 在注册时登记、Kit 清理时统一置 disabled
+	//（testkit.RegisterRoundSales / RegisterRoundSupplier），避免跨轮累积占满语言位、推高寻源邀约与通知扇出。
 }
 
 func newSetup(t *testing.T) *rsSetup {
@@ -62,8 +60,6 @@ func newSetup(t *testing.T) *rsSetup {
 		t.Fatalf("读系数种子: %v", err)
 	}
 	s := &rsSetup{kit: kit, ctx: ctx, obs: obs, f: f, bootstrap: bootstrap, admin: admin, region: region, quality: quality}
-	// 轮末把本用例创建的在岗销售/供应商置 disabled；失败只记日志，不把已通过用例判红（纪律 7）。
-	t.Cleanup(s.disableRoundSalesAndSuppliers)
 	return s
 }
 
@@ -82,39 +78,6 @@ func waitRetryAfter(ctx context.Context, resp *testkit.RawResponse) {
 	}
 }
 
-// disableRoundSalesAndSuppliers 轮末收尾：销售经 POST /admin/employees/{id}/status、供应商经
-// POST /admin/suppliers/{id}/status 置 disabled（均为覆盖语义的真实外部入口）。
-func (s *rsSetup) disableRoundSalesAndSuppliers() {
-	if len(s.roundSales) == 0 && len(s.roundSuppliers) == 0 {
-		return
-	}
-	ctx := context.Background()
-	body, _ := json.Marshal(map[string]string{"status": "disabled"})
-	disabled, total := 0, 0
-	disable := func(path, id string) {
-		total++
-		resp, err := s.bootstrap.Do(ctx, testkit.RequestSpec{
-			Method: http.MethodPost, Path: path + id + "/status", Body: body,
-			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: id,
-		})
-		switch {
-		case err != nil:
-			s.kit.T.Logf("轮末禁用本轮销售/供应商 %s 失败（请求错误）：%v", id, err)
-		case resp.Status != http.StatusOK && resp.Status != http.StatusNoContent:
-			s.kit.T.Logf("轮末禁用本轮销售/供应商 %s 未成功：status=%d", id, resp.Status)
-		default:
-			disabled++
-		}
-	}
-	for _, id := range s.roundSales {
-		disable("/api/v1/admin/employees/", id)
-	}
-	for _, id := range s.roundSuppliers {
-		disable("/api/v1/admin/suppliers/", id)
-	}
-	s.kit.T.Logf("轮末禁用本轮销售/供应商 %d/%d", disabled, total)
-}
-
 // customer 注册并登录一个客户（显式绑定给定销售；salesEmployeeNo 空则不绑定）。
 func (s *rsSetup) customer(t *testing.T, label, salesEmployeeNo string) *testkit.Actor {
 	t.Helper()
@@ -125,25 +88,23 @@ func (s *rsSetup) customer(t *testing.T, label, salesEmployeeNo string) *testkit
 	return a
 }
 
-// sales 创建一个本轮销售员工（轮末随 disableRoundSalesAndSuppliers 置 disabled）。
+// sales 创建一个本轮销售员工（testkit 登记轮末置 disabled）。
 func (s *rsSetup) sales(t *testing.T, label string) *testkit.Actor {
 	t.Helper()
 	a, err := testkit.CreateEmployee(s.ctx, s.kit, s.bootstrap, s.f, "sales", label, testkit.IdentitySpec{Language: "zh"})
 	if err != nil {
 		t.Fatalf("创建销售 %s: %v", label, err)
 	}
-	s.roundSales = append(s.roundSales, a.UserID)
 	return a
 }
 
-// supplier 建一个在岗供应商并登记轮末收尾（SetupSupplier：注册 → 审核通过 → 标签）。
+// supplier 建一个在岗供应商（SetupSupplier：注册 → 审核通过 → 标签；testkit 登记轮末置 disabled）。
 func (s *rsSetup) supplier(t *testing.T, label string, tags []testkit.Tag) *testkit.Actor {
 	t.Helper()
 	a, err := testkit.SetupSupplier(s.ctx, s.kit, s.bootstrap, s.f, label, testkit.IdentitySpec{}, tags)
 	if err != nil {
 		t.Fatalf("建在岗供应商 %s: %v", label, err)
 	}
-	s.roundSuppliers = append(s.roundSuppliers, a.UserID)
 	return a
 }
 

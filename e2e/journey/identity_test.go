@@ -282,6 +282,7 @@ func TestJourney_IDN003(t *testing.T) {
 	if !created.MustChangePassword {
 		t.Fatalf("创建员工 must_change_password != true")
 	}
+	kit.RegisterRoundSales(created.UserID) // 本地裸创建路径不经 testkit 登记点；轮末置 disabled
 
 	// 首登（初始口令）→ must_change_password=true。
 	loginBody, _ := json.Marshal(map[string]string{"email": email, "password": initialPwd})

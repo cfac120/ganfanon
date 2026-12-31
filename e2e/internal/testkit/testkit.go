@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,7 +62,12 @@ type Kit struct {
 	// （纪律 3：不删数据，只经真实外部入口置状态）。bootstrapSA 是轮末执行该清理的入口身份。
 	roundAdmins       []string
 	roundEnglishSales []string
-	bootstrapSA       *Actor
+	// roundSales / roundSuppliers 是本测试创建的全部销售与供应商（供应商含待审）。在岗销售占语言位
+	// （阶段 7 N2/N3），在岗供应商是寻源邀约（#8 / #25）按名录全集扇出的收件人（阶段 9 NOTE-1..9）：
+	// 跨轮累积会推高投递与审计量，用例结束统一置 disabled（纪律 3：只置状态不删数据）。
+	roundSales     []string
+	roundSuppliers []string
+	bootstrapSA    *Actor
 }
 
 // RegisterRoundAdmin 登记本测试创建的管理/高级管理员工（CreateEmployee 内部调用）。
@@ -78,6 +84,24 @@ func (k *Kit) RegisterRoundEnglishSales(userID string) {
 		return
 	}
 	k.roundEnglishSales = append(k.roundEnglishSales, userID)
+}
+
+// RegisterRoundSales 登记本测试创建的销售员工（CreateEmployee 内部调用；英语销售同时登记于
+// roundEnglishSales，轮末由 disableRoundEnglishSales 处理，disableRoundSalesAndSuppliers 不重复请求）。
+func (k *Kit) RegisterRoundSales(userID string) {
+	if k == nil || userID == "" {
+		return
+	}
+	k.roundSales = append(k.roundSales, userID)
+}
+
+// RegisterRoundSupplier 登记本测试创建的供应商，含待审（SetupSupplier / RegisterPendingSupplier 内部调用）。
+// 测试可能经任意 admin 入口自行 approve，故在注册时登记而非审核后，轮末统一收尾。
+func (k *Kit) RegisterRoundSupplier(userID string) {
+	if k == nil || userID == "" {
+		return
+	}
+	k.roundSuppliers = append(k.roundSuppliers, userID)
 }
 
 func (k *Kit) disableRoundEnglishSales() {
@@ -133,6 +157,56 @@ func (k *Kit) disableRoundAdmins() {
 		}
 	}
 	k.T.Logf("轮末禁用本轮 admin/SA 员工 %d/%d（避免 #31 等按角色扇出的收件人跨轮累积）", disabled, len(k.roundAdmins))
+}
+
+// disableRoundSalesAndSuppliers 把本测试创建的销售（`POST /admin/employees/{id}/status`，200）与供应商
+// （`POST /admin/suppliers/{id}/status`，204）置 disabled，均为覆盖语义的真实外部入口。供应商端点作用域仅
+// active ↔ disabled（U19）：仍待审的供应商 409，按跳过计——待审不进寻源名录、不参与扇出，走审核端点。
+// 与 disableRoundAdmins 同口径：失败只记日志不判失败（纪律 7），残留会在日志里可见并继续累积。
+func (k *Kit) disableRoundSalesAndSuppliers() {
+	if k == nil || k.bootstrapSA == nil {
+		return
+	}
+	english := make(map[string]struct{}, len(k.roundEnglishSales))
+	for _, id := range k.roundEnglishSales {
+		english[id] = struct{}{}
+	}
+	sales := make([]string, 0, len(k.roundSales))
+	for _, id := range k.roundSales {
+		if _, dup := english[id]; !dup {
+			sales = append(sales, id)
+		}
+	}
+	if len(sales) == 0 && len(k.roundSuppliers) == 0 {
+		return
+	}
+	ctx := context.Background()
+	body, _ := json.Marshal(map[string]string{"status": "disabled"})
+	disabled, pending, total := 0, 0, 0
+	disable := func(path, id string) {
+		total++
+		resp, err := k.bootstrapSA.Do(ctx, RequestSpec{
+			Method: http.MethodPost, Path: path + id + "/status",
+			Body: body, Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: id,
+		})
+		switch {
+		case err != nil:
+			k.T.Logf("轮末禁用本轮销售/供应商 %s 失败（请求错误）：%v", id, err)
+		case resp.Status == http.StatusOK || resp.Status == http.StatusNoContent:
+			disabled++
+		case resp.Status == http.StatusConflict && strings.HasSuffix(path, "/suppliers/"):
+			pending++
+		default:
+			k.T.Logf("轮末禁用本轮销售/供应商 %s 未成功：status=%d", id, resp.Status)
+		}
+	}
+	for _, id := range sales {
+		disable("/api/v1/admin/employees/", id)
+	}
+	for _, id := range k.roundSuppliers {
+		disable("/api/v1/admin/suppliers/", id)
+	}
+	k.T.Logf("轮末禁用本轮销售/供应商 %d/%d（跳过仍待审供应商 %d；避免占语言位与推高寻源邀约扇出）", disabled, total, pending)
 }
 
 // ProbeClient 建一个指向给定 base URL 的只读探针客户端（阶段 6 第 7 条：ES/Prometheus/Jaeger
@@ -262,5 +336,7 @@ func New(t *testing.T) *Kit {
 	t.Cleanup(kit.dumpBaselinesOnFailure)
 	// 轮末把本测试创建的 admin/SA 与英语销售置 disabled（登记在证据写入器关闭之前 → LIFO 先执行）。
 	t.Cleanup(kit.disableRoundAdmins)
+	// 同口径收尾本轮销售与供应商（后注册先执行；与上一条互不依赖，均经 bootstrapSA 发出）。
+	t.Cleanup(kit.disableRoundSalesAndSuppliers)
 	return kit
 }

@@ -446,6 +446,7 @@ func (s *contractSetup) registerPendingSupplier(t *testing.T) *pendingSupplier {
 	if reg.UserID == "" || reg.Status != "pending_review" {
 		t.Fatalf("待审供应商注册结果不符: %+v", reg)
 	}
+	kit.RegisterRoundSupplier(reg.UserID) // 本地裸注册路径不经 testkit 登记点；轮末置 disabled
 	return &pendingSupplier{userID: reg.UserID, email: email, password: password}
 }
 
