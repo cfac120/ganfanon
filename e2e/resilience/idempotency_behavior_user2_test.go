@@ -13,7 +13,7 @@ import (
 
 func behaviorUser2(t *testing.T, s *rsSetup) {
 	ctx, kit, obs := s.ctx, s.kit, s.obs
-	admin, bootstrap := s.admin, s.bootstrap
+	admin := s.admin
 
 	// 声明：certificates/verify 只读验签，重复提交结果相同、无写入。
 	t.Run("post_admin_certificates_verify", func(t *testing.T) {
@@ -165,10 +165,7 @@ func behaviorUser2(t *testing.T, s *rsSetup) {
 
 	// ② 供应商 PUT 全量覆盖：同值重放 → 200 同值。
 	t.Run("put_admin_suppliers_id", func(t *testing.T) {
-		sup, err := testkit.SetupSupplier(ctx, kit, bootstrap, s.f, "rsb2-sup", testkit.IdentitySpec{}, []testkit.Tag{{Category: "bone-china", QualityStandard: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		sup := s.supplier(t, "rsb2-sup", []testkit.Tag{{Category: "bone-china", QualityStandard: 1}})
 		body, _ := json.Marshal(map[string]any{"name": "rsb2 sup renamed"})
 		spec := testkit.RequestSpec{Method: http.MethodPut, Path: "/api/v1/admin/suppliers/" + sup.UserID, Body: body,
 			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: sup.UserID}
@@ -256,10 +253,7 @@ func behaviorUser2(t *testing.T, s *rsSetup) {
 
 	// ② 供应商 /status 覆盖：active↔disabled 同值重放 200。
 	t.Run("post_admin_suppliers_id_status", func(t *testing.T) {
-		sup, err := testkit.SetupSupplier(ctx, kit, bootstrap, s.f, "rsb2-st", testkit.IdentitySpec{}, []testkit.Tag{{Category: "bone-china", QualityStandard: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		sup := s.supplier(t, "rsb2-st", []testkit.Tag{{Category: "bone-china", QualityStandard: 1}})
 		body, _ := json.Marshal(map[string]string{"status": "disabled"})
 		spec := testkit.RequestSpec{Method: http.MethodPost, Path: "/api/v1/admin/suppliers/" + sup.UserID + "/status", Body: body,
 			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: sup.UserID}
@@ -293,10 +287,7 @@ func behaviorUser2(t *testing.T, s *rsSetup) {
 
 	// ② tags upsert：同标签重放不产生重复行。
 	t.Run("put_admin_suppliers_id_tags", func(t *testing.T) {
-		sup, err := testkit.SetupSupplier(ctx, kit, bootstrap, s.f, "rsb2-tg", testkit.IdentitySpec{}, []testkit.Tag{{Category: "bone-china", QualityStandard: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		sup := s.supplier(t, "rsb2-tg", []testkit.Tag{{Category: "bone-china", QualityStandard: 1}})
 		body, _ := json.Marshal(map[string]any{"category": "glass", "quality_standard": 2})
 		spec := testkit.RequestSpec{Method: http.MethodPut, Path: "/api/v1/admin/suppliers/" + sup.UserID + "/tags", Body: body,
 			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: sup.UserID}
@@ -336,10 +327,7 @@ func behaviorUser2(t *testing.T, s *rsSetup) {
 
 	// ② tags DELETE：删除后重放幂等（集合不变）。
 	t.Run("delete_admin_suppliers_id_tags_category", func(t *testing.T) {
-		sup, err := testkit.SetupSupplier(ctx, kit, bootstrap, s.f, "rsb2-dt", testkit.IdentitySpec{}, []testkit.Tag{{Category: "bone-china", QualityStandard: 1}, {Category: "glass", QualityStandard: 2}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		sup := s.supplier(t, "rsb2-dt", []testkit.Tag{{Category: "bone-china", QualityStandard: 1}, {Category: "glass", QualityStandard: 2}})
 		spec := testkit.RequestSpec{Method: http.MethodDelete, Path: "/api/v1/admin/suppliers/" + sup.UserID + "/tags/glass", BusinessID: sup.UserID}
 		var replay *testkit.RawResponse
 		for i := 0; i < 2; i++ {

@@ -27,6 +27,10 @@ type rsSetup struct {
 	admin     *testkit.Actor
 	region    map[int]string
 	quality   map[int]string
+	// roundSales / roundSuppliers 是本用例创建的在岗销售与在岗供应商，轮末统一置 disabled
+	// （纪律 3：不删数据，只经真实外部入口置状态），避免跨轮累积占满语言位、推高寻源邀约与通知扇出。
+	roundSales     []string
+	roundSuppliers []string
 }
 
 func newSetup(t *testing.T) *rsSetup {
@@ -57,7 +61,58 @@ func newSetup(t *testing.T) *rsSetup {
 	if err != nil {
 		t.Fatalf("读系数种子: %v", err)
 	}
-	return &rsSetup{kit: kit, ctx: ctx, obs: obs, f: f, bootstrap: bootstrap, admin: admin, region: region, quality: quality}
+	s := &rsSetup{kit: kit, ctx: ctx, obs: obs, f: f, bootstrap: bootstrap, admin: admin, region: region, quality: quality}
+	// 轮末把本用例创建的在岗销售/供应商置 disabled；失败只记日志，不把已通过用例判红（纪律 7）。
+	t.Cleanup(s.disableRoundSalesAndSuppliers)
+	return s
+}
+
+// waitRetryAfter 按响应头 Retry-After 有界等待（缺头或非法时取 1s，上限 30s）；ctx 取消即返回。
+// 限流 429 仍按纪律 2 计入非预期计数（不获豁免），本函数只避免在桶未恢复时密集重试加剧 429。
+func waitRetryAfter(ctx context.Context, resp *testkit.RawResponse) {
+	wait := time.Second
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 && secs <= 30 {
+			wait = time.Duration(secs) * time.Second
+		}
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(wait):
+	}
+}
+
+// disableRoundSalesAndSuppliers 轮末收尾：销售经 POST /admin/employees/{id}/status、供应商经
+// POST /admin/suppliers/{id}/status 置 disabled（均为覆盖语义的真实外部入口）。
+func (s *rsSetup) disableRoundSalesAndSuppliers() {
+	if len(s.roundSales) == 0 && len(s.roundSuppliers) == 0 {
+		return
+	}
+	ctx := context.Background()
+	body, _ := json.Marshal(map[string]string{"status": "disabled"})
+	disabled, total := 0, 0
+	disable := func(path, id string) {
+		total++
+		resp, err := s.bootstrap.Do(ctx, testkit.RequestSpec{
+			Method: http.MethodPost, Path: path + id + "/status", Body: body,
+			Header: http.Header{"Content-Type": []string{"application/json"}}, BusinessID: id,
+		})
+		switch {
+		case err != nil:
+			s.kit.T.Logf("轮末禁用本轮销售/供应商 %s 失败（请求错误）：%v", id, err)
+		case resp.Status != http.StatusOK && resp.Status != http.StatusNoContent:
+			s.kit.T.Logf("轮末禁用本轮销售/供应商 %s 未成功：status=%d", id, resp.Status)
+		default:
+			disabled++
+		}
+	}
+	for _, id := range s.roundSales {
+		disable("/api/v1/admin/employees/", id)
+	}
+	for _, id := range s.roundSuppliers {
+		disable("/api/v1/admin/suppliers/", id)
+	}
+	s.kit.T.Logf("轮末禁用本轮销售/供应商 %d/%d", disabled, total)
 }
 
 // customer 注册并登录一个客户（显式绑定给定销售；salesEmployeeNo 空则不绑定）。
@@ -70,13 +125,25 @@ func (s *rsSetup) customer(t *testing.T, label, salesEmployeeNo string) *testkit
 	return a
 }
 
-// sales 创建一个本轮销售员工。
+// sales 创建一个本轮销售员工（轮末随 disableRoundSalesAndSuppliers 置 disabled）。
 func (s *rsSetup) sales(t *testing.T, label string) *testkit.Actor {
 	t.Helper()
 	a, err := testkit.CreateEmployee(s.ctx, s.kit, s.bootstrap, s.f, "sales", label, testkit.IdentitySpec{Language: "zh"})
 	if err != nil {
 		t.Fatalf("创建销售 %s: %v", label, err)
 	}
+	s.roundSales = append(s.roundSales, a.UserID)
+	return a
+}
+
+// supplier 建一个在岗供应商并登记轮末收尾（SetupSupplier：注册 → 审核通过 → 标签）。
+func (s *rsSetup) supplier(t *testing.T, label string, tags []testkit.Tag) *testkit.Actor {
+	t.Helper()
+	a, err := testkit.SetupSupplier(s.ctx, s.kit, s.bootstrap, s.f, label, testkit.IdentitySpec{}, tags)
+	if err != nil {
+		t.Fatalf("建在岗供应商 %s: %v", label, err)
+	}
+	s.roundSuppliers = append(s.roundSuppliers, a.UserID)
 	return a
 }
 
@@ -241,7 +308,36 @@ func (s *rsSetup) waitDepositPaid(ctx context.Context, of *testkit.OrderFlow) er
 		if err != nil {
 			return false, "", err
 		}
+		if r.Status == http.StatusTooManyRequests {
+			// 限流：按 Retry-After 有界等待后再轮询（429 仍按纪律 2 计入非预期计数，不获豁免）。
+			waitRetryAfter(ctx, r)
+			return false, "confirm 429", nil
+		}
 		return false, "confirm status=" + strconv.Itoa(r.Status), nil
+	})
+}
+
+// waitDepositTxnSuccess 有界等待上游定金支付单 SUCCESS（**不要求订单离开 PENDING**）。
+// 未签章订单恒 PENDING（签章是 CR5 推进的前置），故「先付款后签章」场景只能以支付单状态为准。
+// FAILED 同 seq 有界重试（PAY16）；429 按 Retry-After 等待（仍按纪律 2 计入非预期计数）。
+func (s *rsSetup) waitDepositTxnSuccess(ctx context.Context, of *testkit.OrderFlow) error {
+	return s.kit.Eventually(ctx, "定金支付单 SUCCESS", of.OrderID, testkit.AsyncConvergeBudget, func() (bool, string, error) {
+		txns, err := s.obs.TransactionsByOrder(ctx, of.OrderID)
+		if err != nil {
+			return false, "", err
+		}
+		if len(txns) == 1 && txns[0].Status == "SUCCESS" {
+			return true, "txn SUCCESS", nil
+		}
+		r, err := of.CashierConfirm(ctx, of.PaymentNo, of.PayTokenValue())
+		if err != nil {
+			return false, "", err
+		}
+		if r.Status == http.StatusTooManyRequests {
+			waitRetryAfter(ctx, r)
+			return false, "confirm 429", nil
+		}
+		return false, "confirm status=" + strconv.Itoa(r.Status) + " txns=" + strconv.Itoa(len(txns)), nil
 	})
 }
 
@@ -262,7 +358,7 @@ func (s *rsSetup) confirmUntilSuccess(ctx context.Context, cust *testkit.Actor, 
 			return err
 		}
 		if resp.Status == http.StatusTooManyRequests {
-			time.Sleep(time.Second)
+			waitRetryAfter(ctx, resp)
 			continue
 		}
 		if resp.Status != http.StatusOK {
@@ -287,7 +383,8 @@ func (s *rsSetup) confirmUntilSuccess(ctx context.Context, cust *testkit.Actor, 
 }
 
 // retryCreateUntilReady 以同一 Idempotency-Key + 同一请求体有界重试下单至就绪 200（CR4/OR16：
-// 并发败者编排撞在飞占位返回非 200，客户同键重试即幂等续跑）。预算内始终非 200 即 Fatal。
+// 并发败者编排撞在飞占位返回非 200，客户同键重试即幂等续跑）。仅 409（在飞占位）与 429（限流）
+// 属可续跑状态；其余确定性失败立即上抛，避免 5xx / 400 被重试掩盖。预算内始终非 200 即 Fatal。
 func (s *rsSetup) retryCreateUntilReady(t *testing.T, cust *testkit.Actor, items []testkit.OrderItemInput, addr, key string) *testkit.RawResponse {
 	t.Helper()
 	var ready *testkit.RawResponse
@@ -300,7 +397,10 @@ func (s *rsSetup) retryCreateUntilReady(t *testing.T, cust *testkit.Actor, items
 			ready = r
 			return true, "ready", nil
 		}
-		return false, "status=" + strconv.Itoa(r.Status), nil
+		if r.Status == http.StatusConflict || r.Status == http.StatusTooManyRequests {
+			return false, "status=" + strconv.Itoa(r.Status), nil
+		}
+		return false, "", fmt.Errorf("同键续跑遇到非 409/429 的确定性失败: status=%d body=%s", r.Status, testkit.TruncateBody(r.Body))
 	})
 	if err != nil {
 		t.Fatalf("同键续跑未就绪: %v", err)
@@ -381,6 +481,12 @@ func (s *rsSetup) expectNoAuditForReplay(t *testing.T, businessID string, replay
 		"trace_id": positive.RequestTraceID,
 	}, since, 1, testkit.AsyncConvergeBudget); err != nil {
 		t.Fatalf("正向审计 marker 未到: %v", err)
+	}
+	// 正向 marker 已到说明 filebeat 已推进到该时点；再留一个固定有界窗口，
+	// 覆盖 replay 审计行晚于 positive 到达的乱序可能（不无限等待、不用固定长 sleep 代替判据）。
+	select {
+	case <-s.ctx.Done():
+	case <-time.After(2 * time.Second):
 	}
 	docs, err := s.kit.ESAuditSearch(s.ctx, map[string]string{"trace_id": replay.RequestTraceID}, since, 100)
 	if err != nil {

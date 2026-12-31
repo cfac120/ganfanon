@@ -98,7 +98,7 @@ func TestResilience_ConcurrentFirstWS(t *testing.T) {
 		t.Fatalf("第 8 类同 commit 集成证据: %v", err)
 	}
 	if err := kit.SaveState(testkit.StateCurrent, "ws_concurrent_create_integration", cust.UserID, map[string]any{
-		"source": "INTEGRATION", "test": "TestMust_ConversationConcurrentCreate",
+		"source": "INTEGRATION", "evidence_level": "BOTH", "test": "TestMust_ConversationConcurrentCreate",
 		"evidence": log, "evidence_commit": kit.Header.Commit, "top_level_pass": passCnt,
 		"external_final_state": "single conversation + seq 1..N permutation",
 	}); err != nil {
