@@ -325,6 +325,13 @@ func (s *contractSetup) buildSourcingOrder(t *testing.T) (*testkit.OrderFlow, st
 			t.Fatalf("供应商报价: %v", err)
 		}
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if b.sup == fx.SupplierA {
+			if err := kit.VerifyL18Audit(ctx, "供应商首次报价审计", row.ID, map[string]string{
+				"trace_id": resp.RequestTraceID, "service": "sourcing-svc", "action": "submit_bid", "result": "success",
+			}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+				t.Fatalf("submit_bid 审计未命中: %v", err)
+			}
+		}
 	}
 	return of, row.ID
 }

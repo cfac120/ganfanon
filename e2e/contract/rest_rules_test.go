@@ -250,6 +250,11 @@ func restClosedFieldLists(t *testing.T, s *contractSetup) {
 			t.Fatalf("值变化后 updated_at 须有值: %v", bm["updated_at"])
 		}
 		testkit.ExpectISO8601UTC(t, upd)
+		if err := s.kit.VerifyL18Audit(s.ctx, "供应商报价更新审计", sid, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "sourcing-svc", "action": "update_bid", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("update_bid 审计未命中: %v", err)
+		}
 
 		// 调试验签可选键：valid=true 仅 {valid}；valid=false 时 reason_code/message 有值且存在。
 		sig, err := testkit.ContractSign(fx.CustomerA.RSAKey, cv.DocumentHash)

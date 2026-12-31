@@ -153,10 +153,10 @@ func TestContract_RateLimitContract(t *testing.T) {
 		t.Fatal("预期 429 应单独登记且非零")
 	}
 	// GW16②：限流触发 → action=ratelimit_exceeded / result=quota_exceeded / resource=-。
-	if _, err := kit.WaitAuditLog(ctx, "限流触发审计", "ratelimit", map[string]string{
+	if err := kit.VerifyL18Audit(ctx, "限流触发审计", "ratelimit", map[string]string{
 		"service": "gateway", "action": "ratelimit_exceeded", "result": "quota_exceeded",
 		"user_id": acctA.UserID,
-	}, time.Now().Add(-5*time.Minute), 1, testkit.AsyncConvergeBudget); err != nil {
+	}, time.Now().Add(-5*time.Minute), "quota_exceeded"); err != nil {
 		t.Fatalf("GW16② 限流审计: %v", err)
 	}
 	t.Logf("限流契约预期 429 = %d（单独登记，不计入非预期）", kit.HTTP.Expected429Count())

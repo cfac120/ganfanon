@@ -374,7 +374,40 @@ func RedactJSON(data []byte) []byte {
 	return b
 }
 
-// ContainsCanary 检索数据中是否含 canary 值（observability 脱敏验证：命中须=0）。
+func canaryForms(value string) [][]byte {
+	forms := [][]byte{[]byte(value)}
+	encoded := value
+	for range 3 {
+		b, _ := json.Marshal(encoded)
+		if len(b) < 2 {
+			break
+		}
+		encoded = string(b[1 : len(b)-1])
+		forms = append(forms, []byte(encoded))
+	}
+	return forms
+}
+
+// RedactValues 按原文及多层 JSON 转义形态替换本次请求的额外敏感值。
+func RedactValues(data []byte, values ...string) []byte {
+	out := append([]byte(nil), data...)
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		for _, form := range canaryForms(value) {
+			out = bytes.ReplaceAll(out, form, []byte(redactedPlaceholder))
+		}
+	}
+	return out
+}
+
+// ContainsCanary 检索数据中是否含 canary 值，兼容原文及多层 JSON 转义形态。
 func ContainsCanary(data []byte, canary string) bool {
-	return bytes.Contains(data, []byte(canary))
+	for _, form := range canaryForms(canary) {
+		if bytes.Contains(data, form) {
+			return true
+		}
+	}
+	return false
 }

@@ -154,10 +154,16 @@ e2e-smoke: ## 已启动环境上跑最小冒烟（独立 e2e module，串行）
 # + 首次签章补推进 + 4 并发签章重放 ≈ 30s；轮末另把本用例创建的在岗销售/供应商置 disabled
 # （每用例 ~1–10 次 /status 请求，经两层限速）。
 # 截止后/故障注入端点标 BLOCKED（./timetravel、./disruptive，阶段 12 回填），不在本套件构造。
+# observability 预算推导（阶段 10，串行、无 t.Parallel；-timeout 按包计）：OBS-001 / OBS-002 / GC46
+# 各含轻量身份 setup ~40s；OBS-001 签章链路 + #6 inbox / Jaeger 拓扑 / 指标 scrape 收敛各 ≤45s 有界等待
+# ≈ 190s 上界；OBS-002 4xx 批 + 两类媒体拒绝指标收敛（各 ≤45s）≈ 250s 上界；GC46 18 项 canary
+# 双层检索 + 两条负向 + app 阳性对照 ≈ 130s；BLOCKED 登记 + L18 对账 ≈ 25s → 合计上界 ≈ 640s（~11 分钟），
+# 50m 上限留足余量。Prometheus scrape_interval=15s，指标差值断言的等待下界由抓取间隔决定（非加时消红）。
+# 停服务/改配置子用例（OBS-002 disruptive 三支 + OBS-003）只登记 BLOCKED，阶段 12 ./disruptive 回填。
 # 依赖 e2e-verify-assets 与 e2e-rpc-evidence（后者逐轮重取 RPC 直接证据，防陈旧引用）。
-# 当前已建成的包为 internal / smoke / journey / contract / resilience；observability 由阶段 10 建成后追加。
+# 当前已建成的包为 internal / smoke / journey / contract / resilience / observability（阶段 10 追加）。
 e2e: e2e-verify-assets e2e-rpc-evidence ## 普通完整套件（独立 e2e module，串行；不含 timetravel/disruptive/longrun）
-	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=50m ./internal/... ./smoke ./journey ./contract ./resilience
+	cd e2e && GOWORK=off go test -p=1 -count=1 -timeout=50m ./internal/... ./smoke ./journey ./contract ./resilience ./observability
 
 # 时间推进 profile（总述 §5.2）：仅数据回拨并等真实 leader/cron，须 E2E_ALLOW_TIME_FIXTURES=true、
 # E2E_TIME_DSN_SOURCING（仅 sourcing_requests SELECT+UPDATE 的时间账号）与可丢弃环境。

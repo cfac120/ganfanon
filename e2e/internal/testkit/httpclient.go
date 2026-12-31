@@ -21,6 +21,9 @@ type RequestSpec struct {
 	Path   string // 可含 query；证据中剥离 query
 	Body   []byte
 	Header http.Header
+	// SensitiveValues 是本次请求特有的额外脱敏值（如 GC46 canary）。
+	// 响应落证据及生成错误前按原文与 JSON 转义形态精确替换。
+	SensitiveValues []string
 	// BusinessID 是本请求关联的业务实体 ID（订单号、证书 ID 等），随请求步骤记入证据——
 	// 失败时按业务 ID 与 trace ID 定位，不必从响应体反猜（阶段 4.1 / OBS-001）。
 	BusinessID string
@@ -289,6 +292,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	defer func() { _ = resp.Body.Close() }()
 	dur := time.Since(start)
 	body, err := io.ReadAll(resp.Body)
+	body = RedactValues(body, spec.SensitiveValues...)
 	if err != nil {
 		readErr := fmt.Errorf("%s %s: 读响应体: %w", spec.Method, ref.Path, err)
 		if c.ev != nil {
@@ -330,6 +334,10 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 	}
 
 	if c.ev != nil {
+		headers := redactHeaders(resp.Header)
+		for k, v := range headers {
+			headers[k] = string(RedactValues([]byte(v), spec.SensitiveValues...))
+		}
 		if recErr := c.ev.Record(RequestEvidence{
 			Method:     spec.Method,
 			Path:       ref.Path, // 剥离 query，避免 token 入证据
@@ -337,7 +345,7 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec) (*RawResponse, error)
 			Status:     resp.StatusCode,
 			DurationMS: dur.Milliseconds(),
 			TraceID:    requestTraceID, // 请求注入的 trace ID（OBS-001 检索源）
-			Headers:    redactHeaders(resp.Header),
+			Headers:    headers,
 			Body:       redactBody(body),
 		}); recErr != nil {
 			return rr, fmt.Errorf("记录请求证据失败: %w", recErr)

@@ -252,6 +252,11 @@ func TestJourney_NotifySourcingCancelled33(t *testing.T) {
 		t.Fatalf("取消: %v", err)
 	}
 	testkit.ExpectStatus(t, cancelResp, http.StatusOK)
+	if err := kit.VerifyL18Audit(ctx, "寻源中止审计", sr.ID, map[string]string{
+		"resource": "sourcing:" + sr.ID, "service": "sourcing-svc", "action": "cancel_sourcing", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("cancel_sourcing 审计未命中: %v", err)
+	}
 	for _, actor := range []*testkit.Actor{fx.SupplierA, fx.SupplierB} {
 		if _, err := testkit.WaitInbox(ctx, kit, actor, "#33", sr.ID, 1, testkit.AsyncConvergeBudget); err != nil {
 			t.Fatalf("#33 未到已报价供应商 inbox: %v", err)

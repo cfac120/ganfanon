@@ -117,6 +117,16 @@ func TestJourney_ORD001(t *testing.T) {
 	if _, err := testkit.WaitOrderStatus(ctx, kit, obs, of.OrderID, "SOURCING", testkit.AsyncConvergeBudget); err != nil {
 		t.Fatalf("未推进到 SOURCING: %v", err)
 	}
+	if err := kit.VerifyL18Audit(ctx, "订单推进审计", of.OrderNo, map[string]string{
+		"resource": "order:" + of.OrderNo, "service": "order-svc", "action": "advance_order", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("advance_order 审计未命中: %v", err)
+	}
+	if err := kit.VerifyL18Audit(ctx, "支付事件消费审计", of.OrderID, map[string]string{
+		"resource": "order:" + of.OrderID, "service": "order-svc", "action": "event_consumed", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("event_consumed 审计未命中: %v", err)
+	}
 	rowAfter, foundAfter, oerr := obs.OrderByID(ctx, of.OrderID)
 	if oerr != nil || !foundAfter {
 		t.Fatalf("读 SOURCING 订单行: %v found=%v", oerr, foundAfter)

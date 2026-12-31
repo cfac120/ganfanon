@@ -17,6 +17,16 @@ import (
 // must 为空则匹配全部；since 非零时按 ts（epoch 毫秒）下界过滤，避免命中历史轮次。返回 _source 列表。
 // 审计经 Filebeat 入 ES 有延迟，调用方用 Eventually 有界轮询至命中（或断言无命中）。
 func (k *Kit) ESAuditSearch(ctx context.Context, must map[string]string, since time.Time, size int) ([]map[string]any, error) {
+	return k.esSearch(ctx, "logs-audit-*", must, since, size)
+}
+
+// ESAppSearch 按 keyword term 过滤检索 logs-app-*（OBS-001 ③ 应用日志按 trace ID 检索；
+// GC46 负向「SSR 页面访问进 logs-app-* 不进 logs-audit-*」的阳性对照）。形态同 ESAuditSearch。
+func (k *Kit) ESAppSearch(ctx context.Context, must map[string]string, since time.Time, size int) ([]map[string]any, error) {
+	return k.esSearch(ctx, "logs-app-*", must, since, size)
+}
+
+func (k *Kit) esSearch(ctx context.Context, index string, must map[string]string, since time.Time, size int) ([]map[string]any, error) {
 	if size <= 0 {
 		size = 50
 	}
@@ -37,14 +47,14 @@ func (k *Kit) ESAuditSearch(ctx context.Context, must map[string]string, since t
 		return nil, err
 	}
 	resp, err := c.Do(ctx, RequestSpec{
-		Method: http.MethodPost, Path: "/logs-audit-*/_search", Body: body,
+		Method: http.MethodPost, Path: "/" + index + "/_search", Body: body,
 		Header: http.Header{"Content-Type": []string{"application/json"}},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ES 审计检索: %w", err)
+		return nil, fmt.Errorf("ES 检索 %s: %w", index, err)
 	}
 	if err := CheckStatus(resp, http.StatusOK); err != nil {
-		return nil, fmt.Errorf("ES 审计检索: %w", err)
+		return nil, fmt.Errorf("ES 检索 %s: %w", index, err)
 	}
 	var out struct {
 		Hits struct {
@@ -54,13 +64,79 @@ func (k *Kit) ESAuditSearch(ctx context.Context, must map[string]string, since t
 		} `json:"hits"`
 	}
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
-		return nil, fmt.Errorf("解码 ES 审计响应: %w", err)
+		return nil, fmt.Errorf("解码 ES %s 响应: %w", index, err)
 	}
 	docs := make([]map[string]any, 0, len(out.Hits.Hits))
 	for _, h := range out.Hits.Hits {
 		docs = append(docs, h.Source)
 	}
 	return docs, nil
+}
+
+// canaryQueryStringSpecials 是 ES query_string 的语法字符（须逐个反斜杠转义，
+// 否则 canary 值里的 + / = : 等会被解释为运算符，检索语义失真）。
+const canaryQueryStringSpecials = `+-=&|><!(){}[]^"~*?:\/`
+
+// escapeCanaryQuery 把 canary 值转义为 query_string 短语（含外层引号）。
+func escapeCanaryQuery(v string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range v {
+		if strings.ContainsRune(canaryQueryStringSpecials, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// ESCanarySearch 在 logs-app-* 与 logs-audit-* 全索引检索 canary 精确值（GC46 逐项验证），
+// 返回两索引命中数合计。query_string 短语形态 + fields ["*"]：text 字段按短语匹配、keyword
+// 字段按整值匹配；lenient 跳过数值字段的解析错误。命中须 = 0；值本身不回显（纪律 5）。
+// 分析器盲区（keyword 长值内嵌 canary）由调用方对本轮文档做客户端精确子串检索补齐。
+func (k *Kit) ESCanarySearch(ctx context.Context, canary string) (int, error) {
+	if canary == "" {
+		return 0, fmt.Errorf("canary 值为空（检索无意义）")
+	}
+	body, _ := json.Marshal(map[string]any{
+		"size":             0,
+		"track_total_hits": true,
+		"query": map[string]any{"query_string": map[string]any{
+			"query":   escapeCanaryQuery(canary),
+			"fields":  []string{"*"},
+			"lenient": true,
+		}},
+	})
+	c, err := k.ProbeClient(k.Cfg.ESURL)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, index := range []string{"logs-app-*", "logs-audit-*"} {
+		resp, err := c.Do(ctx, RequestSpec{
+			Method: http.MethodPost, Path: "/" + index + "/_search", Body: body,
+			Header: http.Header{"Content-Type": []string{"application/json"}}, SensitiveValues: []string{canary},
+		})
+		if err != nil {
+			return 0, fmt.Errorf("ES canary 检索 %s: %w", index, err)
+		}
+		if err := CheckStatus(resp, http.StatusOK); err != nil {
+			return 0, fmt.Errorf("ES canary 检索 %s: %w", index, err)
+		}
+		var out struct {
+			Hits struct {
+				Total struct {
+					Value int `json:"value"`
+				} `json:"total"`
+			} `json:"hits"`
+		}
+		if err := json.Unmarshal(resp.Body, &out); err != nil {
+			return 0, fmt.Errorf("解码 ES canary %s 响应: %w", index, err)
+		}
+		total += out.Hits.Total.Value
+	}
+	return total, nil
 }
 
 // auditLocatorKeys 是能把审计行定位到本轮的键（纪律 3：禁全局计数）。must 至少含其一且取值非 `-`
@@ -134,10 +210,14 @@ func (k *Kit) WaitAuditLog(ctx context.Context, what, businessID string, must ma
 
 // JaegerSpan 是 Jaeger span 的只读断言视图。StartTime/Duration 供阶段 9 竞态重叠证据
 // （批内请求 server span 的时间区间相交）；Jaeger 以微秒记 startTime（epoch）与 duration。
+// SpanID/ParentSpanID 供阶段 10 OBS-001 ② 父子拓扑断言：ParentSpanID 取首个 CHILD_OF
+// 引用的 spanID（OTel span 链接一律 CHILD_OF）；无引用（trace 内根 span）为空。
 type JaegerSpan struct {
 	ServiceName   string
 	OperationName string
 	Kind          string
+	SpanID        string
+	ParentSpanID  string
 	StartTime     time.Time
 	Duration      time.Duration
 	Tags          map[string]any
@@ -163,10 +243,15 @@ func (k *Kit) JaegerTraceSpans(ctx context.Context, traceID string) ([]JaegerSpa
 		Data []struct {
 			Spans []struct {
 				OperationName string `json:"operationName"`
+				SpanID        string `json:"spanID"`
 				ProcessID     string `json:"processID"`
 				StartTime     int64  `json:"startTime"`
 				Duration      int64  `json:"duration"`
-				Tags          []struct {
+				References    []struct {
+					RefType string `json:"refType"`
+					SpanID  string `json:"spanID"`
+				} `json:"references"`
+				Tags []struct {
 					Key   string `json:"key"`
 					Value any    `json:"value"`
 				} `json:"tags"`
@@ -184,9 +269,16 @@ func (k *Kit) JaegerTraceSpans(ctx context.Context, traceID string) ([]JaegerSpa
 		for _, sp := range tr.Spans {
 			span := JaegerSpan{
 				OperationName: sp.OperationName,
+				SpanID:        sp.SpanID,
 				StartTime:     time.UnixMicro(sp.StartTime).UTC(),
 				Duration:      time.Duration(sp.Duration) * time.Microsecond,
 				Tags:          map[string]any{},
+			}
+			for _, ref := range sp.References {
+				if ref.RefType == "CHILD_OF" {
+					span.ParentSpanID = ref.SpanID
+					break
+				}
 			}
 			if p, ok := tr.Processes[sp.ProcessID]; ok {
 				span.ServiceName = p.ServiceName

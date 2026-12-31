@@ -43,7 +43,7 @@ var directGroupCmd = map[string]string{
 	"payment":             "cd services/payment-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m ./internal/integration",
 	// 仅集成覆盖的 RPC（见 rpcEvidenceRows）与 E10⑩（03 §8.4）：点名承接的集成测试函数，逐轮重取。
 	"ca-integration":    "cd services/ca-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=8m -run '^TestIntegration_GetCertificate$' ./internal/certificate",
-	"order-integration": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m -run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$' ./internal/integration",
+	"order-integration": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m -run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace|TestCancelRefund_DoublePathConcurrent)$' ./internal/integration",
 	// GW2④（03 §8.3）：上游截断 / 502/504 确定性故障的 gateway 集成证据，逐轮重取。
 	"gateway": "cd services/gateway && GOPROXY=off go test -json -short -race -count=1 -run '^TestProxy_UpstreamFailures$' ./internal/integration",
 	// 阶段 9 第 8 类：并发首条 WS 消息的 notify 集成证据（WS 帧无逐帧 tracing，并发语义由此承接），逐轮重取。

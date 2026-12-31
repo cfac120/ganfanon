@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -121,6 +122,16 @@ func TestResilience_ConfirmIdempotency(t *testing.T) {
 			t.Fatalf("关单: %v", err)
 		}
 		testkit.ExpectStatus(t, cancelResp, http.StatusOK)
+		replayClose, err := of.CashierCancel(ctx, of.PaymentNo)
+		if err != nil {
+			t.Fatalf("重放关单: %v", err)
+		}
+		testkit.ExpectStatus(t, replayClose, http.StatusOK)
+		if err := kit.VerifyL18Audit(ctx, "支付幂等重放审计", of.PaymentNo, map[string]string{
+			"resource": "payment:" + of.PaymentNo, "service": "payment-svc", "action": "idem_replay_hit", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("idem_replay_hit 审计未命中: %v", err)
+		}
 		reopenResp, err := cust.Do(ctx, testkit.RequestSpec{
 			Method: http.MethodPost, Path: "/api/v1/orders/" + of.OrderID + "/payments",
 			Body:   []byte(`{"payment_type":"DEPOSIT"}`),

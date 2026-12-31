@@ -178,6 +178,11 @@ func restProductOps(t *testing.T, s *contractSetup) {
 		// discount_rate 是 DECIMAL(4,3)（PR12）：提交 "0.20"、列表读回 "0.200"，须按数值比较。
 		rate, _ := tpl["discount_rate"].(string)
 		testkit.ExpectRatioEqual(t, rate, "0.20")
+		if err := s.kit.VerifyL18Audit(s.ctx, "券模板编辑审计", tplID, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "product-svc", "action": "coupon_template_update", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("coupon_template_update 审计未命中: %v", err)
+		}
 		s.bind(t, "E2E-CT-REST-PROD", http.MethodPut, "/api/v1/admin/coupon-templates/{id}")
 
 		// 发放（无幂等键，按新发放处理，§九⑧ 例外）。

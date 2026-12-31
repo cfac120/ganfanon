@@ -21,6 +21,7 @@ E2E 实施与审查中暴露的**产品 / 基础设施缺陷**的登记处（总
 | E2E-DEF-004 | 供应商审核事务与 Outbox 写入出现 1213 死锁并返回 503（[详情](E2E-DEF-004-supplier-review-outbox-deadlock-s7-20261223.md)，批次 s7／2026-12-23） | S3 候选（待需求负责人确认） | 已回归 | 7 |
 | E2E-DEF-005 | sourcing-svc 消费侧不开 span，寻源异步段在 Jaeger 不可见（[详情](E2E-DEF-005-sourcing-consumer-no-span-s7-20261224.md)，批次 s7／2026-12-24） | S2 候选（待需求负责人确认） | 已回归 | 7、10、12 |
 | E2E-DEF-006 | 定时 / leader 任务自身不开 span，后台业务段缺少任务边界（[详情](E2E-DEF-006-cron-leader-no-span-s12-20261225.md)，2026-12-25 由 DEF-005 拆分） | S3 候选（待需求负责人确认） | 待阶段12取得证据后再修复 | 10、12 |
+| E2E-DEF-007 | upload_rejected_total{mime_mismatch} 分支黑盒不可构造，指标增量无任何测试断言（[详情](E2E-DEF-007-mime-mismatch-metric-blackbox-gap-s10-20261231.md)，批次 s10／2026-12-31） | S3 候选（待需求负责人确认） | 未修复（待后续优化项目处理） | 10 |
 
 ## E2E-DEF-001　OTLP 端点缺 scheme，8 个业务服务 trace 导出全部失败
 

@@ -31,6 +31,11 @@ func TestContract_HorizontalAuditL19(t *testing.T) {
 		if err := testkit.CheckAuditL17(docs); err != nil {
 			t.Fatal(err)
 		}
+		if err := kit.RecordL18Retrieval(docs, service, action, want, map[string]string{
+			"trace_id": traceID, "service": service, "action": action, "result": want,
+		}); err != nil {
+			t.Fatalf("登记 L18 %s/%s: %v", service, action, err)
+		}
 	}
 
 	t.Run("success", func(t *testing.T) {

@@ -63,6 +63,11 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 
 	t.Run("payment_lifecycle", func(t *testing.T) {
 		of := s.res.orderLifecycle
+		if err := s.kit.VerifyL18Audit(s.ctx, "支付单创建审计", of.PaymentNo, map[string]string{
+			"resource": "payment:" + of.PaymentNo, "service": "payment-svc", "action": "create_payment", "result": "success",
+		}, time.Now().Add(-10*time.Minute), "success"); err != nil {
+			t.Fatalf("payment-svc create_payment 审计未命中: %v", err)
+		}
 		// 收银台取数（唯一 pay_token REST 出口，no-store）。
 		cv, raw, err := of.CashierGet(s.ctx, of.PaymentNo)
 		if err != nil {
@@ -95,6 +100,11 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 		if cm["status"] != "CLOSED" {
 			t.Fatalf("关单后状态应 CLOSED, got %v", cm["status"])
 		}
+		if err := s.kit.VerifyL18Audit(s.ctx, "支付单关闭审计", of.PaymentNo, map[string]string{
+			"resource": "payment:" + of.PaymentNo, "service": "payment-svc", "action": "close_payment", "result": "success",
+		}, time.Now().Add(-10*time.Minute), "success"); err != nil {
+			t.Fatalf("close_payment 审计未命中: %v", err)
+		}
 		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/cashier/{payment_no}/cancel")
 
 		reopenResp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/payments",
@@ -117,6 +127,11 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 
 		// 确认付款（90%/10% 随机，仅对同单同 token 的明确 FAILED 有界重试，PAY16）。
 		s.confirmUntilSuccess(t, of, reopened.PaymentNo, reopened.PayToken)
+		if err := s.kit.VerifyL18Audit(s.ctx, "支付确认审计", reopened.PaymentNo, map[string]string{
+			"resource": "payment:" + reopened.PaymentNo, "service": "payment-svc", "action": "confirm_payment", "result": "success",
+		}, time.Now().Add(-10*time.Minute), "success"); err != nil {
+			t.Fatalf("confirm_payment 审计未命中: %v", err)
+		}
 		s.bind(t, "E2E-CT-REST-ORD", http.MethodPost, "/api/v1/cashier/{payment_no}/confirm")
 	})
 
@@ -196,6 +211,20 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 		}); err != nil {
 			t.Fatalf("退款/合同作废/券回滚未收敛: %v", err)
 		}
+		if err := s.kit.VerifyL18Audit(s.ctx, "券回滚审计", couponID, map[string]string{
+			"resource": "coupon:" + couponID, "service": "product-svc", "action": "rollback_coupon", "result": "success",
+		}, since, "success"); err != nil {
+			t.Fatalf("rollback_coupon 审计未命中: %v", err)
+		}
+		contractID, err := s.obs.ContractIDByOrderID(s.ctx, of.OrderID)
+		if err != nil {
+			t.Fatalf("读合同 ID: %v", err)
+		}
+		if err := s.kit.VerifyL18Audit(s.ctx, "合同作废审计", contractID, map[string]string{
+			"resource": "contract:" + contractID, "service": "ca-svc", "action": "void_contract", "result": "success",
+		}, since, "success"); err != nil {
+			t.Fatalf("void_contract 审计未命中: %v", err)
+		}
 		// 退款审计（payment-svc refund_payment，resource=payment:<payment_no>）：退款由取消编排异步触发，
 		// 不带本次请求的 trace，以支付单号作本轮定位键。
 		refundDocs, err := s.kit.WaitAuditLog(s.ctx, "取消后退款审计", of.OrderID, map[string]string{
@@ -207,6 +236,11 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 		}
 		if err := testkit.CheckAuditL17(refundDocs); err != nil {
 			t.Fatal(err)
+		}
+		if err := s.kit.RecordL18Retrieval(refundDocs, "payment-svc", "refund_payment", "success", map[string]string{
+			"resource": "payment:" + of.PaymentNo, "service": "payment-svc", "action": "refund_payment", "result": "success",
+		}); err != nil {
+			t.Fatalf("登记 refund_payment: %v", err)
 		}
 	})
 
@@ -283,6 +317,14 @@ func restOrderOps(t *testing.T, s *contractSetup) {
 				t.Fatalf("第 %d 次重开应产生新支付单: prev=%s next=%q", seq+1, payNo, next)
 			}
 			payNo = next
+		}
+		exhaustedResp := s.do(t, fx.CustomerA, http.MethodPost, "/api/v1/orders/"+of.OrderID+"/payments",
+			map[string]string{"payment_type": "DEPOSIT"}, of.OrderID)
+		testkit.ExpectError(t, exhaustedResp, testkit.ErrorWant{HTTP: http.StatusConflict, Code: 40900})
+		if err := s.kit.VerifyL18Audit(s.ctx, "支付重开耗尽审计", payNo, map[string]string{
+			"resource": "payment:" + payNo, "service": "payment-svc", "action": "reopen_exhausted", "result": "quota_exceeded",
+		}, time.Now().Add(-10*time.Minute), "quota_exceeded"); err != nil {
+			t.Fatalf("reopen_exhausted 审计未命中: %v", err)
 		}
 		// 列表按 order_id ASC 稳定排序，分页定位本轮订单并断言 OR20② 条目字段集。
 		found := false

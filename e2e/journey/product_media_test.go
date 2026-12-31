@@ -144,6 +144,11 @@ func TestJourney_ProductCRUD(t *testing.T) {
 		t.Fatalf("编辑产品: %v", err)
 	}
 	testkit.ExpectStatus(t, editResp, http.StatusOK)
+	if err := kit.VerifyL18Audit(ctx, "产品编辑审计", pf.ProductID, map[string]string{
+		"trace_id": editResp.RequestTraceID, "service": "product-svc", "action": "product_update", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("product_update 审计未命中: %v", err)
+	}
 	after, err := testkit.GetAdminProduct(ctx, kit, admin, pf.ProductID)
 	if err != nil || len(after.Skus) != 2 {
 		t.Fatalf("编辑后 SKU 数 = %d, want 2: %v", len(after.Skus), err)
@@ -716,6 +721,11 @@ func TestJourney_ProductDelete(t *testing.T) {
 	}
 	testkit.ExpectStatus(t, delResp, http.StatusNoContent)
 	testkit.ExpectNoBody(t, delResp)
+	if err := kit.VerifyL18Audit(ctx, "产品删除审计", pf.ProductID, map[string]string{
+		"trace_id": delResp.RequestTraceID, "service": "product-svc", "action": "product_delete", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("product_delete 审计未命中: %v", err)
+	}
 	// 公开详情 404、公开列表不含。
 	detailResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{Method: http.MethodGet, Path: "/api/v1/products/" + pf.ProductID, BusinessID: pf.ProductID})
 	if err != nil {
