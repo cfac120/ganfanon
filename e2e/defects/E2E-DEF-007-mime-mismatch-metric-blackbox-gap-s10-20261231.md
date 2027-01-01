@@ -31,7 +31,7 @@ GC52 登记 `upload_rejected_total{reason}` 六个 reason 值（product-svc `met
 
 ## 测试证据
 
-- **集成（拒绝行为已覆盖，指标未断言）**：`services/product-svc/internal/integration/media_test.go:125–158` `TestMedia_MIMEMismatchRejected`——SDK 直写 text/plain 覆盖 → 回流 400 + usable=0 + HeadObject 失败（对象已删）。**不断言 `upload_rejected_total`**。同 commit 本地运行 PASS（2026-12-31，commit `273e856`，命令 `GOPROXY=off go test -tags=integration -count=1 -timeout=8m -run '^TestMedia_MIMEMismatchRejected$' ./internal/integration`，18.12s，证据 `tmp/e2e/s10-mime-integration-evidence.log`）。
+- **集成（拒绝行为已覆盖，指标未断言）**：`services/product-svc/internal/integration/media_test.go:125–158` `TestMedia_MIMEMismatchRejected`——SDK 直写 text/plain 覆盖 → 回流 400 + usable=0 + HeadObject 失败（对象已删）。**不断言 `upload_rejected_total`**。同 commit 本地运行 PASS（2026-12-31，commit `273e856`，命令 `GOPROXY=off go test -tags=integration -count=1 -timeout=8m -run '^TestMedia_MIMEMismatchRejected$' ./internal/integration`，18.12s，证据 `tmp/e2e/s10-mime-integration-evidence.log`；一次性本地 go test 运行无 E2E RunID，以 commit + 命令 + 日志时间 2026-12-31 17:04 定位）。
 - **E2E（两类黑盒可构造分支已断言）**：`e2e/observability/obs002_test.go` `media_upload_rejected_metrics`——size_exceeded +1 与 decode_failed +1（各验 DeleteObject 匿名 GET 404 + 拒绝入库行 + 审计）。完整轮 RunID `26123117fea3` PASS（证据 `tmp/e2e/26123117fea3/TestObservability_OBS002Business4xx.state.jsonl` `obs002_upload_rejected`）。
 - **首轮定向暴露**：RunID `261231e365aa` 曾按 reason=mime_mismatch 断言 mime-mismatch.jpg 构造，45s 预算内 delta=0 失败（`tmp/e2e/s10-observability-targeted.log`）——即本登记的直接观测来源。
 
