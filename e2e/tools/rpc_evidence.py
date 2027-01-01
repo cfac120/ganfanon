@@ -93,12 +93,12 @@ RUNS = [
         "group": "order-integration",
         "cwd": "services/order-svc",
         "args": ["go", "test", "-json", "-tags=integration", "-count=1", "-timeout=12m",
-                 "-run", "^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$", "./internal/integration"],
+                 "-run", "^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace|TestCancelRefund_DoublePathConcurrent)$", "./internal/integration"],
         "packages": ["integration"],
-        "require": {"integration": ["TestRedeemTransient_QueryAndRetry", "TestCancel_PaymentRace"]},
+        "require": {"integration": ["TestRedeemTransient_QueryAndRetry", "TestCancel_PaymentRace", "TestCancelRefund_DoublePathConcurrent"]},
         "log": "order-integration.json",
         "cmd": "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m "
-               "-run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace)$' ./internal/integration",
+               "-run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace|TestCancelRefund_DoublePathConcurrent)$' ./internal/integration",
     },
     # 阶段 9 第 8 类（并发首条 WS 消息）：notify WS 帧处理无逐帧 tracing，Jaeger 区间重叠不适用，
     # 并发语义由本组同 commit 集成证据承接（20 goroutine 并发首条消息 → 会话恰 1 行 / seq 1..20 排列）。

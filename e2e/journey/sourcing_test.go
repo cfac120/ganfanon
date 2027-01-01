@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -95,6 +96,11 @@ func TestJourney_SourcingOpenQuotes(t *testing.T) {
 	}
 	if sr.Status != "OPEN" {
 		t.Fatalf("寻源单应 OPEN, got %s", sr.Status)
+	}
+	if err := kit.VerifyL18Audit(ctx, "寻源单生成审计", sr.ID, map[string]string{
+		"resource": "sourcing:" + sr.ID, "service": "sourcing-svc", "action": "create_sourcing", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("create_sourcing 审计未命中: %v", err)
 	}
 	// 材质覆盖 / 最低质量等级 / 明细快照：材质集合 = 订单行材质去重（比较时不依赖顺序，纪律 3）。
 	gotCats := append([]string(nil), sr.Categories...)

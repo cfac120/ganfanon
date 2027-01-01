@@ -223,6 +223,11 @@ func TestJourney_IDN002(t *testing.T) {
 	if err != nil {
 		t.Fatalf("供应商注册+审核+打标（内含 pending 登录 403 E10③）: %v", err)
 	}
+	if err := kit.VerifyL18Audit(ctx, "供应商注册提交审计", sup.UserID, map[string]string{
+		"trace_id": sup.RegisterTraceID, "service": "user-svc", "action": "supplier_registration_submitted", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("supplier_registration_submitted 审计未命中: %v", err)
+	}
 	// 登录后 users/me 状态 active。
 	me, err := sup.Me(ctx)
 	if err != nil || me.Status != "active" {
@@ -455,6 +460,11 @@ func TestJourney_IDN004(t *testing.T) {
 	}
 	testkit.ExpectStatus(t, resetResp, http.StatusNoContent)
 	testkit.ExpectNoBody(t, resetResp)
+	if err := kit.VerifyL18Audit(ctx, "自助密码重置审计", cust.UserID, map[string]string{
+		"trace_id": resetResp.RequestTraceID, "service": "user-svc", "action": "password_reset", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("password_reset 审计未命中: %v", err)
+	}
 
 	// 旧会话失效：旧 access → 401，旧 refresh → 401。
 	meResp, err := kit.HTTP.Do(ctx, testkit.RequestSpec{
@@ -539,6 +549,11 @@ func TestJourney_IDN005(t *testing.T) {
 		t.Fatalf("补发未返回新 cert_id: new=%q old=%q", reissue.CertID, oldCertID)
 	}
 	newCertID := reissue.CertID
+	if err := kit.VerifyL18Audit(ctx, "证书补发审计", cust.UserID, map[string]string{
+		"trace_id": reissueResp.RequestTraceID, "service": "user-svc", "action": "reissue_cert", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("reissue_cert 审计未命中: %v", err)
+	}
 	// 新证 active、旧证 revoked（reason=superseded），不回写新证状态（U4 守卫）。
 	me, err := cust.Me(ctx)
 	if err != nil || me.CertID == nil || *me.CertID != newCertID || me.CertStatus == nil || *me.CertStatus != "active" {
@@ -696,6 +711,11 @@ func TestJourney_IDN005(t *testing.T) {
 			t.Fatalf("revoke_cert 审计[%d] operator_id = %q, want 操作者 %q", i, got, bootstrap.UserID)
 		}
 	}
+	if err := kit.RecordL18Retrieval(docs, "user-svc", "revoke_cert", "revoked", map[string]string{
+		"service": "user-svc", "action": "revoke_cert", "resource": "cert:" + newCertID, "result": "revoked",
+	}); err != nil {
+		t.Fatalf("登记 revoke_cert: %v", err)
+	}
 
 	// 吊销后缺省实时验签 → valid=false + certificate_revoked；verify_at 取吊销前 → valid=true（CA9）。
 	m = verify(nil)
@@ -767,6 +787,12 @@ func TestJourney_IDN006(t *testing.T) {
 	}
 	if got := reuseDocs[0]["resource"]; got != "user:"+cust.UserID {
 		t.Fatalf("复用审计 resource 应为本人, got %v", got)
+	}
+	if err := kit.RecordL18Retrieval(reuseDocs, "user-svc", "refresh", "reuse_detected", map[string]string{
+		"trace_id": leakResp.RequestTraceID, "user_id": cust.UserID,
+		"service": "user-svc", "action": "refresh", "result": "reuse_detected",
+	}); err != nil {
+		t.Fatalf("登记 refresh: %v", err)
 	}
 
 	// 指标递增（Prometheus 15s 采集，有界轮询至反映）。

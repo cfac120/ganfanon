@@ -111,9 +111,9 @@ func behaviorOrder(t *testing.T, s *rsSetup) {
 		testkit.DecodeJSON(t, detail, &dm)
 		orderNoStr, _ := dm["order_no"].(string)
 		since := time.Now().Add(-10 * time.Minute)
-		if _, err := kit.WaitAuditLog(ctx, "首次指派审计", of.OrderID, map[string]string{
+		if err := kit.VerifyL18Audit(ctx, "首次指派审计", of.OrderID, map[string]string{
 			"service": "order-svc", "action": "order_staff_assigned", "resource": "order:" + orderNoStr,
-		}, since, 1, testkit.AsyncConvergeBudget); err != nil {
+		}, since, "success"); err != nil {
 			t.Fatalf("首次指派审计未命中: %v", err)
 		}
 		// 同值重放 → 200；随后改派再还原产生正向 marker，待其导出后断言同值重放 trace 无审计。

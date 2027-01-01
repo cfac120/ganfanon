@@ -228,10 +228,10 @@ func TestJourney_IDN007(t *testing.T) {
 		testkit.ExpectError(t, meResp, testkit.ErrorWant{HTTP: http.StatusUnauthorized, Code: 40100, Message: "token has been revoked"})
 		// 审计 role_changed：L17 四字段齐查，按本次编辑请求注入的 trace 精确归因（同一员工在本用例内还有
 		// 其它审计行，只靠 action+resource 会被更早/更晚的行满足）。
-		if _, err := kit.WaitAuditLog(ctx, "role_changed 审计", emp.UserID, map[string]string{
+		if err := kit.VerifyL18Audit(ctx, "role_changed 审计", emp.UserID, map[string]string{
 			"service": "user-svc", "action": "role_changed", "resource": "user:" + emp.UserID,
 			"result": "success", "trace_id": roleResp.RequestTraceID,
-		}, time.Now().Add(-5*time.Minute), 1, testkit.AsyncConvergeBudget); err != nil {
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
 			t.Fatalf("role_changed 审计未命中: %v", err)
 		}
 
@@ -445,6 +445,11 @@ func TestJourney_IDN007(t *testing.T) {
 		if got := supplierStatus(); got != "disabled" {
 			t.Fatalf("reject 后供应商详情 status = %q, want disabled", got)
 		}
+		if err := kit.VerifyL18Audit(ctx, "供应商审核拒绝审计", supID, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "user-svc", "action": "supplier_review_rejected", "result": "rejected",
+		}, time.Now().Add(-5*time.Minute), "rejected"); err != nil {
+			t.Fatalf("supplier_review_rejected 审计未命中: %v", err)
+		}
 		// reject 后供应商禁用不可登录（403 E10⑧，错误信封齐查）；#32（收件人=供应商本人）在启用后
 		// 连同启用 #32 一并断言。
 		testkit.ExpectError(t, loginErrorRaw(t, ctx, kit, email, password), testkit.ErrorWant{
@@ -475,6 +480,11 @@ func TestJourney_IDN007(t *testing.T) {
 			if got, _ := d["operator_id"].(string); got != admin.UserID {
 				t.Fatalf("supplier_enabled 审计[%d] operator_id = %q, want 操作者 %q", i, got, admin.UserID)
 			}
+		}
+		if err := kit.RecordL18Retrieval(supDocs, "user-svc", "supplier_enabled", "recovered_from_rejected", map[string]string{
+			"service": "user-svc", "action": "supplier_enabled", "result": "recovered_from_rejected", "resource": "supplier:" + supID,
+		}); err != nil {
+			t.Fatalf("登记 supplier_enabled: %v", err)
 		}
 		access, _, _, status := loginRaw(t, ctx, kit, email, password)
 		if status != http.StatusOK {

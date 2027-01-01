@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -86,6 +87,11 @@ func TestJourney_PAY002(t *testing.T) {
 		t.Fatalf("取消: %v", err)
 	}
 	testkit.ExpectStatus(t, cancelResp, http.StatusOK)
+	if err := kit.VerifyL18Audit(ctx, "订单取消审计", of.OrderNo, map[string]string{
+		"resource": "order:" + of.OrderNo, "service": "order-svc", "action": "cancel_order", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("cancel_order 审计未命中: %v", err)
+	}
 	var snap struct {
 		Status      string  `json:"status"`
 		CancelledAt *string `json:"cancelled_at"`

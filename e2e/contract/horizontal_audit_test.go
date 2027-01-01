@@ -48,6 +48,11 @@ func TestContract_HorizontalAudit(t *testing.T) {
 		if d["user_id"] != s.admin.UserID {
 			t.Fatalf("审计 user_id 须为发起人: %v", d["user_id"])
 		}
+		if err := kit.RecordL18Retrieval(docs, "product-svc", "coupon_template_create", "success", map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "product-svc", "action": "coupon_template_create", "result": "success",
+		}); err != nil {
+			t.Fatalf("登记 coupon_template_create: %v", err)
+		}
 	})
 
 	// L19 负向 result：价格复核失败须落 price_mismatch（不只断言 HTTP）。

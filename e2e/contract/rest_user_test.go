@@ -3,6 +3,7 @@ package contract
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -51,6 +52,11 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		newName := "E2E Renamed " + s.kit.RunID
 		resp := s.do(t, cust, http.MethodPut, "/api/v1/users/me/name", map[string]string{"name": newName}, cust.UserID)
 		testkit.ExpectStatus(t, resp, http.StatusOK)
+		if err := s.kit.VerifyL18Audit(s.ctx, "本人改名审计", cust.UserID, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "user-svc", "action": "user_name_changed", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("user_name_changed 审计未命中: %v", err)
+		}
 		me, err := cust.Me(s.ctx)
 		if err != nil {
 			t.Fatalf("改名后读回 users/me: %v", err)
@@ -110,6 +116,11 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		m := mapOf(t, resp)
 		if m["valid"] != true {
 			t.Fatalf("调试验签应 valid=true, got %v", m["valid"])
+		}
+		if err := s.kit.VerifyL18Audit(s.ctx, "管理调试验签审计", s.fx.CustomerA.CertID, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "user-svc", "action": "verify_cert", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("verify_cert 审计未命中: %v", err)
 		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPost, "/api/v1/admin/certificates/verify")
 	})
@@ -218,6 +229,11 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		if got := s.readBackSupplier(t, supID); got.Name != newName {
 			t.Fatalf("供应商改名未生效: name=%q", got.Name)
 		}
+		if err := s.kit.VerifyL18Audit(s.ctx, "供应商主数据变更审计", supID, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "user-svc", "action": "supplier_master_changed", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("supplier_master_changed 审计未命中: %v", err)
+		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/admin/suppliers/{id}")
 
 		// 标签 upsert 与删除均返回全量 {"tags":[...]}（U9）；读回须与写响应一致：
@@ -233,6 +249,11 @@ func restUserOps(t *testing.T, s *contractSetup) {
 		tags := s.readBackSupplier(t, supID).Tags
 		if !hasSupplierTag(tags, glass) || !hasSupplierTag(tags, origTag) {
 			t.Fatalf("标签 upsert 后应同时含新标签与既有标签: %v", tags)
+		}
+		if err := s.kit.VerifyL18Audit(s.ctx, "供应商标签变更审计", supID, map[string]string{
+			"trace_id": resp.RequestTraceID, "service": "user-svc", "action": "supplier_tag_changed", "result": "success",
+		}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+			t.Fatalf("supplier_tag_changed 审计未命中: %v", err)
 		}
 		s.bind(t, "E2E-CT-REST-USER", http.MethodPut, "/api/v1/admin/suppliers/{id}/tags")
 

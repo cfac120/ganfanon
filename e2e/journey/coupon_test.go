@@ -239,6 +239,11 @@ func TestJourney_CouponIssueUseRedeem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("用券下单: %v", err)
 	}
+	if err := kit.VerifyL18Audit(ctx, "券核验审计", couponID, map[string]string{
+		"resource": "coupon:" + couponID, "service": "product-svc", "action": "validate_coupon", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("validate_coupon 审计未命中: %v", err)
+	}
 	// 独立重算（PR20）：逐命中行 ROUND(price×discount_rate,2)×qty；total = Σ(price×qty) − coupon_amount。
 	price := items[0].SnapshotPrice
 	row, found, err := obs.OrderByID(ctx, of.OrderID)
@@ -272,6 +277,11 @@ func TestJourney_CouponIssueUseRedeem(t *testing.T) {
 		return ci.Status == "used", "status=" + ci.Status, nil
 	}); err != nil {
 		t.Fatalf("券未核销: %v", err)
+	}
+	if err := kit.VerifyL18Audit(ctx, "券核销审计", couponID, map[string]string{
+		"resource": "coupon:" + couponID, "service": "product-svc", "action": "redeem_coupon", "result": "success",
+	}, time.Now().Add(-5*time.Minute), "success"); err != nil {
+		t.Fatalf("redeem_coupon 审计未命中: %v", err)
 	}
 	// 取消已核销订单 → 券回滚 unused 可再用。
 	if _, err := testkit.WaitOrderStatus(ctx, kit, obs, of.OrderID, "SOURCING", testkit.AsyncConvergeBudget); err != nil {

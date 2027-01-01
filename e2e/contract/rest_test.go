@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
@@ -158,6 +159,13 @@ func restSuccessCodes(t *testing.T, s *contractSetup) {
 				}
 				testkit.ExpectStatus(t, resp, http.StatusNoContent)
 				testkit.ExpectNoBody(t, resp)
+				if c.name == "certificate_revoke" {
+					if err := s.kit.VerifyL18Audit(s.ctx, "CA 证书吊销审计", revokeCert, map[string]string{
+						"resource": "cert:" + revokeCert, "service": "ca-svc", "action": "revoke_cert", "result": "revoked",
+					}, time.Now().Add(-5*time.Minute), "revoked"); err != nil {
+						t.Fatalf("ca-svc revoke_cert 审计未命中: %v", err)
+					}
+				}
 				if budgetEmail != "" {
 					if err := s.kit.Budget.RecordOTPSendCompleted(budgetEmail); err != nil {
 						t.Fatalf("登记 OTP 完成时刻: %v", err)

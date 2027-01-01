@@ -472,6 +472,28 @@ func (o *Observers) CertByID(ctx context.Context, certID string) (*CertRow, bool
 	return &r, true, nil
 }
 
+// CaRootCertPEM 只读读取 ca_root 单行表的根证书 PEM（CA1；GC46「证书 PEM 禁入日志」的
+// canary 值来源——真实证书材料，仅内存持有用于检索比对，绝不入证据/日志）。
+func (o *Observers) CaRootCertPEM(ctx context.Context) (string, error) {
+	var certPEM string
+	if err := o.dbs["ca"].QueryRowContext(ctx, `SELECT cert_pem FROM ca_root WHERE id = 1`).Scan(&certPEM); err != nil {
+		return "", fmt.Errorf("读 ca_root 根证书: %w", err)
+	}
+	if !strings.Contains(certPEM, "-----BEGIN CERTIFICATE-----") {
+		return "", fmt.Errorf("ca_root.cert_pem 非 CERTIFICATE PEM 形态")
+	}
+	return certPEM, nil
+}
+
+// ContractIDByOrderID 只读读取订单合同 ID，供按 contract:{id} 定位 VoidContract 审计。
+func (o *Observers) ContractIDByOrderID(ctx context.Context, orderID string) (string, error) {
+	var id string
+	if err := o.dbs["ca"].QueryRowContext(ctx, `SELECT id FROM contracts WHERE order_id = ?`, orderID).Scan(&id); err != nil {
+		return "", fmt.Errorf("读订单合同 ID: %w", err)
+	}
+	return id, nil
+}
+
 // SignatureSignedIP 只读读取某订单签章行的 signed_ip（CT4：明文真实客户端 IP，经 gateway 归一后
 // 由 order-svc 传给 ca-svc 落库）。行不存在（尚未签章）返回 found=false；列为 NULL 时返回空串。
 // 供「伪造 X-Forwarded-For / X-Real-IP 不得改变客户端 IP」断言对照（GW2 / 安全基线③）。
