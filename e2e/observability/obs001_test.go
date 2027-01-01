@@ -171,7 +171,12 @@ func TestObservability_OBS001SuccessChain(t *testing.T) {
 
 	// ⑤ Prometheus 两个 job 的 8 个目标全部 up=1；签章动作的 method+路由模板 path+status
 	// 的 http_request_duration_seconds_count 前后差值 ≥1（Histogram _count 序列）。
-	assertPromTargetsUp(t, kit)
+	observedTargets := assertPromTargetsUp(t, kit)
+	if err := kit.SaveState(testkit.StateCurrent, "obs001_prom_targets", "prometheus", map[string]any{
+		"targets": observedTargets, "expected_job": promTargets, "count": len(observedTargets),
+	}); err != nil {
+		t.Fatalf("写抓取目标证据: %v", err)
+	}
 	delta := s.waitPromDelta(t, "签章 200 计数", sigQuery, before, 1)
 	if err := kit.SaveState(testkit.StateCurrent, "obs001_metric_delta", of.OrderID, map[string]any{
 		"query": sigQuery, "before": before, "delta": delta,

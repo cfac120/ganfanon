@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,82 @@ import (
 // zz_ 前缀保证在包内最后运行。covered_by 同时读取本轮其他三个套件的状态记录；
 // 缺少实际检索记录的引用一律失败，不以测试名存在或阶段 14 的未来对账代替当前证据。
 const orderIntegrationEvidenceCmd = "cd services/order-svc && GOPROXY=off go test -json -tags=integration -count=1 -timeout=12m -run '^(TestRedeemTransient_QueryAndRetry|TestCancel_PaymentRace|TestCancelRefund_DoublePathConcurrent)$' ./internal/integration"
+
+// l18GroupHeader 定位需求 L18 行的服务分组标题（`**svc（承载条目）**：`）。
+var l18GroupHeader = regexp.MustCompile(`\*\*([a-z-]+)（[^）]*）\*\*：`)
+
+// l18ActionToken 匹配 L18 行内反引号包裹的 action 形态记号。
+var l18ActionToken = regexp.MustCompile("`([a-z][a-z0-9_]*)`")
+
+// l18ProseTokens 是 L18 行说明文字里引用、但不是本组 action 的记号（2027-01-01 逐组核对）：
+// `service` / `dead_letter`（同名先例与「按行内 service 区分」的说明）、`operator_id`（附加字段）、
+// `resource`（L20 口径引用）、`category_list` / `user_directory_fallback`（跨组「同款」引用）。
+// 新增说明引用须显式登记于此；新增真实 action 则须同步本用例登记表。
+var l18ProseTokens = map[string]bool{
+	"service": true, "dead_letter": true, "operator_id": true,
+	"resource": true, "category_list": true, "user_directory_fallback": true,
+}
+
+// assertL18MatchesRequirements 按服务分组双向对账需求 L18 行与本用例登记表（唯一源 = 需求文档）：
+// 登记表每项须出现在需求 L18 的该服务分组中（需求删 / 改名 / 移组即失败）；需求该分组出现的
+// action 形态记号须在登记表内或属 l18ProseTokens（需求新增 action 即失败，强制同步本表）。
+func assertL18MatchesRequirements(t *testing.T, repoRoot string, table map[string]map[string]bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot, "docs", "superpowers", "requirements.md"))
+	if err != nil {
+		t.Fatalf("读需求文档: %v", err)
+	}
+	var line string
+	for _, l := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(l, "| L18 |") {
+			continue
+		}
+		if line != "" {
+			t.Fatalf("需求文档 L18 行不唯一")
+		}
+		line = l
+	}
+	if line == "" {
+		t.Fatalf("需求文档缺 L18 行（唯一源不可读）")
+	}
+	locs := l18GroupHeader.FindAllStringSubmatchIndex(line, -1)
+	if len(locs) != len(table) {
+		t.Fatalf("需求 L18 应有 %d 个服务分组, got %d", len(table), len(locs))
+	}
+	groups := map[string]string{}
+	for i, loc := range locs {
+		svc := line[loc[2]:loc[3]]
+		end := len(line)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		if _, dup := groups[svc]; dup {
+			t.Fatalf("需求 L18 分组重复: %s", svc)
+		}
+		groups[svc] = line[loc[1]:end]
+	}
+	for svc, want := range table {
+		body, ok := groups[svc]
+		if !ok {
+			t.Fatalf("需求 L18 缺 %s 分组", svc)
+		}
+		got := map[string]bool{}
+		for _, m := range l18ActionToken.FindAllStringSubmatch(body, -1) {
+			got[m[1]] = true
+		}
+		for action := range want {
+			if !got[action] {
+				t.Fatalf("L18 %s/%s 在需求 L18 该服务分组中不存在（需求已删除 / 改名 / 移组，须同步登记表）", svc, action)
+			}
+		}
+		for token := range got {
+			if want[token] || l18ProseTokens[token] {
+				continue
+			}
+			t.Fatalf("需求 L18 的 %s 组出现未登记的 action 记号 %q（新增 action 须同步本表；说明文字引用须加入 l18ProseTokens）", svc, token)
+		}
+	}
+}
 
 func TestObservability_L18Reconciliation(t *testing.T) {
 	kit := testkit.New(t)
@@ -161,6 +238,16 @@ func TestObservability_L18Reconciliation(t *testing.T) {
 			t.Fatalf("%s blocked 须写 profile|依赖", key)
 		}
 	}
+
+	// 需求源漂移门：登记表须与 requirements.md §3.1 L18 行逐组双向一致（唯一源 = 需求文档）。
+	tableByService := map[string]map[string]bool{}
+	for _, e := range entries {
+		if tableByService[e.service] == nil {
+			tableByService[e.service] = map[string]bool{}
+		}
+		tableByService[e.service][e.action] = true
+	}
+	assertL18MatchesRequirements(t, kit.Cfg.RepoRoot, tableByService)
 
 	// 本用例自身触发并检索 gateway auth_failed / audit_query（here 项凭证在登记后统一读取）。
 	bootstrap, err := testkit.BootstrapAdmin(kit)

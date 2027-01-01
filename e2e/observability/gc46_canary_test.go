@@ -22,6 +22,42 @@ import (
 	"github.com/cfac120/ganfanon/e2e/internal/testkit"
 )
 
+// canaryItem 是 GC46 的单条 canary 项（包级类型：包末全量扫须复用本轮值集合）。
+type canaryItem struct {
+	name         string
+	values       []string // 客户端精确检索值（仅内存）
+	globalValues []string // 全索引扫值（空则用 values；PEM 用单行 base64 体）
+	skipGlobal   bool     // OTP：6 位数字全索引碰撞风险
+	naReason     string   // 非空 = 依据充分的 N/A
+}
+
+// roundCanaryValues 是本轮 GC46 收集的全部 canary 值（仅内存持有，绝不入证据/日志，纪律 5）。
+// GC46 按文件名序是包内首个用例，其证据目录扫早于 OBS-001/OBS-002/BLOCKED/L18 的写盘；
+// 包末 TestObservability_EvidenceCanarySweep 用同一批值对整轮证据目录再全量扫一次。
+var roundCanaryValues []string
+
+// collectCanaryValues 汇总 canary 项的客户端检索值与全索引扫值（去重，仅内存）。
+func collectCanaryValues(items []canaryItem) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, it := range items {
+		for _, v := range it.values {
+			add(v)
+		}
+		for _, v := range it.globalValues {
+			add(v)
+		}
+	}
+	return out
+}
+
 // TestObservability_GC46Canary 是 03 阶段 10 OBS-002 的 GC46 逐项 canary 验证：
 // 口令/OTP/access/refresh token/pay_token/私钥与证书 PEM/签名 base64+hex/S3/SMTP/DB 凭据/
 // WS URL token/authorization/cookie/set-cookie 头载体一律不入日志与证据——每项一独立断言，
@@ -211,13 +247,6 @@ func TestObservability_GC46Canary(t *testing.T) {
 	}
 
 	// ---- 逐项独立断言 ----
-	type canaryItem struct {
-		name         string
-		values       []string // 客户端精确检索值（仅内存）
-		globalValues []string // 全索引扫值（空则用 values；PEM 用单行 base64 体）
-		skipGlobal   bool     // OTP：6 位数字全索引碰撞风险
-		naReason     string   // 非空 = 依据充分的 N/A
-	}
 	// SMTP 凭据项：环境配置了凭据则实测；本地/CI Mailpit 无认证（均空）则依据充分的 N/A。
 	smtpItem := func(values []string) canaryItem {
 		if len(values) == 0 {
@@ -244,6 +273,11 @@ func TestObservability_GC46Canary(t *testing.T) {
 		{name: "set_cookie_header", values: []string{ssrCookie}},
 		{name: "jwt_secret", values: []string{kit.Cfg.JWTSecret}},
 		{name: "bootstrap_admin_password", values: []string{kit.Cfg.BootstrapAdminPassword}},
+	}
+	// 本轮值集合交包末全量扫复用（仅内存；GC46 是包内首个用例，其证据扫早于后续用例写盘）。
+	roundCanaryValues = collectCanaryValues(items2)
+	if len(roundCanaryValues) == 0 {
+		t.Fatalf("本轮 canary 值集合为空（负向检索无意义）")
 	}
 	// 本轮敏感操作 trace（注册/登录/下单/取合同/签章/SSR）——trace 定位检索覆盖这些请求产生的日志；
 	// presign/WS 无注入 trace（presign 经 admin、WS 由 notify 服务端生成），由窗口检索 + 上方 marker 覆盖。

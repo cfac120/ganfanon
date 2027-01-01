@@ -110,8 +110,9 @@ var promTargets = map[string]string{
 	"payment-svc:9085":  "ceramic-metrics-standalone",
 }
 
-// assertPromTargetsUp 断言两个 job 的 8 个抓取目标全部 up=1，且 instance→job 归属与配置一致。
-func assertPromTargetsUp(t *testing.T, kit *testkit.Kit) {
+// assertPromTargetsUp 断言两个 job 的 8 个抓取目标全部 up=1，且 instance→job 归属与配置一致；
+// 返回 instance→"job=… up=…" 的实测映射（随状态证据落盘，供按证据内容复核）。
+func assertPromTargetsUp(t *testing.T, kit *testkit.Kit) map[string]string {
 	t.Helper()
 	samples, err := kit.PromQuery(context.Background(), `up{job=~"ceramic-services|ceramic-metrics-standalone"}`)
 	if err != nil {
@@ -121,6 +122,7 @@ func assertPromTargetsUp(t *testing.T, kit *testkit.Kit) {
 		t.Fatalf("两个 job 应共 %d 个抓取目标, got %d", len(promTargets), len(samples))
 	}
 	seen := map[string]bool{}
+	observed := make(map[string]string, len(promTargets))
 	for _, sm := range samples {
 		instance, job := sm.Metric["instance"], sm.Metric["job"]
 		wantJob, ok := promTargets[instance]
@@ -134,10 +136,12 @@ func assertPromTargetsUp(t *testing.T, kit *testkit.Kit) {
 			t.Fatalf("抓取目标 %s up=%q, want 1", instance, sm.Value)
 		}
 		seen[instance] = true
+		observed[instance] = fmt.Sprintf("job=%s up=%s", job, sm.Value)
 	}
 	if len(seen) != len(promTargets) {
 		t.Fatalf("8 目标未全部出现: %v", seen)
 	}
+	return observed
 }
 
 // promSeriesValue 读取单条指标序列的当前值（label 精确匹配；无序列返回 0——counter 可能尚未首次递增）。
