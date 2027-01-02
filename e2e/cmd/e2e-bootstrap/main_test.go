@@ -34,17 +34,19 @@ func TestObserverServicesUseTestkitKeys(t *testing.T) {
 func TestWriteGithubEnvWithMaskWriter(t *testing.T) {
 	dsns := map[string]string{}
 	pwds := map[string]string{}
+	var keys []string
 	for _, s := range observerServices {
 		key := testkit.ObserverDSNKeys[s.svc]
 		dsns[key] = "dsn-" + s.svc
 		pwds[key] = "pw-" + s.svc
+		keys = append(keys, key)
 	}
 	path := filepath.Join(t.TempDir(), "github.env")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var maskOut bytes.Buffer
-	if err := writeGithubEnvWithMaskWriter(&maskOut, path, dsns, pwds); err != nil {
+	if err := writeGithubEnvWithMaskWriter(&maskOut, path, keys, dsns, pwds); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -66,6 +68,93 @@ func TestWriteGithubEnvWithMaskWriter(t *testing.T) {
 		if !strings.Contains(maskOut.String(), "::add-mask::pw-"+s.svc+"\n") {
 			t.Errorf("mask 输出缺 %s 对应口令", key)
 		}
+	}
+}
+
+// TestWriteGithubEnvExportsTimeWriters 开启时间写账号引导时，E2E_TIME_DSN_* 一并导出并脱敏。
+func TestWriteGithubEnvExportsTimeWriters(t *testing.T) {
+	dsns := map[string]string{}
+	pwds := map[string]string{}
+	var keys []string
+	for _, svc := range timeWriterServices() {
+		key := testkit.TimeDSNKeys[svc]
+		dsns[key] = "tdsn-" + svc
+		pwds[key] = "tpw-" + svc
+		keys = append(keys, key)
+	}
+	path := filepath.Join(t.TempDir(), "github.env")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var maskOut bytes.Buffer
+	if err := writeGithubEnvWithMaskWriter(&maskOut, path, keys, dsns, pwds); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	content := string(data)
+	for _, svc := range timeWriterServices() {
+		key := testkit.TimeDSNKeys[svc]
+		if !strings.Contains(content, key+"=tdsn-"+svc+"\n") {
+			t.Errorf("GITHUB_ENV 缺时间写 DSN %s", key)
+		}
+		if !strings.Contains(maskOut.String(), "::add-mask::tpw-"+svc+"\n") {
+			t.Errorf("mask 输出缺时间写口令 %s", key)
+		}
+	}
+}
+
+// TestTimeWriterServicesCoverAuthorizationList 时间写账号服务集合恰为授权清单的库（无 ca）。
+func TestTimeWriterServicesCoverAuthorizationList(t *testing.T) {
+	svcs := timeWriterServices()
+	if len(svcs) != len(testkit.TimeFixtureTables) {
+		t.Fatalf("时间写服务数 = %d, want %d", len(svcs), len(testkit.TimeFixtureTables))
+	}
+	seen := map[string]bool{}
+	for _, s := range svcs {
+		seen[s] = true
+		if _, ok := testkit.TimeFixtureTables[s]; !ok {
+			t.Errorf("清单外服务 %s", s)
+		}
+	}
+	for s := range testkit.TimeFixtureTables {
+		if !seen[s] {
+			t.Errorf("缺服务 %s", s)
+		}
+	}
+	if seen["ca"] {
+		t.Error("ca 无回拨目标，不应建时间写账号")
+	}
+}
+
+// TestBuildTimeWriterStatements 仅授清单内各表 SELECT,UPDATE（禁 INSERT/DELETE），含建号/轮换/清授权。
+func TestBuildTimeWriterStatements(t *testing.T) {
+	stmts := buildTimeWriterStatements("sourcing", "e2e_time_sourcing", "pw123")
+	joined := strings.Join(stmts, "\n")
+	for _, want := range []string{
+		"CREATE USER IF NOT EXISTS `e2e_time_sourcing`@'%' IDENTIFIED BY 'pw123'",
+		"ALTER USER `e2e_time_sourcing`@'%' IDENTIFIED BY 'pw123'",
+		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM `e2e_time_sourcing`@'%'",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("缺语句 %q", want)
+		}
+	}
+	grantCount := 0
+	for _, s := range stmts {
+		if strings.HasPrefix(s, "GRANT SELECT, UPDATE ON") {
+			grantCount++
+		}
+	}
+	if grantCount != len(testkit.TimeFixtureTables["sourcing"]) {
+		t.Errorf("表级授权条数 = %d, want %d", grantCount, len(testkit.TimeFixtureTables["sourcing"]))
+	}
+	for table := range testkit.TimeFixtureTables["sourcing"] {
+		if !strings.Contains(joined, "GRANT SELECT, UPDATE ON `sourcing_db`.`"+table+"` TO `e2e_time_sourcing`@'%'") {
+			t.Errorf("缺表 %s 的 SELECT,UPDATE 授权", table)
+		}
+	}
+	if strings.Contains(joined, "INSERT") || strings.Contains(joined, "DELETE") {
+		t.Error("时间写账号不得授 INSERT/DELETE")
 	}
 }
 

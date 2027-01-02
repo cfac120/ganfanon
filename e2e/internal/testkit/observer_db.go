@@ -134,7 +134,7 @@ const (
 
 // ClassifyTimeWriterGrant 判定时间写账号的一条 SHOW GRANTS：清单内只认 *.* USAGE 与
 // dbName.table 的表级 SELECT、UPDATE（两者顺序无关），其余一律归 TimeGrantOther。
-// 调用方另须断言条数恰为 2（USAGE 与表级授权各一）。
+// 多条授权的整体判定（USAGE 基线、每表至多一条、清单内/齐全）见 CheckTimeWriterGrants / CheckTimeWriterGrantsComplete。
 func ClassifyTimeWriterGrant(g, dbName, table string) TimeGrantKind {
 	u := strings.ToUpper(strings.TrimSpace(g))
 	if strings.Contains(u, "WITH GRANT OPTION") {
